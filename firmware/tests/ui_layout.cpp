@@ -1,0 +1,41 @@
+#include "ui_layout.h"
+#include "settings.h"
+#include <cassert>
+
+int main() {
+  using namespace dial;
+  static_assert(sizeof(connectionControls)/sizeof(Box) == settings::reconnectRow+1,
+                "Each connection action needs its own touch target");
+  for (int x = -233; x <= 233; ++x) {
+    for (int y = -233; y <= 233; ++y) {
+      const int r2 = x*x + y*y;
+      int hits = 0;
+      for (auto tile : tiles) hits += tile.contains(x, y);
+      assert(hits <= 1);
+      if (hits) assert(r2 < 192*192);
+      if (pending.contains(x, y)) assert(hits == 0);
+      if (hubBack.contains(x, y)) assert(r2 < 91*91);
+      if (hubVersion.contains(x, y)) assert(r2 > 91*91 && r2 < 192*192 && y > 125);
+      if (menuBack.contains(x, y)) assert(y > 109 && r2 < 192*192);
+      if (historyBack.contains(x, y)) assert(y > 109 && r2 < 192*192);
+      int displayRows = 0;
+      for (int i = 0; i < 4; ++i) displayRows += menuRow(4, i).contains(x, y);
+      if (displayRows) assert(displayRows == 1 && !menuBack.contains(x, y) && r2 < 192*192);
+      int controls = 0;
+      for (auto b : connectionControls) controls += b.contains(x, y);
+      if (controls) assert(controls == 1 && r2 < 192*192 && !menuBack.contains(x, y));
+      for (int count = 0; count <= 3; ++count) {
+        if (count == 1) continue;
+        int actions = back(count).contains(x, y);
+        for (int i = 0; i < count; ++i) actions += option(count, i).contains(x, y);
+        assert(actions <= 1);
+        if (actions) assert(r2 < 192*192 && y < 180);
+      }
+    }
+  }
+  assert(back(0).contains(96, 114) && back(0).contains(0, 80));
+  assert(!back(0).contains(100, 80));
+  assert(back(2).contains(0, 136) && !back(2).contains(0, 84));
+  assert(back(3).contains(-38, 145) && !back(3).contains(72, 145));
+  assert(!option(3, 2).contains(0, 115) && !back(3).contains(0, 115));
+}

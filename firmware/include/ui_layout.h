@@ -1,0 +1,45 @@
+#pragma once
+
+// All coordinates are relative to the dial centre, including the idle pixel shift.
+namespace dial {
+struct Box {
+  int x, y, w, h, radius;
+
+  bool contains(int px, int py) const {
+    const int dx = (px < x ? x - px : px - x) - (w / 2 - radius);
+    const int dy = (py < y ? y - py : py - y) - (h / 2 - radius);
+    if (dx > radius || dy > radius) return false;
+    return dx <= 0 || dy <= 0 || dx * dx + dy * dy <= radius * radius;
+  }
+};
+
+constexpr Box tiles[] = {
+  {0, -155, 128, 56, 27}, {144, -47, 78, 58, 26}, {91, 120, 90, 56, 26},
+  {-91, 120, 90, 56, 26}, {-144, -47, 78, 58, 26}
+};
+constexpr Box pending = {0, 93, 96, 44, 22};
+
+inline Box option(int count, int i) {
+  return {0, count == 3 ? -54 + 67 * i : -43 + 75 * i, 306, 64, 24};
+}
+
+// The third choice needs a shorter footer with the key hint beside it.
+inline Box back(int count) {
+  if (count == 3) return {-38, 145, 128, 56, 28};
+  if (count == 2) return {0, 136, 180, 64, 32};
+  return {0, 114, 204, 74, 37};
+}
+
+constexpr Box menuBack = {0, 143, 184, 56, 28};
+constexpr Box historyBack = {0, 142, 166, 52, 26};
+inline Box menuRow(int rows, int i) {
+  if (rows == 4) return {0, -61 + 48*i, 292, 44, 19};
+  return {0, rows == 1 ? 16 : -46 + 64*i, 300, 54, 20};
+}
+constexpr Box hubBack = {0, 54, 116, 46, 23};
+constexpr Box hubVersion = {0, 150, 152, 40, 18};
+constexpr Box connectionControls[] = {
+  {-106, -4, 98, 56, 22}, {0, -4, 98, 56, 22}, {106, -4, 98, 56, 22},
+  {0, 70, 242, 60, 28}
+};
+}  // namespace dial

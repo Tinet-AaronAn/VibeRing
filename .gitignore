@@ -1,0 +1,14 @@
+.DS_Store
+.venv/
+.vibering/
+__pycache__/
+*.pyc
+.build/
+.pio/
+.cache/
+.pytest_cache/
+*.pem
+*.bin
+*.elf
+vibering-relay.tar.gz
+.env

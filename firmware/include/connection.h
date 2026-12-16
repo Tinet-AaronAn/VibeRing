@@ -1,0 +1,39 @@
+#pragma once
+
+#include <stdint.h>
+#include <string.h>
+
+namespace connection {
+constexpr uint32_t wifiInterval = 12000, linkInterval = 1500;
+
+inline unsigned remaining(uint32_t now, uint32_t last, uint32_t interval) {
+    const uint32_t elapsed = now - last;
+    return elapsed >= interval ? 0 : (interval - elapsed + 999) / 1000;
+}
+
+struct Status {
+    const char* title;
+    const char* detail;
+    unsigned retrySeconds;
+};
+
+// Snapshot of the network task, not a second retry timer running in the UI.
+inline Status describe(bool configured, bool reconnecting, bool wifi, bool online,
+                       bool relay, const char* phase, int reason, unsigned seconds) {
+    if (!configured) return {"未配对", "请先用 USB 配对", 0};
+    if (reconnecting) return {"正在重连", "正在重新建立连接", 0};
+    if (online) return {relay ? "中继在线" : "局域网在线", "Wi-Fi 已连接", 0};
+    if (!wifi) {
+        if (!reason || !seconds) return {"Wi-Fi 连接中", "正在连接已保存的热点", 0};
+        const char* title = reason == 201 ? "未找到热点" :
+                            reason == 202 ? "认证失败" :
+                            reason == 204 ? "连接超时" : "Wi-Fi 已断开";
+        return {title, "等待自动重试", seconds};
+    }
+    if (!strcmp(phase, "clock")) return {"正在校时", "Wi-Fi 已连接", 0};
+    if (!strcmp(phase, "retry") && seconds)
+        return {"链路已断开", "Wi-Fi 已连接", seconds};
+    if (!strcmp(phase, "hello")) return {"同步中", "Wi-Fi 已连接", 0};
+    return {relay ? "中继连接中" : "局域网连接中", "Wi-Fi 已连接", 0};
+}
+}  // namespace connection

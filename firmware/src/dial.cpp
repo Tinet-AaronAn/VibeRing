@@ -1,0 +1,371 @@
+#include "dial.h"
+#include "settings.h"
+#include <cmath>
+#include <cstdio>
+#include <cstring>
+
+namespace dial {
+using motion::blend;
+static constexpr float rad = 0.01745329252f;
+
+void Face::init(lgfx::LGFXBase& canvas, const uint8_t* small, const uint8_t* normal,
+                const uint8_t* heading) {
+  g = &canvas;
+  x = g->width()/2;
+  y = g->height()/2;
+  g->setTextDatum(lgfx::textdatum_t::middle_center);
+  g->setTextWrap(false, false);
+  caption.init(small);
+  body.init(normal);
+  title.init(heading);
+}
+
+// Only the fixed UI repertoire is in the antialiased subsets. A project name
+// can be arbitrary: fall back for the whole line, never substitute a glyph.
+static bool covers(const Typeface& face, const char* s) {
+  if (!face.loaded) return false;
+  auto p = reinterpret_cast<const uint8_t*>(s);
+  while (*p) {
+    unsigned cp = *p++;
+    if (cp >= 128) {
+      if (cp < 0xc2 || cp >= 0xf0) return false;
+      const bool three = cp >= 0xe0;
+      cp &= three ? 15 : 31;
+      for (int n = three ? 2 : 1; n; --n) {
+        if ((*p & 0xc0) != 0x80) return false;
+        cp = (cp << 6) | (*p++ & 63);
+      }
+    }
+    uint16_t index;
+    if (!face.font.getUnicodeIndex(cp, &index)) return false;
+  }
+  return true;
+}
+
+void Face::text(const char* s, int dx, int dy, uint16_t color, int width, int size) {
+  if (!s || !*s) return;
+  const lgfx::IFont* font = nullptr;
+  if (size >= 38 && covers(title, s) && g->textWidth(s, &title.font) <= width) font = &title.font;
+  if (!font && size >= 24) {
+    if (covers(body, s) && g->textWidth(s, &body.font) <= width) font = &body.font;
+    else if (g->textWidth(s, &lgfx::fonts::efontCN_24) <= width) font = &lgfx::fonts::efontCN_24;
+  }
+  if (!font && covers(caption, s) && g->textWidth(s, &caption.font) <= width) font = &caption.font;
+  if (!font) font = &lgfx::fonts::efontCN_16;
+  g->setTextColor(color);
+  g->drawString(s, x+dx, y+dy, font);
+}
+
+void Face::box(Box b, uint16_t fill, uint16_t edge) {
+  const int left = x + b.x - b.w/2, top = y + b.y - b.h/2;
+  g->fillSmoothRoundRect(left, top, b.w, b.h, b.radius, edge);
+  g->fillSmoothRoundRect(left+2, top+2, b.w-4, b.h-4, b.radius-2, fill);
+}
+
+void Face::backButton(Box b) {
+  box(b, 0x1926, 0x424b);
+  const int left = x+b.x-38;
+  g->drawWideLine(left+8, y+b.y-9, left, y+b.y, 1.7f, white);
+  g->drawWideLine(left, y+b.y, left+8, y+b.y+9, 1.7f, white);
+  text("返回", b.x+12, b.y, white, 64);
+}
+
+void Face::menuRing(int selected) {
+  for (int i = 0; i < motion::count; ++i) {
+    const int half = i == selected ? 12 : 4;
+    const uint16_t ink = i == selected ? cyan : 0x1b6e;
+    const float start = i*72-122, end = start+64;
+    g->fillArc(x, y, 215+half, 215-half, start, end, ink);
+    for (float a : {start, end})
+      g->fillCircle(x+lroundf(215*cosf(a*rad)), y+lroundf(215*sinf(a*rad)), half, ink);
+  }
+}
+
+void Face::connectionPage(connection::Status status, int route, int focus, bool hasRelay,
+                          bool canReconnect, bool online, const char* error) {
+  text("连接", 0, -151, cyan, 140);
+  text(status.title, 0, -105, online ? green : status.retrySeconds ? orange : white, 290);
+  char countdown[64];
+  if (status.retrySeconds) {
+    snprintf(countdown, sizeof(countdown), "%u 秒后自动重试", status.retrySeconds);
+  }
+  text(error ? error : status.retrySeconds ? countdown : status.detail,
+       0, -66, error ? orange : muted, 290, 17);
+
+  const char* routes[] = {"自动", "局域网", "中继"};
+  for (int i = 0; i < 3; ++i) {
+    const Box b = connectionControls[i];
+    const bool enabled = i != 2 || hasRelay;
+    box(b, route == i ? 0x0947 : panel, focus == i ? cyan : 0x2147);
+    text(routes[i], b.x, b.y, !enabled ? muted : route == i ? cyan : white, b.w-8);
+    if (route == i) g->fillRoundRect(x+b.x-9, y+b.y+17, 18, 3, 1, cyan);
+  }
+  const Box retry = connectionControls[3];
+  box(retry, focus == 3 ? 0x0947 : panel, focus == 3 ? cyan : 0x424b);
+  const auto ink = canReconnect ? cyan : muted;
+  const int ax = x-62, ay = y+retry.y;
+  g->fillArc(ax, ay, 11, 8, 20, 312, ink);
+  g->fillTriangle(ax+11, ay-2, ax+10, ay-12, ax+2, ay-6, ink);
+  text("立即重连", 15, retry.y, canReconnect ? white : muted, 160);
+  backButton(menuBack);
+}
+
+void Face::choice(Box b, const char* option, bool picked) {
+  box(b, picked ? 0x3121 : panel, picked ? orange : 0x2147);
+  const int left = x+b.x-b.w/2+26;
+  g->fillSmoothCircle(left, y+b.y, 10, picked ? orange : muted);
+  g->fillSmoothCircle(left, y+b.y, 8, picked ? 0x3121 : panel);
+  if (picked) g->fillSmoothCircle(left, y+b.y, 5, orange);
+  text(option, b.x+13, b.y, picked ? orange : white, 244);
+}
+
+void Face::indexes() {
+  for (int i = 0; i < 90; ++i) {
+    const float a = (i*4-90)*rad;
+    const float u = cosf(a), v = sinf(a);
+    const bool major = i%9 == 0;
+    const int r = major ? 185 : 190;
+    g->drawWideLine(x+lroundf(r*u), y+lroundf(r*v), x+lroundf(194*u), y+lroundf(194*v),
+                    major ? 1.f : .55f, major ? 0x526d : 0x2947);
+  }
+}
+
+void Face::track(int index, uint16_t color, float weight, float reveal, int level) {
+  const float start = index*72-122, end = start + 64*reveal;
+  const int half = 4 + lroundf(9*weight);
+  const auto tint = blend(0, color, level);
+  g->fillArc(x, y, 215+half, 215-half, start, end, tint);
+  for (float a : {start, end}) {
+    g->fillSmoothCircle(x+lroundf(215*cosf(a*rad)), y+lroundf(215*sinf(a*rad)), half, tint);
+  }
+  if (half > 6) {
+    // The inner rim follows the selected track without doubling its thickness.
+    g->fillArc(x, y, 215-half+2, 215-half, start, end, blend(tint, white, 65));
+  }
+}
+
+// A bundle of phase-shifted curves. Its envelope tapers at both ends. It
+// occupies a fixed window so motion never needs to redraw names or buttons.
+void Face::wave(uint16_t color, uint32_t now) {
+  const bool warm = color == orange || color == red;
+  const uint16_t left = warm ? 0xfc6f : color == green ? 0x243d : 0xb29f;
+  const uint16_t right = warm ? 0xff4c : color == green ? 0x7714 : 0x4fff;
+  const uint16_t middle = warm ? 0xfd44 : color == green ? 0x05da : 0x447f;
+  const float phase = (now % 7200) * (360*rad/7200);
+  g->fillRect(x-100, y-114, 201, 89, 0);
+  // Rotation identities keep the trigonometry off the inner pixel loop.
+  struct Strand { float a, b, c, d; int prev; } strands[15];
+  for (int i = 0; i < 15; ++i) {
+    const float v = i/14.f, shift = .8f*sinf(phase+v*1.4f);
+    const float u = v*3.8f+shift, w = shift-v*2.9f;
+    strands[i] = {cosf(u), sinf(u), cosf(w), sinf(w), y-70};
+  }
+  for (int j = 0; j <= 64; ++j) {
+    const float t = (j-32)/32.f;
+    const float envelope = (1-t*t)*(1-t*t);
+    const float a = 27*sinf(t*5.4f), b = 27*cosf(t*5.4f);
+    const float c = 13*cosf(t*8.5f), d = 13*sinf(t*8.5f);
+    const auto hue = j <= 32 ? blend(left, middle, j*255/32) : blend(middle, right, (j-32)*255/32);
+    for (int i = 0; i < 15; ++i) {
+      auto& strand = strands[i];
+      const float h = (a*strand.a + b*strand.b + c*strand.c - d*strand.d) * envelope;
+      const int yy = y-70+lroundf(h);
+      if (j) {
+        const auto ink = blend(0, hue, (129+i*9) * (255-int(135*t*t)) / 255);
+        g->drawWideLine(x-96+(j-1)*3, strand.prev, x-96+j*3, yy, i == 14 ? 1.2f : .78f, ink);
+      }
+      strand.prev = yy;
+    }
+  }
+}
+
+void Face::footer(const char* connection, Battery battery, int page, int pages) {
+  const int offset = pages > 1 ? 61 : 45;
+  const int baseline = 158;
+  for (int i = 0; i < 3; ++i) {
+    const int h = 6 + i*4;
+    g->fillRoundRect(x-offset-32+i*6, y+baseline+7-h, 4, h, 2, muted);
+  }
+  if (pages < 100) text(connection, 13-offset, baseline, muted, 54, 17);
+  if (pages > 1) {
+    char mark[24];
+    snprintf(mark, sizeof(mark), "%d/%d", page + 1, pages);
+    text(mark, pages < 100 ? 0 : -23, baseline, white, pages < 100 ? 50 : 94, 17);
+  }
+
+  const int level = battery.percent;
+  const bool valid = level >= 0 && level <= 100;
+  const auto ink = !valid ? muted : battery.charging ? green : level <= 20 ? red : white;
+  const int left = x+offset-32, top = y+baseline-6;
+  g->drawRoundRect(left, top, 20, 12, 3, ink);
+  g->fillRect(left+21, top+4, 2, 4, ink);
+  if (valid && battery.charging) {
+    g->fillRoundRect(left, top, 20, 12, 3, ink);
+    g->fillTriangle(left+11, top+1, left+6, top+7, left+11, top+7, panel);
+    g->fillTriangle(left+9, top+5, left+14, top+5, left+9, top+11, panel);
+  } else if (valid && level) g->fillRect(left+2, top+2, (level*16+99)/100, 8, ink);
+  char value[8] = "--%";
+  if (valid) snprintf(value, sizeof(value), "%d%%", level);
+  text(value, offset+(level == 100 ? 18 : 14), baseline, ink, 46, 17);
+}
+
+// The caller has already checked the glyphs. Fit complete UTF-8 characters
+// using the same fallback font as text(), never a partial byte sequence.
+void Face::slotName(char (&out)[40], const char* name, int width) const {
+  size_t n = 0;
+  out[0] = 0;
+  while (name && name[n]) {
+    size_t next = n + 1;
+    while ((name[next] & 0xc0) == 0x80) ++next;
+    if (next >= sizeof(out)) break;
+    memcpy(out+n, name+n, next-n);
+    out[next] = 0;
+    if (g->textWidth(out, &lgfx::fonts::efontCN_16) > width) break;
+    n = next;
+  }
+  out[n] = 0;
+}
+
+void Face::overview(const Slot* slots, int focus, const char* name, const char* status,
+                    const char* connection, int count, uint16_t color, Battery battery,
+                    int page, int pages) {
+  indexes();
+  for (int i = 0; i < motion::count; ++i) {
+    const auto& tile = tiles[i];
+    const auto& slot = slots[i];
+    if (slot.color == vacant) continue;
+    char index[12];
+    snprintf(index, sizeof(index), "%02d", page * motion::count + i + 1);
+    const bool selected = i == focus;
+    const int width = tile.w-6;
+    char shortName[40];
+    slotName(shortName, slot.name, width);
+    const int row = tile.y - (*shortName ? 12 : 0);
+    char heading[32];
+    snprintf(heading, sizeof(heading), "%s %s", index, slot.hint ? slot.hint : "");
+    const auto& font = lgfx::fonts::efontCN_16;
+    const char* top = *shortName && slot.hint && g->textWidth(heading, &font) <= width-14
+                      ? heading : index;
+    const int dot = tile.x - g->textWidth(top, &font)/2 - 6;
+    g->fillSmoothCircle(x+dot, y+row, selected ? 4 : 3, slot.color);
+    text(top, tile.x+6, row, selected ? white : muted, width-12, 17);
+    if (*shortName) text(shortName, tile.x, tile.y+10, selected ? white : 0xc658, width, 17);
+  }
+  text(name, 0, 4, white, 212, 38);
+  text(status, 0, 48, color, 224);
+  if (count > 0) {
+    char badge[24];
+    snprintf(badge, sizeof(badge), "%d 待办", count);
+    box(pending, 0x28e1, 0x7243);
+    text(badge, 0, pending.y, orange, 84, 17);
+  }
+  footer(connection, battery, page, pages);
+}
+
+// Use the actual device font advances, including half-width Latin characters.
+// Unsupported glyphs affect only their own position, never the rest of a reply.
+ReplyLines wrapReply(const char* text) {
+  ReplyLines lines;
+  std::string line;
+  int width = 0, splitWidth = 0, lastWidth = 0;
+  size_t split = 0, last = 0;
+  auto p = reinterpret_cast<const uint8_t*>(text);
+  while (p && *p) {
+    const auto begin = p;
+    unsigned cp = *p++;
+    if (cp >= 128) {
+      if (cp < 0xc2 || cp > 0xf4) return {};
+      int n = cp < 0xe0 ? 1 : cp < 0xf0 ? 2 : 3;
+      cp &= 0x7f >> (n+1);
+      while (n--) {
+        if ((*p & 0xc0) != 0x80) return {};
+        cp = (cp << 6) | (*p++ & 63);
+      }
+    }
+    lgfx::FontMetrics metric{};
+    const bool supported = cp >= 32 && cp <= 0xffff &&
+        lgfx::fonts::efontCN_24.updateFontMetric(&metric, cp) && metric.x_advance > 0;
+    const int advance = supported ? metric.x_advance : 12;
+    const bool closing = cp == u'，' || cp == u'。' || cp == u'、' || cp == u'：' ||
+                         cp == u'！' || cp == u'？' || cp == u'；' || cp == u'）' ||
+                         cp == u'」' || cp == u'”' || cp == ',' || cp == '.';
+    if (width + advance > 288) {
+      // Prefer a phrase boundary and avoid starting a line with punctuation.
+      const bool useSplit = split && (!closing || split < line.size());
+      const size_t end = useSplit ? split : closing ? last : line.size();
+      lines.emplace_back(line.substr(0, end));
+      line.erase(0, end);
+      width -= useSplit ? splitWidth : closing ? lastWidth : width;
+      split = 0;
+    }
+    if (cp == ' ' && !width) continue;
+    last = line.size();
+    lastWidth = width;
+    if (supported) line.append(reinterpret_cast<const char*>(begin), p-begin);
+    else line += '?';
+    width += advance;
+    if (width >= 168 && (closing || cp == ' ')) {
+      split = line.size();
+      splitWidth = width;
+    }
+  }
+  if (!line.empty()) lines.emplace_back(std::move(line));
+  return lines;
+}
+
+void Face::history(const char* heading, const char* status, uint16_t color,
+                   const ReplyLines& lines, int offset, const char* hint, const char* empty) {
+  text(heading, 0, -152, white, 196);
+  text(status, 0, -118, color, 260, 17);
+  const int count = lines.size();
+  const int visible = count < settings::historyRows ? count : settings::historyRows;
+  const int first = settings::scroll(offset, count, settings::Event::None);
+  const bool bottom = settings::atBottom(first, count);
+  box({0, -11, 334, 168, 27}, panel, bottom ? cyan : 0x2147);
+  if (!count) text(empty, 0, -11, muted, 288);
+  for (int i = 0; i < visible; ++i) {
+    const auto& line = lines[first+i];
+    const auto& font = lgfx::fonts::efontCN_24;
+    g->setTextColor(white);
+    g->drawString(line.c_str(), x-146+g->textWidth(line.c_str(), &font)/2,
+                  y-11+(2*i-settings::historyRows+1)*15, &font);
+  }
+  if (count > settings::historyRows) {
+    const int height = 124*settings::historyRows/count;
+    const int top = y-73 + (124-height)*first/(count-settings::historyRows);
+    g->fillRoundRect(x+151, y-73, 4, 124, 2, 0x31e8);
+    g->fillRoundRect(x+151, top, 4, height, 2, bottom ? cyan : color);
+  }
+  text(hint, 0, 94, bottom ? cyan : muted, 292, 17);
+  backButton(historyBack);
+}
+
+void Face::detail(int focus, bool demo, const Slot& slot, const char* activity, bool awaiting) {
+  const auto tint = slot.color;
+  char index[12];
+  snprintf(index, sizeof(index), "%02d", focus + 1);
+  text(demo ? "DEMO" : index, 0, -156, muted, 110, 17);
+  const int top = y-99;
+  g->fillSmoothCircle(x, top, 32, blend(0, tint, 45));
+  auto stroke = [&](int x1, int y1, int x2, int y2) {
+    g->drawWideLine(x+x1, top+y1, x+x2, top+y2, 2, tint);
+  };
+  if (tint == blue) {
+    stroke(-14,-10,-4,0);
+    stroke(-4,0,-14,10);
+    stroke(1,10,14,10);
+  } else if (tint == green) {
+    stroke(-13,0,-4,9);
+    stroke(-4,9,13,-9);
+  } else if (tint == red) {
+    stroke(0,-13,0,3);
+    g->fillSmoothCircle(x, top+12, 3, tint);
+  } else {
+    for (int i = -1; i <= 1; ++i) g->fillSmoothCircle(x+i*11, top, 3, tint);
+  }
+  text(slot.name, 0, -30, white, 300, 38);
+  text(slot.status, 0, 15, tint, 260);
+  text(activity, 0, 50, muted, 332, 17);
+  if (!awaiting) backButton(back(0));
+}
+}  // namespace dial

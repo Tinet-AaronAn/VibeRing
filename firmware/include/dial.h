@@ -1,0 +1,66 @@
+#pragma once
+
+#include <M5GFX.h>
+#include <string>
+#include <vector>
+#include "connection.h"
+#include "motion.h"
+#include "ui_layout.h"
+
+namespace dial {
+constexpr uint16_t white = 0xf7bf, muted = 0x9d39, panel = 0x10e4;
+constexpr uint16_t cyan = 0x471f, blue = 0x44ff, orange = 0xfd68, green = 0x470f, red = 0xfa6e;
+constexpr uint16_t vacant = 0x18e5;
+
+struct Slot {
+  const char* name;
+  const char* status;
+  uint16_t color;
+  const char* hint;
+};
+
+struct Battery {
+  int percent;
+  bool charging;
+};
+
+using ReplyLines = std::vector<std::string>;
+ReplyLines wrapReply(const char* text);
+
+struct Typeface {
+  lgfx::PointerWrapper bytes;
+  lgfx::VLWfont font;
+  bool loaded = false;
+  void init(const uint8_t* data) {
+    bytes.set(data);
+    loaded = font.loadFont(&bytes);
+  }
+};
+
+struct Face {
+  lgfx::LGFXBase* g;
+  int x, y;
+  Typeface caption, body, title;
+
+  void init(lgfx::LGFXBase& canvas, const uint8_t* small, const uint8_t* normal,
+            const uint8_t* heading);
+  void text(const char* s, int dx, int dy, uint16_t color, int width, int size = 24);
+  void box(Box b, uint16_t fill, uint16_t edge);
+  void backButton(Box b);
+  void menuRing(int selected);
+  void connectionPage(connection::Status status, int route, int focus, bool hasRelay,
+                      bool canReconnect, bool online, const char* error = nullptr);
+  void choice(Box b, const char* option, bool picked);
+  void indexes();
+  void track(int index, uint16_t color, float weight, float reveal, int level);
+  void wave(uint16_t color, uint32_t now);
+  void footer(const char* connection, Battery battery, int page, int pages);
+  void slotName(char (&out)[40], const char* name, int width) const;
+  void overview(const Slot* slots, int focus, const char* name, const char* status,
+                const char* connection, int count, uint16_t color, Battery battery,
+                int page = 0, int pages = 1);
+  void detail(int focus, bool demo, const Slot& slot, const char* activity, bool awaiting);
+  void history(const char* heading, const char* status, uint16_t color,
+               const ReplyLines& lines, int offset, const char* hint, const char* empty);
+};
+}  // namespace dial
