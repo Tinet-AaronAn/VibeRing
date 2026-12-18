@@ -6,6 +6,7 @@
 
 - `firmware/src/transport.cpp`：网络任务独占无线电、HTTPS 和 WSS。主循环处理 USB 命令、Wi-Fi 配置落盘和表盘。Wi-Fi 切换会结束旧会话，收发帧携带本地连接编号，旧帧不会进入下一条连接。
 - `zenava_auth.cpp`、`zenava_auth_logic.h`、`zenava_ca.h`：固定开发主机和 CA，校时后验证证书链、主机名和期限。设备码与访问凭据不进入显示、日志、USB 或 URL。未同时启用 Flash 和 NVS 加密时不持久化刷新令牌。
+- `ota.cpp`、`ota_logic.h`：开机联网校时后执行一次版本检查（`GET /api/companions/firmware/latest`），复用 `zenava::connectTls` 校验同源 HTTPS 与 SHA-256，流式写入非活动 OTA 应用分区并在下次启动时调用 `esp_ota_mark_app_valid_cancel_rollback()` 确认镜像。全程不修改 NVS，保留全部用户配置；检查或下载失败时直接放行正常会话流程。
 - `zenava_socket.cpp`、`companion_wire.h`：WSS Upgrade 校验、客户端掩码、下行分片和控制帧。上行文本最多 32 KiB，二进制仅限 640 字节的录音帧。下行按完整消息限制在 192 KiB。
 - `companion.h`、`main.cpp`：在 `welcome` 后建立能力集，收到首次完整快照后才允许操作。按会话 `id` 维持选择，写入同时校验 `turn` 和请求标识。权限变化、断线或请求替换时清除旧的交互状态。
 - `voice.cpp`、`dictation.cpp`：麦克风采集和草稿确认状态机。录音的流 ID 与最终续问的命令 ID 独立。未确认的指令不持久化、不自动提交。

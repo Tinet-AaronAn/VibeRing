@@ -1,0 +1,217 @@
+#pragma once
+
+#include "zenava_auth_logic.h"
+
+#include <ArduinoJson.h>
+#include <stdint.h>
+#include <string.h>
+
+namespace ota {
+namespace logic {
+
+constexpr char kManifestPath[] = "/api/companions/firmware/latest";
+constexpr size_t kVersionSize = 32;
+constexpr size_t kPathSize = 256;
+constexpr size_t kSha256HexSize = 65;  // 64 hex chars + NUL
+// default_16MB.csv gives 6.5 MiB per OTA app slot; keep a safe ceiling.
+constexpr uint32_t kMaxFirmwareSize = 6u * 1024u * 1024u;
+
+struct Version {
+    uint32_t parts[4] = {0, 0, 0, 0};
+    uint8_t count = 0;
+};
+
+inline bool parseVersion(const char* text, Version& out) {
+    out = {};
+    if (!text || !*text) return false;
+    const char* p = text;
+    while (*p) {
+        if (out.count >= 4 || *p < '0' || *p > '9') return false;
+        uint32_t value = 0;
+        while (*p >= '0' && *p <= '9') {
+            const uint32_t digit = static_cast<uint32_t>(*p++ - '0');
+            if (value > (UINT32_MAX - digit) / 10u) return false;
+            value = value * 10u + digit;
+        }
+        out.parts[out.count++] = value;
+        if (*p == '.') {
+            ++p;
+            if (!*p) return false;
+        } else if (*p) {
+            return false;
+        }
+    }
+    return out.count > 0;
+}
+
+inline int compareVersion(const Version& a, const Version& b) {
+    for (int i = 0; i < 4; ++i) {
+        if (a.parts[i] != b.parts[i]) return a.parts[i] < b.parts[i] ? -1 : 1;
+    }
+    return 0;
+}
+
+inline bool isNewer(const char* current, const char* candidate) {
+    Version cur{}, next{};
+    return parseVersion(current, cur) && parseVersion(candidate, next) &&
+           compareVersion(cur, next) < 0;
+}
+
+inline bool validSha256(const char* hex) {
+    if (!hex || strlen(hex) != kSha256HexSize - 1) return false;
+    for (size_t i = 0; i < kSha256HexSize - 1; ++i) {
+        const char c = hex[i];
+        const bool ok = (c >= '0' && c <= '9') ||
+                        (c >= 'a' && c <= 'f') ||
+                        (c >= 'A' && c <= 'F');
+        if (!ok) return false;
+    }
+    return true;
+}
+
+inline bool equalSha256(const char* a, const char* b) {
+    if (!validSha256(a) || !validSha256(b)) return false;
+    uint8_t diff = 0;
+    for (size_t i = 0; i < kSha256HexSize - 1; ++i) {
+        auto lower = [](char c) -> uint8_t {
+            return static_cast<uint8_t>((c >= 'A' && c <= 'F') ? (c - 'A' + 'a') : c);
+        };
+        diff |= static_cast<uint8_t>(lower(a[i]) ^ lower(b[i]));
+    }
+    return diff == 0;
+}
+
+// Accept only same-origin HTTPS URLs on zenava::auth::kHost or relative paths.
+// Reject protocol-relative URLs, control characters, whitespace, and fragments.
+inline bool extractSameOriginPath(const char* url, char (&out)[kPathSize]) {
+    out[0] = 0;
+    if (!url || !*url) return false;
+    const char* path = nullptr;
+    if (url[0] == '/') {
+        if (url[1] == '/') return false;
+        path = url;
+    } else {
+        const size_t hostLen = sizeof(zenava::auth::kHost) - 1;
+        if (strncmp(url, "https://", 8) != 0 ||
+            strncmp(url + 8, zenava::auth::kHost, hostLen) != 0)
+            return false;
+        const char* suffix = url + 8 + hostLen;
+        if (strncmp(suffix, ":443/", 5) == 0) path = suffix + 4;
+        else if (*suffix == '/') path = suffix;
+        else return false;
+    }
+    const size_t len = strlen(path);
+    if (len < 2 || len >= kPathSize) return false;
+    for (size_t i = 0; i < len; ++i) {
+        const unsigned char c = static_cast<unsigned char>(path[i]);
+        if (c <= 0x20 || c >= 0x7f || c == '#') return false;
+    }
+    memcpy(out, path, len + 1);
+    return true;
+}
+
+struct Manifest {
+    char version[kVersionSize] = {};
+    char path[kPathSize] = {};
+    char sha256[kSha256HexSize] = {};
+    uint32_t size = 0;
+};
+
+struct Reader {
+    const char* p;
+    const char* end;
+    int read() { return p == end ? -1 : static_cast<unsigned char>(*p++); }
+    size_t readBytes(char* dest, size_t len) {
+        size_t n = 0;
+        while (n < len && p < end) dest[n++] = *p++;
+        return n;
+    }
+};
+
+inline bool parseManifest(const char* data, size_t len, Manifest& out) {
+    out = {};
+    if (!data || !len) return false;
+    JsonDocument doc;
+    Reader reader{data, data + len};
+    if (deserializeJson(doc, reader, DeserializationOption::NestingLimit(4)) ||
+        !doc.is<JsonObject>())
+        return false;
+    while (reader.p < reader.end) {
+        const char c = *reader.p++;
+        if (c != ' ' && c != '\r' && c != '\n' && c != '\t') return false;
+    }
+    for (JsonPairConst item : doc.as<JsonObjectConst>()) {
+        if (!item.value().is<const char*>()) continue;
+        const JsonString s = item.value().as<JsonString>();
+        if (s.size() != strlen(s.c_str())) return false;
+    }
+    if (!doc["version"].is<const char*>() ||
+        !doc["url"].is<const char*>() ||
+        !doc["sha256"].is<const char*>() ||
+        !doc["size"].is<uint32_t>())
+        return false;
+
+    const char* ver = doc["version"].as<const char*>();
+    const char* url = doc["url"].as<const char*>();
+    const char* sha = doc["sha256"].as<const char*>();
+    const uint32_t size = doc["size"].as<uint32_t>();
+
+    Version parsed{};
+    if (!parseVersion(ver, parsed) || strlen(ver) >= kVersionSize) return false;
+    if (!extractSameOriginPath(url, out.path)) return false;
+    if (!validSha256(sha)) return false;
+    if (size == 0 || size > kMaxFirmwareSize) return false;
+
+    strcpy(out.version, ver);
+    strcpy(out.sha256, sha);
+    out.size = size;
+    return true;
+}
+
+enum class State { Pending, Checking, Downloading, UpToDate, Failed, Rebooting };
+
+struct Flow {
+    State state = State::Pending;
+    uint8_t progress = 0;
+
+    bool shouldCheck() const { return state == State::Pending; }
+    bool busy() const { return state == State::Checking || state == State::Downloading; }
+
+    void startCheck() {
+        if (state == State::Pending) {
+            state = State::Checking;
+            progress = 0;
+        }
+    }
+
+    bool onManifest(const char* currentVersion, const Manifest& manifest) {
+        if (state != State::Checking) return false;
+        if (isNewer(currentVersion, manifest.version)) {
+            state = State::Downloading;
+            progress = 0;
+            return true;
+        }
+        state = State::UpToDate;
+        return false;
+    }
+
+    void onProgress(uint32_t written, uint32_t total) {
+        if (state != State::Downloading || !total) return;
+        const uint64_t pct = (static_cast<uint64_t>(written) * 100u) / total;
+        progress = static_cast<uint8_t>(pct > 100u ? 100u : pct);
+    }
+
+    void onComplete() {
+        if (state == State::Downloading) {
+            progress = 100;
+            state = State::Rebooting;
+        }
+    }
+
+    void onFail() {
+        state = State::Failed;
+    }
+};
+
+}  // namespace logic
+}  // namespace ota

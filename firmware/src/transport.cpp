@@ -5,6 +5,7 @@
 #include <ArduinoJson.h>
 #include <Preferences.h>
 #include <WiFi.h>
+#include "ota.h"
 #include "zenava_auth.h"
 #include "zenava_socket.h"
 #include <esp_wifi.h>
@@ -636,7 +637,7 @@ void networkTask(void*) {
         if (wifiCount.load()) {
             const bool connected = WiFi.status() == WL_CONNECTED;
             const bool lost = !connected && link.associated;
-            const bool needsCloud = time(nullptr) < 1704067200 || zenava::ready();
+            const bool needsCloud = time(nullptr) < 1704067200 || ota::pending() || zenava::ready();
             if (!radioIndex.load() ||
                 (connected && needsCloud && !incompatible && link.stalled(millis(), wifiCount.load())) ||
                 (!connected && (manual || lost || millis() - wifiAttempt.load() >= connection::wifiInterval))) {
@@ -653,6 +654,10 @@ void networkTask(void*) {
                 }
                 if (time(nullptr) < 1704067200) phase.store("clock");
                 else {
+                    if (ota::pending()) {
+                        phase.store("ota");
+                        ota::tick();
+                    }
                     zenava::tick();
                     if (!zenava::ready()) {
                         phase.store("binding");
@@ -682,6 +687,7 @@ void transportBegin() {
     incoming = xQueueCreate(6, sizeof(Frame*));
     outgoing = xQueueCreate(12, sizeof(Frame*));
     if (!incoming || !outgoing || !prefs.begin("watch-net", false)) return;
+    ota::begin();
     zenava::begin();
     // Retire persisted screen labels and obsolete routing before displaying
     // anything. Only network profiles and the USB management key may migrate.
