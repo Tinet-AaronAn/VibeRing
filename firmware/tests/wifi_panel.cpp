@@ -132,4 +132,42 @@ int main() {
     tap(back);
     input(Event::LongA, 0, 0, 10100);
     assert(!active());
+
+    // Complete the password page with only the two physical buttons.
+    open();
+    radio.state = "scanned";
+    assert(tick(11000));
+    tap(rows[2]);
+    const auto advance = [&](int n, Box expected) {
+        while (n--) input(Event::ClickA, 0, 0, 11000);
+        paint();
+        assert(frame.readPixel(face.x+expected.x, face.y+expected.y-expected.h/2+1) == dial::cyan);
+    };
+    const auto confirm = [&]() { input(Event::ClickB, 0, 0, 11000); };
+    advance(30, cancel);
+    confirm();
+    assert(joins == 2);
+    tap(rows[2]);
+    advance(26, tools[0]);
+    confirm(); // uppercase
+    advance(1, tools[1]);
+    advance(1, tools[2]);
+    confirm(); // space
+    advance(1, tools[3]);
+    confirm(); // erase
+    advance(2, submit);
+    confirm(); // still too short
+    assert(joins == 2);
+    advance(1, keyBox(0,0,10));
+    for (int i = 0; i < 7; ++i) confirm();
+    advance(27, tools[1]);
+    confirm(); // symbols
+    advance(1, tools[2]);
+    confirm();
+    advance(3, submit);
+    assert(joins == 2);
+    confirm();
+    confirm();
+    assert(joins == 3 && lastName == "iPhone" && lastPassword == "QQQQQQQ ");
+    close();
 }

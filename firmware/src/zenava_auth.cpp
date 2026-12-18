@@ -1,21 +1,24 @@
 #include "zenava_auth.h"
 #include "zenava_auth_logic.h"
 #include "zenava_ca.h"
+#include "zenava_storage.h"
 
 #include <ArduinoJson.h>
 #include <WiFiClientSecure.h>
 #include <esp_heap_caps.h>
+#include <esp_mac.h>
+#include <esp_system.h>
 #include <esp_timer.h>
 #include <http_parser.h>
 #include <mbedtls/platform_util.h>
 #include <mbedtls/x509_crt.h>
 #include <memory>
 #include <new>
+#include <nvs.h>
 #include <time.h>
 
 #if CONFIG_NVS_ENCRYPTION
 #include <esp_flash_encrypt.h>
-#include <nvs.h>
 #endif
 
 namespace zenava {
@@ -53,32 +56,48 @@ bool queue(Action action) {
     return ok;
 }
 
-// Arduino initializes the default NVS via nvs_flash_init(). Flash encryption
-// alone does NOT encrypt NVS. Never even open the namespace on stock builds.
-#if CONFIG_NVS_ENCRYPTION
+// Preserve the existing hardware-encrypted store. Stock builds only ever
+// read/write an authenticated blob, in the namespace cleared by USB unpair.
+BindingKey bindingKey;
 nvs_handle_t storage;
-bool opened = false;
+constexpr char kBinding[] = "zenava-v1";
+
 bool restore() {
-    if (!esp_flash_encryption_enabled()) return true;
-    if (nvs_open("zenava-dev-v1", NVS_READWRITE, &storage) != ESP_OK) return false;
-    opened = true;
-    size_t size = sizeof(refresh);
-    const esp_err_t result = nvs_get_str(storage, "refresh", refresh, &size);
+#if CONFIG_NVS_ENCRYPTION
+    if (esp_flash_encryption_enabled()) {
+        if (nvs_open("zenava-dev-v1", NVS_READWRITE, &storage) != ESP_OK) return false;
+        size_t size = sizeof(refresh);
+        const esp_err_t result = nvs_get_str(storage, "refresh", refresh, &size);
+        return result == ESP_ERR_NVS_NOT_FOUND ||
+               (result == ESP_OK && size == sizeof(refresh) && validToken(refresh));
+    }
+#endif
+    if (nvs_open("watch-net", NVS_READWRITE, &storage) != ESP_OK) return false;
+    BindingRecord record{};
+    size_t size = sizeof(record);
+    const esp_err_t result = nvs_get_blob(storage, kBinding, &record, &size);
     return result == ESP_ERR_NVS_NOT_FOUND ||
-           (result == ESP_OK && size == sizeof(refresh) && validToken(refresh));
+           (result == ESP_OK && size == sizeof(record) && bindingKey.open(record, refresh));
 }
 
 bool persist(const char* value) {
-    if (!opened) return false;
-    const esp_err_t result = value ? nvs_set_str(storage, "refresh", value)
-                                   : nvs_erase_key(storage, "refresh");
+    esp_err_t result;
+#if CONFIG_NVS_ENCRYPTION
+    if (esp_flash_encryption_enabled()) {
+        result = value ? nvs_set_str(storage, "refresh", value) : nvs_erase_key(storage, "refresh");
+    } else
+#endif
+    if (value) {
+        BindingRecord record{};
+        esp_fill_random(record.nonce, sizeof(record.nonce));
+        if (!bindingKey.seal(value, record)) return false;
+        result = nvs_set_blob(storage, kBinding, &record, sizeof(record));
+    } else {
+        result = nvs_erase_key(storage, kBinding);
+    }
     return (result == ESP_OK && nvs_commit(storage) == ESP_OK) ||
            (!value && result == ESP_ERR_NVS_NOT_FOUND);
 }
-#else
-bool restore() { return true; }
-bool persist(const char*) { return false; }
-#endif
 
 void publish() {
     if (flow.pairing != Action::Poll) {
@@ -310,6 +329,20 @@ bool connectTls(WiFiClientSecure& client) {
     return true;
 }
 
+void setUsbIdentity(const char* token) {
+    bindingKey.clear();
+#if CONFIG_NVS_ENCRYPTION
+    if (esp_flash_encryption_enabled()) return;
+#endif
+    uint8_t mac[6];
+    if (token && esp_efuse_mac_get_default(mac) == ESP_OK) bindingKey.derive(token, mac);
+}
+
+bool canClearUsb() {
+    const View v = snapshot();
+    return v.initialized && v.pending == Action::None && v.state.idle();
+}
+
 void begin() {
     if (!restore()) {
         mbedtls_platform_zeroize(refresh, sizeof(refresh));
@@ -318,24 +351,22 @@ void begin() {
         portEXIT_CRITICAL(&mux);
         return;  // do not overwrite an unreadable binding
     }
-    if (refresh[0]) {
-        flow.bound = true;
-        flow.message = "恢复授权";
-    }
+    if (refresh[0]) flow.restored();
     publish();
 }
 
-void tick() {
+void tick(bool reconnected) {
     if (!clockReady()) return;
     portENTER_CRITICAL(&mux);
     const Action pending = view.pending;
     view.pending = Action::None;
     portEXIT_CRITICAL(&mux);
+    const bool resumed = reconnected && flow.reconnect();
     if (pending != Action::None) flow.request(pending);
     const int64_t now = nowMs();
     const Action action = flow.next(now);
     if (action != Action::None) exchange(action, now);
-    else if (!flow.expired(now) && pending == Action::None) return;
+    else if (!resumed && !flow.expired(now) && pending == Action::None) return;
     if (flow.expired(nowMs())) flow.clear("配对码已过期");
     publish();
 }
@@ -351,6 +382,7 @@ void welcomed() { flow.welcomed(); }
 bool requestPair() { return queue(Action::Device); }
 bool requestRevoke() { return queue(Action::Revoke); }
 bool bound() { return snapshot().state.bound; }
+auth::Diagnostic diagnostic() { return snapshot().state.failure; }
 String code() {
     const View v = snapshot();
     return v.state.expired(nowMs()) ? "" : v.code;

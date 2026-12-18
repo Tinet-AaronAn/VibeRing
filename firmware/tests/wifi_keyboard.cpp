@@ -19,7 +19,7 @@ int main() {
     checkButtons({tabs[0], tabs[1], tabs[2], rows[0], rows[1], rows[2], prev, listBack, next});
     checkButtons({actions[0], actions[1], actions[2], actions[3], back});
     Keyboard keyboard;
-    auto tap = [&](Box b) { keyboard.tap(b.x, b.y, 42); };
+    auto tap = [&](Box b) { return keyboard.tap(b.x, b.y); };
     bool seen[128] = {};
     for (int layout = 0; layout < 4; ++layout) {
         std::vector<Box> controls = {cancel, submit, tools[0], tools[1], tools[2], tools[3]};
@@ -37,6 +37,13 @@ int main() {
             }
         }
         checkButtons(controls);
+        // All four layouts traverse every character and all six controls.
+        keyboard.focus = 0;
+        for (int i = 0; i < keyboard.keyCount() + Keyboard::Controls; ++i) {
+            assert(keyboard.focus == i);
+            keyboard.nextKey();
+        }
+        assert(keyboard.focus == 0);
         tap(tools[layout & 1 ? 1 : 0]);
     }
     for (int c = 33; c <= 126; ++c) assert(seen[c]);
@@ -56,14 +63,36 @@ int main() {
     keyboard.commit();
     assert(keyboard.length == 3 && keyboard.text[2] == 'a');
     for (int i = 0; i < 16; ++i) keyboard.nextKey();
-    assert(keyboard.focus == 0);
+    assert(keyboard.selected(Keyboard::Shift));
     keyboard.commit();
-    assert(keyboard.length == 4 && keyboard.text[3] == 'q');
+    assert(keyboard.upper && keyboard.selected(Keyboard::Shift));
+    keyboard.nextKey();
+    assert(keyboard.selected(Keyboard::Layout));
+    keyboard.commit();
+    assert(keyboard.symbols && !keyboard.upper && keyboard.selected(Keyboard::Layout));
+    keyboard.nextKey();
+    assert(keyboard.selected(Keyboard::Space));
+    keyboard.commit();
+    assert(!strcmp(keyboard.text, "qwa "));
+    keyboard.nextKey();
+    assert(keyboard.selected(Keyboard::Erase));
+    keyboard.commit();
+    assert(!strcmp(keyboard.text, "qwa"));
+    keyboard.nextKey();
+    assert(keyboard.commit() == Keyboard::Result::Return);
+    keyboard.nextKey();
+    assert(keyboard.selected(Keyboard::Connect));
+    assert(keyboard.commit() == Keyboard::Result::Stay);
+    keyboard.nextKey();
+    assert(keyboard.focus == 0);
+    for (int i = 0; i < 5; ++i) keyboard.commit();
+    assert(tap(submit) == Keyboard::Result::Join && keyboard.selected(Keyboard::Connect));
+    assert(tap(cancel) == Keyboard::Result::Return && keyboard.selected(Keyboard::Back));
 
-    // Switching from a 27-key symbol layout to a 25-key layout clamps focus.
-    tap(tools[1]);
+    // Page switches between the 27- and 25-character symbol layouts.
     assert(keyboard.keyCount() == 27);
-    keyboard.focus = 26;
     tap(tools[0]);
-    assert(keyboard.keyCount() == 25 && keyboard.focus == 0);
+    assert(keyboard.keyCount() == 25 && keyboard.selected(Keyboard::Shift));
+    keyboard.commit();
+    assert(keyboard.keyCount() == 27 && keyboard.selected(Keyboard::Shift));
 }

@@ -8,7 +8,6 @@
 #include <esp_timer.h>
 #include <http_parser.h>
 #include <mbedtls/sha256.h>
-#include <atomic>
 #include <cstdio>
 #include <cstring>
 #include <memory>
@@ -23,16 +22,20 @@ namespace {
 using namespace logic;
 
 Flow flow;
-std::atomic<bool> checkPending{true};
-std::atomic<bool> isBusy{false};
-std::atomic<uint8_t> pct{0};
+Manifest manifest;  // network task only; pin the offered image through confirmation
+portMUX_TYPE mux = portMUX_INITIALIZER_UNLOCKED;
+
+// Only short state transitions are locked. Never hold this across TLS or flash I/O.
+struct Guard {
+    Guard() { portENTER_CRITICAL(&mux); }
+    ~Guard() { portEXIT_CRITICAL(&mux); }
+};
 
 int64_t nowMs() { return esp_timer_get_time() / 1000; }
 
-void publish() {
-    checkPending.store(flow.shouldCheck());
-    isBusy.store(flow.busy());
-    pct.store(flow.progress);
+void fail(int http) {
+    Guard guard;
+    flow.onFail(http);
 }
 
 struct ManifestExchange {
@@ -95,6 +98,7 @@ struct FirmwareStream {
     mbedtls_sha256_context sha{};
     uint32_t expectedSize = 0;
     uint32_t written = 0;
+    int http = 0;
     bool complete = false;
     bool failed = false;
     bool handleOpen = false;
@@ -128,6 +132,7 @@ struct FirmwareStream {
         http_parser_settings settings{};
         settings.on_headers_complete = [](http_parser* p) -> int {
             auto& s = *static_cast<FirmwareStream*>(p->data);
+            s.http = p->status_code;
             if (p->status_code != 200) {
                 s.failed = true;
                 return 1;
@@ -146,8 +151,8 @@ struct FirmwareStream {
                 return 1;
             }
             s.written += uint32_t(len);
+            Guard guard;
             flow.onProgress(s.written, s.expectedSize);
-            pct.store(flow.progress);
             return 0;
         };
         settings.on_message_complete = [](http_parser* p) -> int {
@@ -208,45 +213,59 @@ void begin() {
     // NVS (Wi-Fi profiles, USB key, UI options, encrypted credentials) is untouched.
     esp_ota_mark_app_valid_cancel_rollback();
     flow = Flow{};
-    publish();
+}
+
+Status status() {
+    Guard guard;
+    return flow;
+}
+
+bool requestCheck() {
+    Guard guard;
+    return flow.requestCheck();
+}
+
+bool requestInstall() {
+    Guard guard;
+    return flow.requestInstall();
+}
+
+bool pending() {
+    Guard guard;
+    return flow.pending();
+}
+
+void offline() {
+    Guard guard;
+    flow.offline();
 }
 
 void tick() {
-    if (!flow.shouldCheck()) return;
-    flow.startCheck();
-    publish();
-
-    std::unique_ptr<ManifestExchange> exchange(new (std::nothrow) ManifestExchange());
-    std::unique_ptr<Manifest> manifest(new (std::nothrow) Manifest());
-    if (!exchange || !manifest || exchange->fetch() != 200 ||
-        !parseManifest(exchange->body, exchange->used, *manifest)) {
-        flow.onFail();
-        publish();
-        return;
+    bool check;
+    {
+        Guard guard;
+        if (!flow.pending()) return;
+        check = flow.shouldCheck();
+        flow.start();
     }
-    exchange.reset();
-
-    if (!flow.onManifest(VIBERING_VERSION, *manifest)) {
-        publish();
-        return;
+    if (check) {
+        std::unique_ptr<ManifestExchange> exchange(new (std::nothrow) ManifestExchange());
+        const int http = exchange ? exchange->fetch() : 0;
+        if (http != 200 || !parseManifest(exchange->body, exchange->used, manifest))
+            return fail(http);
+        Guard guard;
+        if (!flow.onManifest(VIBERING_VERSION, manifest)) return;
     }
-    publish();
 
     std::unique_ptr<FirmwareStream> stream(new (std::nothrow) FirmwareStream());
-    if (!stream || !stream->downloadAndFlash(*manifest)) {
-        flow.onFail();
-        publish();
-        return;
-    }
+    if (!stream || !stream->downloadAndFlash(manifest)) return fail(stream ? stream->http : 0);
 
-    flow.onComplete();
-    publish();
+    {
+        Guard guard;
+        flow.onComplete();
+    }
     delay(150);
     ESP.restart();
 }
-
-bool pending() { return checkPending.load(); }
-bool busy() { return isBusy.load(); }
-uint8_t progress() { return pct.load(); }
 
 }  // namespace ota

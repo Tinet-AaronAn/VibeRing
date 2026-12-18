@@ -37,6 +37,28 @@ inline float reveal(int i, uint32_t elapsed) {
     return elapsed < delay ? 0.f : ease(elapsed - delay, 360);
 }
 
+struct Glint {
+    float position;  // fraction of this track, clockwise
+    float strength;  // 0..255
+};
+
+inline Glint glide(int index, uint32_t now, uint32_t period, float peak) {
+    // Stagger adjacent sessions. Dissolve at both ends so the head never
+    // jumps visibly from the end cap back to the beginning.
+    const uint32_t t = (now % period + period * (index * 7 + 4) / 31) % period;
+    const float fade = ease(t, period / 9) * ease(period - t, period / 6);
+    return {float(t) / period, peak * fade};
+}
+
+// Project the single connectivity sweep onto the five disjoint arcs.
+inline Glint scan(int index, uint32_t now) {
+    float angle = 360.f * (now % 2400) / 2400.f + 32.f - 72.f * index;
+    if (angle < -90.f) angle += 360.f;
+    if (angle > 270.f) angle -= 360.f;
+    if (angle < -10.f || angle > 94.f) return {};
+    return {angle / 64.f, 205.f};
+}
+
 inline uint16_t blend(uint16_t a, uint16_t b, int amount) {
     const int inv = 255 - amount;
     auto channel = [&](int shift, int mask) {

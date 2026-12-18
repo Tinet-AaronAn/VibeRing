@@ -48,6 +48,7 @@ std::atomic<bool> pending{false};
 std::atomic<uint32_t> rejectedSession{0}, retryDelay{0};
 std::atomic<uint32_t> session{0}, lastRx{0};
 std::atomic<int> disconnectReason{0};
+std::atomic<int> upgradeRefusal{0};
 std::atomic<uint32_t> attempts{0}, snapshots{0};
 std::atomic<const char*> phase{"idle"};
 std::atomic<uint32_t> wifiAttempt{0}, wsAttempt{0};
@@ -218,6 +219,7 @@ void apply(const JsonDocument& doc, const Profiles& saved) {
     mbedtls_platform_zeroize(requestKey, sizeof(requestKey));
     mbedtls_platform_zeroize(replyKey, sizeof(replyKey));
     const char* token = configured ? doc["token"].as<const char*>() : nullptr;
+    zenava::setUsbIdentity(token);
     wifiReady = derive(token, "VibeRing/usb-wifi/request/v1", requestKey) &&
                 derive(token, "VibeRing/usb-wifi/reply/v1", replyKey);
     displayedSession = 0;
@@ -309,7 +311,7 @@ bool wifiCommand(std::unique_ptr<JsonDocument>& doc) {
     if (!strcmp(action, "scan") || !strcmp(action, "join") || !strcmp(action, "poll"))
         return wifiJobCommand(*doc, result) && sendWifi(result, client);
     if (!strcmp(action, "unpair") && doc->size() == 1) {
-        if (job.busy() || zenava::bound() || !prefs.clear()) return false;
+        if (job.busy() || !zenava::canClearUsb() || !prefs.clear()) return false;
         const bool sent = sendWifi(result, client);
         doc->clear();
         apply(*doc, {});
@@ -341,6 +343,8 @@ bool command(size_t len) {
     if (!doc || !parseCommand(*doc, len)) return false;
     if ((*doc)["type"] == "status" && doc->size() == 1) {
         const auto display = displayStatus();
+        const auto auth = zenava::diagnostic();
+        const int refused = upgradeRefusal.load();
         Serial.printf("{\"type\":\"status\",\"version\":\"%s\",\"configured\":%s,\"wifi\":%s,\"online\":%s,"
                       "\"screenOff\":%s,\"screenOffSeconds\":%u,\"powerKeyGuard\":%s,"
                       "\"brightness\":%u,\"vibration\":%s,\"allMessages\":%s,\"vibrationMs\":%u,"
@@ -348,6 +352,7 @@ bool command(size_t len) {
                       "\"motorErrors\":%u,\"voiceSlots\":%u,\"previewSlots\":%u,"
                       "\"phase\":\"%s\",\"wl\":%d,\"reason\":%d,\"attempts\":%u,"
                       "\"snapshots\":%u,\"uptime\":%u,\"cachedSlots\":%u,"
+                      "\"rssi\":%d,\"authStage\":\"%s\",\"authHttp\":%d,\"accessRestricted\":%s,"
                       "\"wifiCapable\":true,\"wifiUi\":true,\"bound\":%s,\"link\":\"%s\"}\n",
                       VIBERING_VERSION, configured ? "true" : "false",
                       transportWifi() ? "true" : "false",
@@ -361,7 +366,9 @@ bool command(size_t len) {
                       phase.load(), int(WiFi.status()),
                       disconnectReason.load(), unsigned(attempts.load()),
                       unsigned(snapshots.load()), unsigned(millis()/1000),
-                      unsigned(display.cachedSlots), zenava::bound() ? "true" : "false",
+                      unsigned(display.cachedSlots), transportRssi(), refused ? "handshake" : auth.stage(),
+                      refused ? refused : auth.http, (refused || auth.restricted) ? "true" : "false",
+                      zenava::bound() ? "true" : "false",
                       transportOnline() ? "zenava" : "offline");
     } else if (!ready) {
         return false;
@@ -376,14 +383,14 @@ bool command(size_t len) {
     } else if ((*doc)["type"] == "wifi") {
         return wifiCommand(doc);
     } else if (!configured && (*doc)["type"] == "unpair" && doc->size() == 1) {
-        if (!prefs.clear()) return false;
+        if (!zenava::canClearUsb() || !prefs.clear()) return false;
         doc->clear();
         apply(*doc, {});
         Serial.println("{\"type\":\"unpaired\"}");
     } else {
         // USB initialization installs the management key only. Wi-Fi names and
         // passwords are entered later on the watch and are never accepted here.
-        if (configured || job.busy() || !validPair(*doc)) return false;
+        if (configured || job.busy() || !zenava::canClearUsb() || !validPair(*doc)) return false;
         Profiles saved{};
         if (!writeSaved(*doc, saved)) return false;
         apply(*doc, saved);
@@ -451,7 +458,9 @@ bool runSession(bool& incompatible) {
     const uint32_t id = nextId;
     phase.store("tls");
     companion::Socket ws;
-    if (!ws.open() || pending.load() || zenava::interrupt()) return false;
+    const bool opened = ws.open();
+    upgradeRefusal.store(ws.refusedHttp);
+    if (!opened || pending.load() || ota::pending() || zenava::interrupt()) return false;
     phase.store("hello");
     char hello[256];
     const int size = snprintf(hello, sizeof(hello),
@@ -467,7 +476,7 @@ bool runSession(bool& incompatible) {
     lastRx.store(start);
     session.store(id);
     auto valid = [&]() {
-        return !pending.load() && !reconnectRequested.load() && radioIndex.load() &&
+        return !pending.load() && !ota::pending() && !reconnectRequested.load() && radioIndex.load() &&
                work.load() != Work::Join && WiFi.status() == WL_CONNECTED &&
                !zenava::interrupt() && rejectedSession.load() != id;
     };
@@ -597,10 +606,12 @@ void networkTask(void*) {
         }
     });
     bool clockStarted = false, incompatible = false;
+    uint32_t authNetwork = 0;
     wifi_profiles::Link link{};
     companion::Backoff backoff{};
     auto resetLink = [&]() {
         retryDelay.store(0);
+        upgradeRefusal.store(0);
         backoff = {};
         link = {};
     };
@@ -614,6 +625,7 @@ void networkTask(void*) {
             disconnectReason.store(0);
             clockStarted = false;
         }
+        if (ota::pending() && (!wifiCount.load() || WiFi.status() != WL_CONNECTED)) ota::offline();
         const Work step = work.load();
         if (step != Work::None) {
             if (step == Work::Scan) {
@@ -658,15 +670,23 @@ void networkTask(void*) {
                         phase.store("ota");
                         ota::tick();
                     }
-                    zenava::tick();
+                    const uint32_t network = ipEvents.load();
+                    zenava::tick(manual || authNetwork != network);
+                    authNetwork = network;
                     if (!zenava::ready()) {
                         phase.store("binding");
                         resetLink();
                     } else if (incompatible) {
                         phase.store("version");
-                    } else if (!pending.load() && work.load() == Work::None &&
+                    } else if (!pending.load() && !ota::pending() && work.load() == Work::None &&
                                millis() - wsAttempt.load() >= retryDelay.load()) {
                         const bool snapshot = runSession(incompatible);
+                        // An explicit update check releases the socket for HTTPS.
+                        // Resume immediately after the check, without failure backoff.
+                        if (ota::pending()) {
+                            resetLink();
+                            continue;
+                        }
                         link.sessionEnded(millis(), snapshot);
                         if (snapshot) backoff = {};
                         wsAttempt.store(millis());
@@ -688,7 +708,6 @@ void transportBegin() {
     outgoing = xQueueCreate(12, sizeof(Frame*));
     if (!incoming || !outgoing || !prefs.begin("watch-net", false)) return;
     ota::begin();
-    zenava::begin();
     // Retire persisted screen labels and obsolete routing before displaying
     // anything. Only network profiles and the USB management key may migrate.
     for (const char* key : {"home", "route"}) if (prefs.isKey(key)) prefs.remove(key);
@@ -698,6 +717,7 @@ void transportBegin() {
         const bool legacy = wifi_profiles::stripEndpoint(doc);
         if (validIdentity(doc) && (!legacy || writeSaved(doc, saved))) apply(doc, saved);
     }
+    zenava::begin();  // restore only after apply() has loaded the USB identity
     ready = xTaskCreate(networkTask, "watch-net", 24576, nullptr, 1, nullptr) == pdPASS;
     mbedtls_platform_zeroize(line, sizeof(line));
 }
@@ -733,6 +753,8 @@ bool transportConfigured() {
 }
 
 bool transportWifi() { return configured && !pending.load() && radioIndex.load() && WiFi.status() == WL_CONNECTED; }
+int transportRssi() { return transportWifi() ? WiFi.RSSI() : 0; }
+bool transportRestricted() { return upgradeRefusal.load() || zenava::diagnostic().restricted; }
 uint8_t transportWifiCount() { return wifiCount.load(); }
 uint8_t transportWifiIndex() { return transportWifi() ? radioIndex.load() : 0; }
 int transportReason() { return disconnectReason.load(); }
@@ -811,7 +833,8 @@ connection::Status transportStatus() {
     const unsigned seconds = connection::remaining(millis(), last,
         wifi ? retryDelay.load() : connection::wifiInterval);
     return connection::describe(configured, transportReconnecting(), wifi, transportOnline(),
-                                zenava::bound(), phase.load(), transportReason(), seconds);
+                                zenava::bound(), phase.load(), transportReason(), seconds,
+                                transportRestricted());
 }
 
 bool transportSend(const String& text) {

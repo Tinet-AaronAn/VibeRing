@@ -26,6 +26,8 @@ void transportLoop();
 bool transportOnline();
 bool transportConfigured();
 bool transportWifi();
+int transportRssi();  // dBm, or zero when not available
+bool transportRestricted();
 uint8_t transportWifiCount();
 uint8_t transportWifiIndex();  // Connected slot, one-based; 0 while offline or unknown.
 

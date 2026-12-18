@@ -4,6 +4,19 @@
 
 int main() {
     for (int i = 0; i < motion::count; ++i) {
+        for (unsigned t = 0; t < 3600; ++t) {
+            const auto a = motion::glide(i, t, 1800, 242);
+            const auto b = motion::glide(i, t+1800, 1800, 242);
+            assert(a.position >= 0 && a.position < 1 && a.strength >= 0 && a.strength <= 242);
+            assert(a.position == b.position && a.strength == b.strength);
+            if (!a.position) assert(!a.strength);
+            const auto scan = motion::scan(i, t);
+            assert(!scan.strength || (scan.position > -.2f && scan.position < 1.5f));
+        }
+    }
+    assert(motion::glide(0, 0, 1800, 242).position != motion::glide(1, 0, 1800, 242).position);
+    assert(motion::scan(0, 0).position == .5f && motion::scan(0, 2400).position == .5f);
+    for (int i = 0; i < motion::count; ++i) {
         float previous = 0;
         for (unsigned t = 0; t <= motion::launchMs; t++) {
             const float v = motion::reveal(i, t);

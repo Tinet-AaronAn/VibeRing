@@ -9,6 +9,7 @@
 #include "companion.h"
 #include "motion.h"
 #include "dictation.h"
+#include "ota.h"
 #include "settings.h"
 #include "transport.h"
 #include "dial.h"
@@ -80,6 +81,7 @@ void loadOptions() {
 
 companion::Projection session;
 dial::Battery battery{-1, false};
+int wifiBars = -1;
 dial::ReplyLines history;
 std::deque<std::string> notified;
 std::set<std::string> attempted;
@@ -338,9 +340,10 @@ void overview() {
   char shortName[40];
   const String index = number(indexOf(focus));
   if (!online) {
-    status = !transportConfigured() ? "USB 配置 Wi-Fi" : !zenava::bound() ? "待配对" :
-             transportOnline() ? "同步中" : "已断开";
-    subtitle = "长按 A+B 设置";
+    const bool restricted = transportRestricted();
+    status = connection::cloudStatus(transportConfigured(), wifiBars >= 0, zenava::bound(),
+                                     restricted, transportOnline(), transportStatus().retrySeconds != 0);
+    subtitle = restricted && wifiBars >= 0 ? "请切换网络" : "长按 A+B 设置";
   } else if (task.id.empty()) status = "等待新会话";
   else if (values[Hidden]) title = "隐私模式";
   else {
@@ -351,7 +354,7 @@ void overview() {
   }
   if (!notice.isEmpty()) status = notice.c_str();
   else if (receipt.pending()) status = "等待回执";
-  face.overview(ring, focus, title, status, online ? "在线" : "离线", pending, focusColor(), battery,
+  face.overview(ring, focus, title, status, wifiBars, pending, focusColor(), battery,
                 online ? page : 0, online ? session.pages() : 1);
   if (subtitle) face.text(subtitle, 0, 89, muted, 116, 17);
 }
@@ -396,49 +399,29 @@ void bead(float angle, int radius, int size, uint16_t color) {
   surface->fillCircle(cx+lroundf(radius*cosf(rad)), cy+lroundf(radius*sinf(rad)), size, color);
 }
 
-// A tapered streak with a bright leading point. Clip the trail to its own task.
-void comet(float start, float head, uint16_t color) {
-  for (int j = 5; j >= 0; --j) {
-    const float end = head - j * 3.f;
-    if (end <= start) continue;
-    const float begin = end - 3.f;
-    surface->fillArc(cx, cy, 218-j/2, 212+j/2, begin < start ? start : begin, end,
-                     motion::blend(color, white, 210 - j*36));
-  }
-  bead(head, 215, 4, white);
-}
-
 void orbit(uint32_t now, bool animate) {
   const bool scanning = !available() || receipt.pending();
   for (int i = 0; i < pageSize; ++i) {
     const float reveal = launching ? motion::reveal(i, now-launchAt) : 1.f;
     if (reveal <= 0.f) continue;
-    const float start = i*72 - 122;
-    const float end = start + 64.f*reveal;
     const float weight = animate ? arcFocus.weight(i, now) : float(i == focus);
     const uint16_t base = state(slotAt(i)).color;
     int level = detail && i != focus ? 80 : 210 + int(weight*45);
     const bool live = animate && !scanning && !keys.confirming() && (!detail || i == focus);
     if (live && base == orange) {
       const float wave = cosf((now % 1800) * (2.f*PI/1800));
-      level = 185 + int(65.f*wave);
+      level = 207 + int(30.f*wave);
     }
-    const uint16_t tint = motion::blend(0, base, level);
-    face.track(i, base, base == dial::vacant ? 0.f : weight, reveal, level);
-    if (launching && reveal < 1.f) {
-      comet(start, end, tint);
-    } else if (live && base == blue) {
-      const float u = ((now + i*377) % 1860) / 1860.f;
-      if (u < .86f) comet(start, start + 64.f*u/.86f, tint);
-    }
-  }
-  if (animate && scanning && !launching) {
-    const float head = -90.f + 360.f*(now % 2400)/2400.f;
-    comet(head-18, head, receipt.pending() ? orange : muted);
+    motion::Glint glint{};
+    if (launching && reveal < 1.f) glint = {1.f, 220.f};
+    else if (animate && scanning && !launching) glint = motion::scan(i, now);
+    else if (live && (!detail || base == blue)) glint = dial::taskGlint(i, base, now);
+    face.track(i, base, base == dial::vacant ? 0.f : weight, reveal, level,
+               glint, receipt.pending() ? orange : white);
   }
 }
 
-constexpr const char* sections[] = {"连接", "显示", "提醒", "隐私", "诊断"};
+constexpr const char* sections[] = {"连接", "显示", "提醒", "隐私", "系统"};
 constexpr const char* options[] = {"亮度", "闲置降亮", "自动熄屏", "动效", "震动总开关", "隐藏任务内容",
                                    "所有消息", "震动时长"};
 const char* menuError = nullptr;
@@ -475,8 +458,48 @@ String summary() {
     case settings::Display: return "亮度 " + optionValue(Brightness);
     case settings::Alerts: return "震动 " + optionValue(Vibration);
     case settings::Privacy: return values[Hidden] ? "已隐藏 · 只读" : "完整显示";
-    default: return transportWifi() ? "WiFi 已连接" : "WiFi 未连接";
+    default: return "更新与诊断";
   }
+}
+
+String updateLabel(const ota::Status& update) {
+  using ota::State;
+  if (!transportWifi() && !update.installing()) return "需连接 Wi-Fi";
+  switch (update.state) {
+    case State::Pending: return "等待检查";
+    case State::Checking: return "检查中";
+    case State::Available: return "长按 B 安装";
+    case State::InstallPending: return "准备安装";
+    case State::Downloading: return String(update.progress) + "%";
+    case State::UpToDate: return "已是最新";
+    case State::Unauthorized: return "服务未授权";
+    case State::InstallFailed: return "安装失败";
+    case State::Failed: return "检查失败";
+    case State::Rebooting: return "正在重启";
+  }
+  return "";
+}
+
+void drawSystem() {
+  const auto update = ota::status();
+  const bool offer = update.state == ota::State::Available;
+  label("更新与诊断", 0, -150, cyan, large);
+  if (menuError) label(menuError, 0, -107, orange);
+  else if (update.installing()) label("更新中，请勿关机", 0, -107, orange);
+  else if (offer) face.text((String("新版本 v") + update.version).c_str(), 0, -107, green, 316, 17);
+  else label("v" VIBERING_VERSION "  ·  A 返回  B 检查", 0, -107, muted);
+  const char* names[] = {offer ? "安装更新" : update.installing() ? "正在更新" : "检查更新",
+                         "Wi-Fi", "原因码", "链路"};
+  const String values[] = {updateLabel(update), transportWifi() ? "已连接" : "未连接",
+                           String(transportReason()), linkState()};
+  for (int i = 0; i < menu.rows(); ++i) {
+    const auto row = dial::menuRow(menu.rows(), i);
+    const bool active = i == menu.row;
+    face.box(row, active ? 0x0947 : panel, active ? cyan : 0x2147);
+    label(names[i], -65, row.y, white, large);
+    face.text(values[i].c_str(), 68, row.y, i == settings::updateRow && offer ? green : cyan, 136, 17);
+  }
+  face.backButton(dial::menuBack);
 }
 
 void drawMenu() {
@@ -498,28 +521,24 @@ void drawMenu() {
     transportWifiView(wifi);
     const uint8_t slot = wifi.current ? wifi.current : wifi.preferred;
     const char* network = slot && slot <= wifi.saved ? wifi.names[slot - 1] : "";
-    face.connectionPage(transportStatus(), menu.row, transportConfigured(), zenava::bound(),
+    const auto status = transportStatus();
+    const bool restricted = transportWifi() && transportRestricted();
+    face.connectionPage(status, menu.row, transportConfigured(), zenava::bound(),
                         revokeConfirm, zenava::code().c_str(), zenava::status().c_str(), menuError,
-                        network);
+                        restricted ? status.detail : network);
     return;
   }
+  if (menu.section == settings::Diagnostics) return drawSystem();
   label(sections[menu.section], 0, -150, cyan, large);
   if (menuError) label(menuError, 0, -107, orange);
   else if (menu.section == settings::Privacy) label("隐藏后仅可在工作台处理", 0, -107, muted);
-  else label(menu.section == settings::Diagnostics ? "VibeRing v" VIBERING_VERSION "  ·  B 返回"
-                                                  : "A 切换  B 修改", 0, -107, muted);
+  else label("A 切换  B 修改", 0, -107, muted);
   for (int i = 0; i < menu.rows(); ++i) {
     const auto row = dial::menuRow(menu.rows(), i);
     const bool active = i == menu.row;
     const char* title;
     String value;
-    if (menu.section == settings::Diagnostics) {
-      const char* names[] = {"WiFi", "原因码", "链路"};
-      title = names[i];
-      if (i == 0) value = transportWifi() ? "已连接" : "未连接";
-      if (i == 1) value = String(transportReason());
-      if (i == 2) value = linkState();
-    } else if (menu.section == settings::Alerts && i == 3) {
+    if (menu.section == settings::Alerts && i == 3) {
       title = "试震一次";
       value = optionValue(BuzzTime);
     } else {
@@ -539,8 +558,8 @@ void render(uint32_t now) {
   const uint32_t powerMs = powerKey.duration(now);
   const bool powerPrompt = powerMs >= 400;
   if (powerPrompt && now-lastFrame >= 50) dirty = true;
-  if (menu.open && (menu.section == settings::Connection || menu.section == settings::Diagnostics)
-      && now-lastFrame >= 1000) dirty = true;
+  if (menu.open && menu.section == settings::Connection && now-lastFrame >= 1000) dirty = true;
+  if (menu.open && menu.section == settings::Diagnostics && now-lastFrame >= 250) dirty = true;
   if (detail || menu.open || now-launchAt >= motion::launchMs || !buffered || !values[Animation])
     launching = false;
   arcFocus.select(focus, now);
@@ -551,12 +570,12 @@ void render(uint32_t now) {
     for (int i = 0; i < pageSize && !ambient; ++i) {
       if (detail && i != focus) continue;
       const auto color = state(slotAt(i)).color;
-      ambient = color == blue || color == orange;
+      ambient = detail ? (color == blue || color == orange) : color != dial::vacant;
     }
   } else ambient = false;
   const bool moving = buffered && !menu.open && values[Animation] &&
                       (fast || ambient || receipt.pending());
-  const uint32_t interval = fast ? 40 : 66;
+  const uint32_t interval = fast || (!detail && ambient) ? 40 : 66;
   if (!dirty && moving == wasMoving &&
       ((!moving && !holding) || now-lastFrame < interval)) return;
   lastFrame = now;
@@ -637,9 +656,16 @@ void tap(int x, int y) {
   dirty = true;
 }
 
+void updateFirmware(bool confirmed) {
+  if (!transportWifi()) menuError = "请先连接 Wi-Fi";
+  else if (receipt.pending()) menuError = "请等待回执";
+  else if (confirmed) ota::requestInstall();
+  else ota::requestCheck();
+}
+
 void activateRow() {
-  if (menu.section == settings::Diagnostics) {
-    menu.back();
+  if (menu.onUpdate()) {
+    updateFirmware(false);
   } else if (menu.section == settings::Alerts && menu.row == 3) {
     testPulse.start(millis(), true, values[BuzzTime]);
   } else if (menu.section == settings::Connection) {
@@ -678,7 +704,8 @@ void menuInput(settings::Event event, int x, int y) {
     }
     return;
   }
-  if (event == Event::LongA) menu.back();
+  if (menu.onUpdate() && event == Event::Confirm) updateFirmware(true);
+  else if (event == Event::LongA || (menu.onUpdate() && event == Event::ClickA)) menu.back();
   else if (event == Event::ClickA) menu.next();
   else if (event == Event::ClickB) {
     if (menu.inside) activateRow();
@@ -701,7 +728,9 @@ void menuInput(settings::Event event, int x, int y) {
         activateRow();
         break;
       }
-    } else if (abs(x) <= 150 && menu.section != settings::Diagnostics) {
+    } else if (menu.section == settings::Diagnostics) {
+      if (dial::menuRow(menu.rows(), settings::updateRow).contains(x, y)) updateFirmware(false);
+    } else if (abs(x) <= 150) {
       for (int i = 0; i < menu.rows(); ++i) {
         if (!dial::menuRow(menu.rows(), i).contains(x, y)) continue;
         menu.row = i;
@@ -739,7 +768,7 @@ void pollPower(uint32_t now, bool otherInput) {
   powerPressed = valid && (status & 1);
   const bool wasHolding = powerKey.holding();
   const bool wasArmed = powerKey.armed();
-  const bool blocked = screen.asleep || otherInput || receipt.pending();
+  const bool blocked = screen.asleep || otherInput || receipt.pending() || ota::status().installing();
   if (powerKey.poll(now, valid, powerPressed, blocked)) {
     M5.Power.setVibration(0);
     M5.Power.M5pm1.powerOff();
@@ -756,7 +785,8 @@ void input(uint32_t now) {
   const bool interaction = a || b || touched || powerPressed || M5.BtnPWR.wasClicked();
   const bool notify = wakeForMessage;
   wakeForMessage = false;
-  const auto change = screen.update(now, offMs(), interaction, notify);
+  const bool updating = menu.onUpdate() && ota::status().installing();
+  const auto change = screen.update(now, offMs(), interaction || updating, notify);
   if (change == settings::Screen::Sleep) {
     dictation::cancel();
     wifi_panel::close();
@@ -813,8 +843,9 @@ void input(uint32_t now) {
     }
   }
   const bool confirming = keys.confirming(), recordingHold = keys.recordingHold(), center = keys.centerHold();
+  const bool install = menu.onUpdate() && ota::status().state == ota::State::Available;
   const Event event = keys.poll(now, a, b, touched, !menu.open && receipt.pending(),
-                                (pick >= 0 && ready()) || dictation::reviewing() || revokeConfirm,
+                                (pick >= 0 && ready()) || dictation::reviewing() || revokeConfirm || install,
                                 touch.x-cx, touch.y-cy, canDictate() && !dictation::active(),
                                 !menu.open && !detail);
   dirty |= confirming != keys.confirming() || recordingHold != keys.recordingHold() ||
@@ -881,6 +912,14 @@ void input(uint32_t now) {
 }
 
 void feedback(uint32_t now) {
+  static uint32_t signalAt = now - 2000;
+  const bool wifi = transportWifi();
+  if (wifi != (wifiBars >= 0) || (wifi && now-signalAt >= 2000)) {
+    signalAt = now;
+    const int bars = connection::wifiBars(wifi, transportRssi());
+    if ((bars != wifiBars || !available()) && !detail && !menu.open) dirty = true;
+    wifiBars = bars;
+  }
   // The PM1 estimates charge from battery voltage. Sample on the UI thread,
   // independently of Wi-Fi, and repaint only if the indicator has changed.
   static uint32_t sampledAt = now - 10000;

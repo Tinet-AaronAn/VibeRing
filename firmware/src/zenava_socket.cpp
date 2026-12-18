@@ -45,8 +45,10 @@ bool Socket::open() {
         tls.write(reinterpret_cast<uint8_t*>(request), n) != size_t(n)) return false;
     const uint32_t start = millis();
     String line;
-    if (!header(line, start) || !(line == "HTTP/1.1 101" || line.startsWith("HTTP/1.1 101 ")))
-        return false;
+    if (!header(line, start)) return false;
+    if (line == "HTTP/1.1 403" || line.startsWith("HTTP/1.1 403 ")) refusedHttp = 403;
+    if (line == "HTTP/1.1 401" || line.startsWith("HTTP/1.1 401 ")) refusedHttp = 401;
+    if (!(line == "HTTP/1.1 101" || line.startsWith("HTTP/1.1 101 "))) return false;
     Upgrade upgrade{};
     for (unsigned i = 0; i < 64 && header(line, start); ++i) {
         if (line.isEmpty()) return upgrade.ok();

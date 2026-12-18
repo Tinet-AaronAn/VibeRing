@@ -1,14 +1,20 @@
 #pragma once
 
 #include <Arduino.h>
+#include "zenava_auth_logic.h"
 
 class WiFiClientSecure;
 
 namespace zenava {
-// Network task only. Call begin once and tick while connected and time-synced.
-// Each tick performs at most one request. Close the WS before servicing interrupt().
+// Load the USB identity before begin(). Only change it later on the loop
+// task during initial USB pairing or after canClearUsb() allows removal.
+void setUsbIdentity(const char* token);
+bool canClearUsb();
 void begin();
-void tick();
+
+// Network task only. Tick while connected and time-synced.
+// Each tick performs at most one request. Close the WS before servicing interrupt().
+void tick(bool reconnected);
 bool ready();
 const char* token();  // borrowed until the next auth operation; never log it
 const char* host();
@@ -22,5 +28,6 @@ bool requestPair();
 bool requestRevoke();
 String code();
 String status();
+auth::Diagnostic diagnostic();
 bool bound();  // includes restore, refresh and pending revocation
 }  // namespace zenava

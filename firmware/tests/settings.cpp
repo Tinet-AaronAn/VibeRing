@@ -371,13 +371,15 @@ int main() {
         if (i == settings::Connection) assert(menu.rows() == settings::wifiRow + 1);
         if (i == settings::Display) assert(menu.rows() == 4);
         if (i == settings::Alerts) assert(menu.rows() == 4);
+        if (i == settings::Diagnostics) assert(menu.rows() == 4 && menu.onUpdate());
         for (int j = 0; j < menu.rows(); ++j) {
             assert(menu.row == j);
+            assert(menu.onUpdate() == (i == settings::Diagnostics && j == settings::updateRow));
             menu.next();
         }
         assert(menu.row == 0);
         menu.back();
-        assert(!menu.inside && menu.open);
+        assert(!menu.inside && menu.open && !menu.onUpdate());
         menu.next();
     }
     assert(menu.section == settings::Connection);
@@ -387,6 +389,14 @@ int main() {
                   settings::wifiRow == 2, "Only binding, reconnect, and Wi-Fi actions");
 
     using namespace connection;
+    assert(wifiBars(false, -50) == -1 && wifiBars(true, 0) == 0);
+    assert(wifiBars(true, -85) == 1 && wifiBars(true, -75) == 2 && wifiBars(true, -60) == 3);
+    assert(!strcmp(cloudStatus(true, true, false, false, false, false), "云端待配对"));
+    assert(!strcmp(cloudStatus(true, true, true, true, false, false), "工作台访问受限"));
+    assert(!strcmp(cloudStatus(true, false, true, true, false, false), "Wi-Fi 未连接"));
+    assert(!strcmp(cloudStatus(true, true, true, false, false, true), "云端重连中"));
+    assert(!strcmp(describe(true, false, true, false, false, "binding", 0, 0, true).title,
+                   "工作台访问受限"));
     const uint32_t start = UINT32_MAX - 500;
     assert(remaining(start, start, wifiInterval) == 12);
     assert(remaining(start+11999, start, wifiInterval) == 1);

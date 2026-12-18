@@ -59,10 +59,10 @@ def _status(device):
     if not all(type(status.get(k)) is bool for k in ("configured", "wifi", "online", "bound")):
         raise ValueError("无法确认手表状态，请检查 USB 端口并更新至 VibeRing 2.0 固件")
     flags = ("configured", "wifi", "online", "bound", "wifiCapable", "wifiUi",
-             "screenOff", "powerKeyGuard", "vibration", "allMessages")
+             "screenOff", "powerKeyGuard", "vibration", "allMessages", "accessRestricted")
     numbers = ("screenOffSeconds", "cachedSlots", "brightness", "vibrationMs", "messageWakes",
                "messageBuzzes", "motorErrors", "previewSlots", "wl", "reason", "attempts",
-               "snapshots", "uptime")
+               "snapshots", "uptime", "rssi", "authHttp")
     result = {key: status[key] for key in flags if type(status.get(key)) is bool}
     result.update({key: status[key] for key in numbers if type(status.get(key)) is int})
     for key in ("version", "phase"):
@@ -71,6 +71,8 @@ def _status(device):
             result[key] = value
     if status.get("link") in ("zenava", "offline"):
         result["link"] = status["link"]
+    if status.get("authStage") in ("none", "device", "poll", "refresh", "revoke", "handshake"):
+        result["authStage"] = status["authStage"]
     return result
 
 

@@ -1,5 +1,6 @@
 #pragma once
 
+#include "ota.h"
 #include "zenava_auth_logic.h"
 
 #include <ArduinoJson.h>
@@ -10,7 +11,7 @@ namespace ota {
 namespace logic {
 
 constexpr char kManifestPath[] = "/api/companions/firmware/latest";
-constexpr size_t kVersionSize = 32;
+constexpr size_t kVersionSize = sizeof(Status::version);
 constexpr size_t kPathSize = 256;
 constexpr size_t kSha256HexSize = 65;  // 64 hex chars + NUL
 // default_16MB.csv gives 6.5 MiB per OTA app slot; keep a safe ceiling.
@@ -168,28 +169,40 @@ inline bool parseManifest(const char* data, size_t len, Manifest& out) {
     return true;
 }
 
-enum class State { Pending, Checking, Downloading, UpToDate, Failed, Rebooting };
-
-struct Flow {
-    State state = State::Pending;
-    uint8_t progress = 0;
+struct Flow : Status {
+    bool manual = false;
 
     bool shouldCheck() const { return state == State::Pending; }
+    bool pending() const { return shouldCheck() || state == State::InstallPending; }
     bool busy() const { return state == State::Checking || state == State::Downloading; }
 
-    void startCheck() {
-        if (state == State::Pending) {
-            state = State::Checking;
-            progress = 0;
-        }
+    bool requestCheck() {
+        if (pending() || busy() || installing() || state == State::Available) return false;
+        manual = true;
+        progress = 0;
+        version[0] = 0;
+        state = State::Pending;
+        return true;
+    }
+
+    bool requestInstall() {
+        if (state != State::Available) return false;
+        state = State::InstallPending;
+        return true;
+    }
+
+    void start() {
+        if (shouldCheck()) state = State::Checking;
+        else if (state == State::InstallPending) state = State::Downloading;
     }
 
     bool onManifest(const char* currentVersion, const Manifest& manifest) {
         if (state != State::Checking) return false;
         if (isNewer(currentVersion, manifest.version)) {
-            state = State::Downloading;
+            strcpy(version, manifest.version);
+            state = manual ? State::Available : State::Downloading;
             progress = 0;
-            return true;
+            return !manual;
         }
         state = State::UpToDate;
         return false;
@@ -208,8 +221,14 @@ struct Flow {
         }
     }
 
-    void onFail() {
-        state = State::Failed;
+    void onFail(int http = 0) {
+        if (http == 401 || http == 403) state = State::Unauthorized;
+        else state = installing() ? State::InstallFailed : State::Failed;
+    }
+
+    void offline() {
+        // Never carry a manual install across a later reconnect.
+        if (manual && pending()) onFail();
     }
 };
 

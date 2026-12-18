@@ -14,6 +14,7 @@ public:
     bool send(const char* text) { return send(1, reinterpret_cast<const uint8_t*>(text), strlen(text)); }
     bool send(uint8_t op, const uint8_t* data, size_t size);
     uint16_t closeCode = 0;
+    uint16_t refusedHttp = 0;  // HTTP gateway, before the authenticated hello
 private:
     WiFiClientSecure tls;
     Messages messages{};

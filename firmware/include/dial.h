@@ -12,6 +12,15 @@ constexpr uint16_t white = 0xf7bf, muted = 0x9d39, panel = 0x10e4;
 constexpr uint16_t cyan = 0x471f, blue = 0x44ff, orange = 0xfd68, green = 0x470f, red = 0xfa6e;
 constexpr uint16_t vacant = 0x18e5;
 
+inline motion::Glint taskGlint(int index, uint16_t color, uint32_t now) {
+  if (color == blue)   return motion::glide(index, now, 1800, 242);
+  if (color == orange) return motion::glide(index, now, 2400, 216);
+  if (color == red)    return motion::glide(index, now, 2400, 165);
+  if (color == green)  return motion::glide(index, now, 2400, 252);
+  if (color == muted)  return motion::glide(index, now, 3600, 255);
+  return {};
+}
+
 struct Slot {
   const char* name;
   const char* status;
@@ -46,19 +55,20 @@ struct Face {
             const uint8_t* heading);
   void text(const char* s, int dx, int dy, uint16_t color, int width, int size = 24);
   void box(Box b, uint16_t fill, uint16_t edge);
-  void backButton(Box b);
+  void backButton(Box b, bool selected = false);
   void menuRing(int selected);
   void connectionPage(connection::Status status, int focus, bool configured, bool bound,
                       bool confirming, const char* code, const char* auth, const char* error = nullptr,
                       const char* network = nullptr);
   void choice(Box b, const char* option, bool picked, const char* description = nullptr);
   void indexes();
-  void track(int index, uint16_t color, float weight, float reveal, int level);
+  void track(int index, uint16_t color, float weight, float reveal, int level,
+             motion::Glint glint = {}, uint16_t highlight = white);
   void wave(uint16_t color, uint32_t now);
-  void footer(const char* connection, Battery battery, int page, int pages);
+  void footer(int wifiBars, Battery battery, int page, int pages);
   void slotName(char (&out)[40], const char* name, int width) const;
   void overview(const Slot* slots, int focus, const char* name, const char* status,
-                const char* connection, int count, uint16_t color, Battery battery,
+                int wifiBars, int count, uint16_t color, Battery battery,
                 int page = 0, int pages = 1);
   void detail(int focus, const Slot& slot, const char* activity, bool awaiting);
   void history(const char* heading, const char* status, uint16_t color,

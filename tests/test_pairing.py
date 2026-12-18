@@ -75,20 +75,21 @@ class PairingTests(unittest.TestCase):
         self.assertFalse(self.home.exists())
 
     def test_status_is_allowlisted_and_bound_must_be_boolean(self):
-        self.status.update(version="2.0", screenOff=True, screenOffSeconds=30, powerKeyGuard=True, bound=True)
+        self.status.update(version="2.0", screenOff=True, screenOffSeconds=30, powerKeyGuard=True, bound=True,
+                           authHttp=403, accessRestricted=True, rssi=-55)
         visible = self.status.copy()
         del visible["type"]
         self.status.update(route=1, relayConfigured=True, relayCapable=True, link="old", token="redacted",
-                           ssid="private", phase={"password": "private"}, unknown="not printed")
+                           ssid="private", phase={"password": "private"}, authStage="private", unknown="not printed")
         self.respond()
         with patch("builtins.print") as out:
             self.run_cli("status", "COM3")
             out.assert_called_once_with(visible)
-        self.status.update(link="zenava", phase="online", online=True, reason="sensitive")
+        self.status.update(link="zenava", phase="online", online=True, reason="sensitive", authStage="refresh")
         self.respond()
         with patch("builtins.print") as out:
             self.run_cli("status", "COM3")
-            out.assert_called_once_with(dict(visible, online=True, link="zenava", phase="online"))
+            out.assert_called_once_with(dict(visible, online=True, link="zenava", phase="online", authStage="refresh"))
         for bound in (0, "true", None):
             self.status.update(bound=bound)
             self.respond()

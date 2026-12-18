@@ -51,12 +51,12 @@ static void wire() {
 static void pairing() {
     Flow f;
     const int64_t start = 4294967040LL;  // cross a 32-bit millisecond wrap
-    assert(!f.bound && !f.ready(start) && f.next(start) == Action::None);
+    assert(f.idle() && !f.ready(start) && f.next(start) == Action::None);
     assert(!f.request(Action::Revoke));
     assert(f.request(Action::Device) && !f.request(Action::Device));
-    assert(f.next(start) == Action::Device);
+    assert(!f.idle() && f.next(start) == Action::Device);
     f.issued(start, start + 100, 300, 5);
-    assert(!f.request(Action::Device));
+    assert(!f.idle() && !f.request(Action::Device));
     assert(f.next(start + 5099) == Action::None);
     assert(f.next(start + 5100) == Action::Poll);
     f.failed(Action::Poll, 400, "authorization_pending", start + 5300, 0);
@@ -82,9 +82,11 @@ static void pairing() {
 
 static void rotation() {
     Flow f;
-    f.bound = true;  // restored only the refresh token
+    f.restored();
+    assert(f.bound && !f.idle() && !strcmp(f.message, "恢复授权"));
     assert(!f.ready(0) && f.next(0) == Action::Refresh && !f.request(Action::Device));
     f.granted(100, 900, true);
+    assert(!strcmp(f.message, "已绑定"));
     assert(f.ready(840099) && !f.ready(840100));
     assert(f.next(840100) == Action::Refresh);
     int64_t now = 840100;
@@ -96,6 +98,7 @@ static void rotation() {
     f.failed(Action::Refresh, 0, "", now, 0, true);  // reply lost after send
     assert(!f.bound && f.next(now) == Action::None);
     f.granted(now, 900, false);
+    assert(!strcmp(f.message, "已绑定·仅本次"));
     f.unauthorized();
     assert(!f.ready(now) && f.next(now) == Action::Refresh);
     f.granted(now, 900, false);
@@ -109,10 +112,46 @@ static void rotation() {
     f.unauthorized();
     assert(f.next(now) == Action::Refresh);
     f.failed(Action::Refresh, 503, "", now, 0);
-    assert(!f.bound && f.next(now + 50000) == Action::None);
+    assert(f.bound && !f.ready(now) && f.next(now + 50000) == Action::None);
+    assert(f.reconnect() && f.next(now + 50000) == Action::Refresh);
     f.granted(now, 900, false);
     f.failed(Action::Refresh, 400, "invalid_grant", now, 0);
     assert(!f.bound && f.request(Action::Device));
+}
+
+static void networkPolicy() {
+    for (int http : {401, 403}) {
+        Flow f;
+        assert(f.request(Action::Device));
+        f.failed(Action::Device, http, "", 1, 0);
+        assert(f.idle() && f.failure.restricted && f.failure.http == http);
+        assert(!strcmp(f.failure.stage(), "device"));
+        assert(f.reconnect() && !f.failure.restricted && f.next(2) == Action::None);
+        assert(f.request(Action::Device));
+        f.issued(10, 11, 300, 5);
+        f.failed(Action::Poll, http, "", 5011, 0);
+        assert(f.idle() && f.failure.restricted && !strcmp(f.failure.stage(), "poll"));
+        f.failed(Action::Poll, http, "access_denied", 5012, 0);
+        assert(f.idle() && !f.failure.restricted && !strcmp(f.message, "工作台已拒绝配对"));
+
+        for (bool recovering : {false, true}) {
+            f.restored();
+            if (recovering) f.unauthorized();
+            f.failed(Action::Refresh, http, "", 50, 0);
+            assert(f.bound && f.failure.restricted && !f.ready(51));
+            assert(!strcmp(f.failure.stage(), "refresh"));
+            assert(f.next(3600000) == Action::None && !f.request(Action::Device));
+            assert(f.reconnect() && f.next(3600001) == Action::Refresh);
+            f.granted(3600001, 900, true);
+            assert(f.bound && f.ready(3600002) && !f.failure.restricted);
+        }
+        f.failed(Action::Refresh, http, "invalid_grant", 3600100, 0);
+        assert(!f.bound && !f.reconnect() && f.next(3600101) == Action::None);
+    }
+    Flow f;
+    f.restored();
+    f.failed(Action::Refresh, 0, "", 100, 0, true);
+    assert(!f.bound && !f.reconnect() && f.next(101) == Action::None);
 }
 
 static void revoke() {
@@ -132,7 +171,7 @@ static void revoke() {
     assert(f.bound && !f.revoking && !f.request(Action::Device));
     assert(f.request(Action::Revoke));
     f.clear("已解绑");
-    assert(!f.bound && !f.ready(2000) && f.request(Action::Device));
+    assert(f.idle() && !f.ready(2000) && f.request(Action::Device));
 }
 
 int main() {
@@ -140,5 +179,6 @@ int main() {
     wire();
     pairing();
     rotation();
+    networkPolicy();
     revoke();
 }

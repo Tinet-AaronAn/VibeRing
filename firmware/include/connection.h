@@ -6,6 +6,23 @@
 namespace connection {
 constexpr uint32_t wifiInterval = 12000;
 
+// -1 means disconnected; 0 means associated but RSSI isn't available yet.
+inline int wifiBars(bool connected, int rssi) {
+    if (!connected) return -1;
+    if (rssi >= 0 || rssi < -127) return 0;
+    return rssi >= -60 ? 3 : rssi >= -75 ? 2 : 1;
+}
+
+inline const char* cloudStatus(bool configured, bool wifi, bool bound, bool restricted,
+                               bool syncing, bool retrying) {
+    if (!configured) return "USB 配置 Wi-Fi";
+    if (!wifi) return "Wi-Fi 未连接";
+    if (restricted) return "工作台访问受限";
+    if (!bound) return "云端待配对";
+    if (syncing) return "云端同步中";
+    return retrying ? "云端重连中" : "云端连接中";
+}
+
 inline unsigned remaining(uint32_t now, uint32_t last, uint32_t interval) {
     const uint32_t elapsed = now - last;
     return elapsed >= interval ? 0 : (interval - elapsed + 999) / 1000;
@@ -19,7 +36,8 @@ struct Status {
 
 // Snapshot of the network task, not a second retry timer running in the UI.
 inline Status describe(bool configured, bool reconnecting, bool wifi, bool online,
-                       bool bound, const char* phase, int reason, unsigned seconds) {
+                       bool bound, const char* phase, int reason, unsigned seconds,
+                       bool restricted = false) {
     if (!configured) return {"未初始化", "请先完成 USB 初始化", 0};
     if (reconnecting) return {"正在重连", "正在重新建立连接", 0};
     if (online) return {"Zenava 在线", "Wi-Fi 已连接", 0};
@@ -31,6 +49,7 @@ inline Status describe(bool configured, bool reconnecting, bool wifi, bool onlin
         return {title, "等待自动重试", seconds};
     }
     if (!strcmp(phase, "clock")) return {"正在校时", "Wi-Fi 已连接", 0};
+    if (restricted) return {"工作台访问受限", "请更换可访问工作台的网络", 0};
     if (!bound) return {"未绑定", "Wi-Fi 已连接", 0};
     if (!strcmp(phase, "version")) return {"协议不兼容", "请更新固件", 0};
     if (!strcmp(phase, "retry") && seconds)

@@ -3,6 +3,8 @@
 #include "settings.h"
 #include <algorithm>
 #include <cassert>
+#include <cmath>
+#include <cstdio>
 #include <fstream>
 #include <vector>
 
@@ -31,13 +33,79 @@ int main(int argc, char** argv) {
   assert(!*clipped);
   auto batteryInk = [&](int level, bool charging) {
     frame.fillScreen(0);
-    face.footer("在线", {level, charging}, 0, 2);
+    face.footer(3, {level, charging}, 0, 2);
     return frame.readPixel(face.x+61-32+10, face.y+158-6);
   };
   assert(batteryInk(-1, false) == muted && batteryInk(101, false) == muted);
   assert(batteryInk(0, false) == red && batteryInk(20, false) == red);
   assert(batteryInk(21, false) == white && batteryInk(100, false) == white);
   assert(batteryInk(15, true) == green);
+  for (int signal = -1; signal <= 3; ++signal) {
+    frame.fillScreen(0);
+    face.footer(signal, {82, false}, 0, 2);
+    const int sx = face.x-61-26, sy = face.y+158+6;
+    assert(frame.readPixel(sx, sy) == (signal >= 0 ? cyan : muted));
+    for (int i = 1; i <= 3; ++i)
+      assert((frame.readPixel(sx, sy-2-i*4) == cyan) == (signal >= i));
+  }
+  if (argc == 2 && std::string(argv[1]) == "test") {
+    auto pixel = [&](int dx, int dy) { return frame.readPixel(face.x+dx, face.y+dy); };
+    frame.fillScreen(0);
+    face.track(0, blue, 1, 0, 255);
+    assert(!pixel(0, -215));
+    face.track(0, blue, 1, 1, 255);
+    assert(pixel(0, -215) == blue);
+    // Both boundaries have fractional coverage; the index band stays untouched.
+    for (int r : {202, 228}) assert(pixel(0, -r) && pixel(0, -r) != blue);
+    assert(!pixel(0, -201) && !pixel(0, -229));
+    assert(pixel(-114, -182) == blue && pixel(114, -182) == blue);
+    assert(!pixel(126, -174));  // gap before the next task
+    face.track(0, blue, 1, 1, 255, {.5f, 240});
+    assert(pixel(0, -215) != blue && pixel(-40, -211) != blue);
+    assert(pixel(40, -211) == blue && !pixel(126, -174));
+    assert(!taskGlint(0, vacant, 500).strength);
+    for (auto color : {green, muted}) {
+      const auto glint = taskGlint(0, color, 500);
+      assert(glint.strength >= 240 && taskGlint(0, color, 700).position > glint.position);
+      // A bright tip and a darker leading edge must survive RGB565 quantization
+      // on both narrow and selected tracks.
+      for (int selected : {0, 1}) {
+        face.track(0, color, selected, 1, selected ? 255 : 210, {.5f, glint.strength});
+        const auto redChannel = [&](int x, int y) { return pixel(x,y) >> 11; };
+        assert(redChannel(0,-215) >= 29);
+        assert(redChannel(22,-214) < redChannel(60,-206));
+      }
+    }
+    for (int slot = 0; slot < 5; ++slot) {
+      frame.fillScreen(0);
+      face.track(slot, green, .6f, 1, 255);
+      for (int step = 0; step <= 64; ++step) {
+        float angle = (slot*72-122+step)*.01745329252f;
+        assert(pixel(lroundf(215*cosf(angle)), lroundf(215*sinf(angle))) == green);
+      }
+    }
+    return 0;
+  }
+  if (argc == 2 && std::string(argv[1]) == "swim") {
+    const Slot tasks[] = {{"接口联调", "进行中", blue, "进行中"}, {"订单表", "等你", orange, "等你"},
+                          {"回归", "已完成", green, "已完成"}, {"导出", "出错", red, "出错"},
+                          {"文档", "空闲", muted, "空闲"}};
+    std::vector<uint8_t> bytes(466*466*3);
+    for (uint32_t now = 0; now < 7200; now += 40) {
+      frame.fillScreen(0);
+      face.overview(tasks, 0, tasks[0].name, tasks[0].status, 3, 1, blue, {82, false});
+      face.wave(blue, now);
+      for (int i = 0; i < 5; ++i) {
+        const auto color = tasks[i].color;
+        int level = i ? 210 : 255;
+        if (color == orange) level = 207 + int(30.f*cosf((now%1800)*6.2831853f/1800));
+        face.track(i, color, !i, 1, level, taskGlint(i, color, now));
+      }
+      frame.readRectRGB(0, 0, 466, 466, bytes.data());
+      if (fwrite(bytes.data(), 1, bytes.size(), stdout) != bytes.size()) return 1;
+    }
+    return 0;
+  }
   auto save = [&](const std::string& name) {
     std::vector<uint8_t> bytes(466*466*3);
     frame.readRectRGB(0, 0, 466, 466, bytes.data());
@@ -92,7 +160,7 @@ int main(int argc, char** argv) {
     for (int detail = 0; detail <= 1; ++detail) {
       frame.fillScreen(0);
       if (!detail) {
-        face.overview(tasks, 0, tasks[0].name, tasks[0].status, "在线", 1, blue, {82, false});
+        face.overview(tasks, 0, tasks[0].name, tasks[0].status, 3, 1, blue, {82, false});
         face.wave(blue, 1200);
       } else {
         face.history("01 语音回复", "VibeRing · 进行中", blue, lines, 0,
@@ -111,7 +179,7 @@ int main(int argc, char** argv) {
     if (mode == 0 || mode == 1 || mode == 4) {
       const Battery reading = mode == 0 ? Battery{82, false}
                             : mode == 1 ? Battery{100, true} : Battery{18, false};
-      face.overview(slots, 0, slots[0].name, slots[0].status, "在线",
+      face.overview(slots, 0, slots[0].name, slots[0].status, 3,
                     mode ? 0 : 2, blue, reading, mode == 4 ? 1 : 0, mode == 1 ? 1 : 2);
       if (mode) face.text("终端请求", 0, 89, muted, 116, 17);
       face.wave(blue, 1200);

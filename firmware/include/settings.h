@@ -242,15 +242,16 @@ enum Section { Connection, Display, Alerts, Privacy, Diagnostics, Sections };
 constexpr int pairingRow = 0;
 constexpr int reconnectRow = 1;
 constexpr int wifiRow = 2;
+constexpr int updateRow = 0;
 struct Menu {
     bool open = false, inside = false;
     int section = Connection, row = 0;
 
     int rows() const {
         if (section == Connection) return wifiRow + 1;
-        if (section == Display || section == Alerts) return 4;
-        return section == Privacy ? 1 : 3;
+        return section == Privacy ? 1 : 4;
     }
+    bool onUpdate() const { return open && inside && section == Diagnostics && row == updateRow; }
     void next() {
         if (inside) row = (row + 1) % rows();
         else section = (section + 1) % Sections;

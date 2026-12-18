@@ -1,5 +1,6 @@
 #include "dial.h"
 #include "settings.h"
+#include <algorithm>
 #include <cmath>
 #include <cstdio>
 #include <cstring>
@@ -62,8 +63,8 @@ void Face::box(Box b, uint16_t fill, uint16_t edge) {
   g->fillSmoothRoundRect(left+2, top+2, b.w-4, b.h-4, b.radius-2, fill);
 }
 
-void Face::backButton(Box b) {
-  box(b, 0x1926, 0x424b);
+void Face::backButton(Box b, bool selected) {
+  box(b, selected ? 0x0947 : 0x1926, selected ? cyan : 0x424b);
   const int left = x+b.x-38;
   g->drawWideLine(left+8, y+b.y-9, left, y+b.y, 1.7f, white);
   g->drawWideLine(left, y+b.y, left+8, y+b.y+9, 1.7f, white);
@@ -133,17 +134,85 @@ void Face::indexes() {
   }
 }
 
-void Face::track(int index, uint16_t color, float weight, float reveal, int level) {
-  const float start = index*72-122, end = start + 64*reveal;
-  const int half = 4 + lroundf(9*weight);
-  const auto tint = blend(0, color, level);
-  g->fillArc(x, y, 215+half, 215-half, start, end, tint);
-  for (float a : {start, end}) {
-    g->fillSmoothCircle(x+lroundf(215*cosf(a*rad)), y+lroundf(215*sinf(a*rad)), half, tint);
-  }
-  if (half > 6) {
-    // The inner rim follows the selected track without doubling its thickness.
-    g->fillArc(x, y, 215-half+2, 215-half, start, end, blend(tint, white, 65));
+static float smooth(float t) {
+  if (t <= 0.f) return 0.f;
+  if (t >= 1.f) return 1.f;
+  return t*t*(3.f-2.f*t);
+}
+
+void Face::track(int index, uint16_t color, float weight, float reveal, int level,
+                 motion::Glint glint, uint16_t highlight) {
+  if (reveal <= 0.f) return;
+  constexpr float radius = 215.f;
+  const float half = 4.25f + 8.75f*weight, edge = half + .75f;
+  const float start = (index*72-122)*rad, span = 64.f*rad*reveal;
+  const float ax = cosf(start), ay = sinf(start);
+  const float bx = cosf(start+span), by = sinf(start+span);
+  const float head = start + span*glint.position;
+  const float hx = cosf(head), hy = sinf(head);
+  const bool broad = color == green || color == muted;
+  const float core = 1.f / (2.f + (broad ? .54f : .24f)*half);
+  const uint16_t tint = blend(0, color, level);
+
+  // Bound the chord by its sagitta and the two rounded caps. Intersect
+  // each scanline with the annulus, never rasterize a full-screen mask.
+  const float pad = edge + radius*(1.f-cosf(span*.5f));
+  const int left = floorf(radius*std::min(ax,bx)-pad), right = ceilf(radius*std::max(ax,bx)+pad);
+  const int top = floorf(radius*std::min(ay,by)-pad), bottom = ceilf(radius*std::max(ay,by)+pad);
+  const float inner2 = (radius-edge)*(radius-edge), outer2 = (radius+edge)*(radius+edge);
+  lgfx::rgb565_t row[230];  // one half-scanline; no per-frame heap allocation
+  for (int dy = top; dy <= bottom; ++dy) {
+    const int yy = dy*dy;
+    if (yy >= outer2) continue;
+    const int outer = int(sqrtf(outer2-yy));
+    const int inner = yy < inner2 ? int(sqrtf(inner2-yy)) : 0;
+    auto paint = [&](int from, int to) {
+      int first = -1, last = -1;
+      for (int dx = from; dx <= to; ++dx) {
+        const float before = ax*dy - ay*dx, after = bx*dy - by*dx;
+        float d;
+        if (before < 0 || after > 0) {
+          const float u = dx-radius*(before < 0 ? ax : bx);
+          const float v = dy-radius*(before < 0 ? ay : by);
+          const float d2 = u*u + v*v;
+          if (d2 >= edge*edge) continue;
+          d = sqrtf(d2);
+        } else {
+          // Second-order radial distance, <0.04 px error in this band.
+          const float q = (dx*dx + yy - radius*radius) / (2.f*radius);
+          d = fabsf(q - q*q / (2.f*radius));
+        }
+        if (d >= edge) continue;
+        uint16_t ink = tint;
+        if (weight > 0.f && d > half-2.5f)
+          ink = blend(ink, white, int(44.f*weight*smooth((d-half+2.5f)*.5f)));
+        if (glint.strength > 0.f) {
+          // Signed tangent distance: a narrow luminous tip and a longer,
+          // tapered wash, both clipped by the track's own coverage.
+          const float ahead = hx*dy - hy*dx;
+          if (broad && ahead > 0.f && ahead < 44.f) {
+            // A soft leading shadow separates the silver tip from pale tracks.
+            const float shadow = smooth(1.f - fabsf(ahead-22.f)/22.f);
+            ink = blend(ink, 0, int(.38f*glint.strength*shadow));
+          }
+          if (ahead > -86.f && ahead < 20.f) {
+            const float wash = smooth(1.f + ahead*(ahead < 0 ? 1.f/86 : -1.f/20));
+            const float tip = ahead*(ahead < 0 ? (broad ? 1.f/43 : 1.f/29) : (broad ? 1.f/10 : 1.f/7));
+            const float shine = .43f*wash + .57f*smooth(1.f-tip*tip-d*d*core*core);
+            ink = blend(ink, highlight, int(glint.strength*shine));
+          }
+        }
+        if (d > half-.75f) ink = blend(0, ink, int(255.f*smooth((edge-d)/1.5f)));
+        const int k = dx-from;
+        if (first < 0) first = k;
+        while (last >= 0 && last+1 < k) row[++last].raw = 0;
+        row[k].raw = ink;
+        last = k;
+      }
+      if (first >= 0) g->pushImage(x+from+first, y+dy, last-first+1, 1, row+first);
+    };
+    paint(std::max(left,-outer), std::min(right,-std::max(1,inner)));
+    paint(std::max(left,inner), std::min(right,outer));
   }
 }
 
@@ -182,14 +251,18 @@ void Face::wave(uint16_t color, uint32_t now) {
   }
 }
 
-void Face::footer(const char* connection, Battery battery, int page, int pages) {
+void Face::footer(int wifiBars, Battery battery, int page, int pages) {
   const int offset = pages > 1 ? 61 : 45;
   const int baseline = 158;
-  for (int i = 0; i < 3; ++i) {
-    const int h = 6 + i*4;
-    g->fillRoundRect(x-offset-32+i*6, y+baseline+7-h, 4, h, 2, muted);
+  const int sx = x-offset-26, sy = y+baseline+6;
+  const bool wifi = wifiBars >= 0;
+  g->fillCircle(sx, sy, 2, wifi ? cyan : muted);
+  for (int i = 1; i <= 3; ++i) {
+    const int radius = 3 + 4*i;
+    g->fillArc(sx, sy, radius, radius-2, -135, -45, i <= wifiBars ? cyan : 0x424b);
   }
-  if (pages < 100) text(connection, 13-offset, baseline, muted, 54, 17);
+  if (!wifi) g->drawWideLine(sx-9, sy-16, sx+7, sy, 2, orange);
+  if (pages < 100) text(wifi ? "已连接" : "未连接", 14-offset, baseline, wifi ? cyan : muted, 54, 17);
   if (pages > 1) {
     char mark[24];
     snprintf(mark, sizeof(mark), "%d/%d", page + 1, pages);
@@ -230,7 +303,7 @@ void Face::slotName(char (&out)[40], const char* name, int width) const {
 }
 
 void Face::overview(const Slot* slots, int focus, const char* name, const char* status,
-                    const char* connection, int count, uint16_t color, Battery battery,
+                    int wifiBars, int count, uint16_t color, Battery battery,
                     int page, int pages) {
   indexes();
   for (int i = 0; i < motion::count; ++i) {
@@ -262,7 +335,7 @@ void Face::overview(const Slot* slots, int focus, const char* name, const char* 
     box(pending, 0x28e1, 0x7243);
     text(badge, 0, pending.y, orange, 84, 17);
   }
-  footer(connection, battery, page, pages);
+  footer(wifiBars, battery, page, pages);
 }
 
 // Use the actual device font advances, including half-width Latin characters.

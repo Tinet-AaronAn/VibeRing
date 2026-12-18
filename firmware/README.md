@@ -11,7 +11,7 @@ make firmware
 make test
 ```
 
-`make firmware` 只构建，不连接串口。PlatformIO 下载的工具链和依赖在 `firmware/.pio/`。应用镜像为 `firmware/.pio/build/m5stack-stopwatch/firmware.bin`，不是合并镜像。主机测试需要 C++11；装有 SDL2 与 pkg-config 时也会运行真实绘制代码的内存交互测试。界面字库随仓库分发，普通构建不需要重建。
+`make firmware` 只构建，不连接串口。PlatformIO 下载的工具链和依赖在 `firmware/.pio/`。应用镜像为 `firmware/.pio/build/m5stack-stopwatch/firmware.bin`，不是合并镜像。主机测试需要 C++11；`pkg-config` 能找到 `mbedcrypto` 时会测试绑定记录的加解密与跨版本兼容性，能找到 SDL2 时会运行真实绘制代码的内存交互测试。界面字库随仓库分发，普通构建不需要重建。
 
 ## 烧录
 
@@ -24,6 +24,6 @@ make test
 
 ## 运行
 
-按住 A+B 约 0.8 秒进入设置。连接页提供工作台绑定/解绑、重新连接和 Wi-Fi 管理。解绑需要再次确认，成功以工作台返回 HTTP 204 为准。未启用安全存储的开发板重启后会丢失本次授权；设备不可用时请在工作台清理绑定。
+按住 A+B 约 0.8 秒进入设置。连接页提供工作台绑定/解绑、重新连接和 Wi-Fi 管理。解绑需要再次确认，成功以工作台返回 HTTP 204 为准。2.0.1 起普通开发板也会保存绑定。升级后如显示「未绑定」，请完成一次授权；确认显示「已绑定」而非「已绑定·仅本次」。重启后可用 `make status` 核对 `bound`，联网校时并恢复会话后再核对 `online`。保留绑定时不要擦除 NVS 或整片 Flash。
 
 任务列表仅来自当前连接的完整快照。长按 B 确认提问与审批；普通会话详情中长按 B 开始语音，松开等待草稿，核对后再次长按 B 确认。网络中断、更换目标或熄屏都不会自动提交。

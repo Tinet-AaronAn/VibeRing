@@ -25,6 +25,9 @@ inline Box keyBox(int row, int column, int count) {
 }
 
 struct Keyboard {
+    enum Control { Shift, Layout, Space, Erase, Back, Connect, Controls };
+    enum class Result { Stay, Return, Join };
+
     char text[64] = {};
     unsigned length = 0;
     bool upper = false, symbols = false;
@@ -55,10 +58,8 @@ struct Keyboard {
         return 0;
     }
 
-    void clampFocus() {
-        const int total = keyCount();
-        if (!total || focus < 0 || focus >= total) focus = 0;
-    }
+    bool selected(Control control) const { return focus == keyCount() + control; }
+    bool canJoin() const { return length >= 8; }
 
     void clear() {
         volatile char* p = text;
@@ -74,36 +75,49 @@ struct Keyboard {
         if (length) text[--length] = 0;
     }
     void nextKey() {
-        const int total = keyCount();
-        if (total) focus = (focus + 1) % total;
+        focus = (focus + 1) % (keyCount() + Controls);
     }
-    void commit() {
-        const char c = keyAt(focus);
-        if (c) append(c);
-    }
-    void tap(int x, int y, uint32_t) {
-        if (tools[0].contains(x,y)) {
+    Result commit() {
+        // A layout switch can change the number of characters. Keep the
+        // same control selected rather than jumping to a neighbouring key.
+        switch (focus - keyCount()) {
+        case Shift:
             upper = !upper;
-            clampFocus();
-        } else if (tools[1].contains(x,y)) {
+            focus = keyCount() + Shift;
+            break;
+        case Layout:
             symbols = !symbols;
             upper = false;
-            clampFocus();
-        } else if (tools[2].contains(x,y)) append(' ');
-        else if (tools[3].contains(x,y)) erase();
-        else {
-            int idx = 0;
-            for (int i = 0; i < 3; ++i) {
-                const char* line = row(i);
-                const int count = strlen(line);
-                for (int j = 0; j < count; ++j, ++idx) {
-                    if (keyBox(i,j,count).contains(x,y)) {
-                        focus = idx;
-                        return append(line[j]);
-                    }
+            focus = keyCount() + Layout;
+            break;
+        case Space: append(' '); break;
+        case Erase: erase(); break;
+        case Back: return Result::Return;
+        case Connect: return canJoin() ? Result::Join : Result::Stay;
+        default:
+            if (const char c = keyAt(focus)) append(c);
+        }
+        return Result::Stay;
+    }
+    Result tap(int x, int y) {
+        for (int i = 0; i < Controls; ++i) {
+            const Box box = i == Back ? cancel : i == Connect ? submit : tools[i];
+            if (box.contains(x,y)) {
+                focus = keyCount() + i;
+                return commit();
+            }
+        }
+        int idx = 0;
+        for (int i = 0; i < 3; ++i) {
+            const int count = strlen(row(i));
+            for (int j = 0; j < count; ++j, ++idx) {
+                if (keyBox(i,j,count).contains(x,y)) {
+                    focus = idx;
+                    return commit();
                 }
             }
         }
+        return Result::Stay;
     }
 };
 

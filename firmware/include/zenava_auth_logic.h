@@ -56,6 +56,23 @@ inline bool validCodes(const char* user, const char* device) {
 
 enum class Action { None, Device, Poll, Refresh, Revoke };
 
+// Fixed labels only: never expose response bodies, short codes or credentials.
+struct Diagnostic {
+    Action action = Action::None;
+    int http = 0;
+    bool restricted = false;
+
+    const char* stage() const {
+        switch (action) {
+            case Action::Device: return "device";
+            case Action::Poll: return "poll";
+            case Action::Refresh: return "refresh";
+            case Action::Revoke: return "revoke";
+            default: return "none";
+        }
+    }
+};
+
 // Encode opaque values bytewise. Even a device_code containing '+', '&' or
 // percent escapes must be submitted as one field, never interpreted as a URL.
 inline bool form(char (&out)[kFormSize], Action action, const char* secret) {
@@ -100,7 +117,9 @@ struct Flow {
     unsigned failures = 0;
     Action pairing = Action::None;
     const char* message = "未绑定";
+    Diagnostic failure;
 
+    bool idle() const { return !bound && pairing == Action::None; }
     bool expired(int64_t now) const { return deadline && now >= deadline; }
     bool ready(int64_t now) const { return bound && !revoking && now < refreshAt; }
 
@@ -116,19 +135,25 @@ struct Flow {
         message = reason;
     }
 
+    void restored() {
+        clear("恢复授权");
+        bound = true;  // no access token: refresh before opening a session
+    }
+
     bool request(Action action) {
-        if (action == Action::Device && !bound && pairing == Action::None) {
+        if (action == Action::Device && idle()) {
             clear("申请配对码");
             pairing = action;
             return true;
         }
-        if (action != Action::Revoke || !bound || revoking) return false;
+        if (action != Action::Revoke || !bound || revoking || due == INT64_MAX) return false;
         revoking = true;
         message = "正在解绑";
         return true;
     }
 
     void issued(int64_t started, int64_t now, uint32_t ttl, uint32_t seconds) {
+        failure = {};
         pairing = Action::Poll;
         deadline = started + 1000LL * ttl;
         interval = 1000LL * seconds;
@@ -138,6 +163,7 @@ struct Flow {
     }
 
     void granted(int64_t started, uint32_t ttl, bool saved) {
+        failure = {};
         bound = true;
         pairing = Action::None;
         deadline = interval = due = failures = 0;
@@ -159,11 +185,42 @@ struct Flow {
 
     void welcomed() { triedRefresh = false; }
 
-    // A refresh with an indeterminate result may already have consumed the
-    // previous credential. Do not replay it or retry a failed 4401 recovery.
+    // A refusal at the network gateway is not proof of revocation. A new
+    // network or explicit reconnect can resume a refused (not lost) refresh.
+    bool reconnect() {
+        if (!failure.restricted && due != INT64_MAX) return false;
+        failure = {};
+        due = 0;
+        message = bound ? "恢复授权" : "未绑定";
+        return true;
+    }
+
+    // An indeterminate refresh may have consumed the old token. Never
+    // replay it. An explicit network refusal is a different outcome.
     void failed(Action action, int http, const char* error, int64_t now,
                 unsigned jitter, bool lostResponse = false) {
-        if (action == Action::Refresh && (recovering || lostResponse)) {
+        const bool invalid = !strcmp(error, "invalid_grant") || !strcmp(error, "expired_token");
+        const bool denied = !strcmp(error, "access_denied");
+        bool restricted = false;
+        if (action == Action::Refresh && lostResponse) {
+            clear("刷新结果未知·请重新配对");
+        } else if (action == Action::Refresh && invalid) {
+            clear("授权已失效·请重新配对");
+        } else if (action == Action::Refresh && (http == 401 || http == 403 || denied)) {
+            // Block all sessions. Keep the saved credential, but don't hammer
+            // an access policy or loop after a WebSocket 4401.
+            restricted = true;
+            refreshAt = 0;
+            due = INT64_MAX;
+            revoking = false;
+            message = denied ? "刷新被拒绝·请核对工作台" :
+                      http == 403 ? "刷新授权受限 (403)" : "刷新未授权 (401)";
+        } else if (action == Action::Refresh && recovering &&
+                   (!http || http == 408 || http == 429 || http >= 500)) {
+            due = INT64_MAX;
+            revoking = false;
+            message = "刷新失败·请重连";
+        } else if (action == Action::Refresh && recovering) {
             clear("请重新配对");
         } else if (action == Action::Poll &&
                    ((http == 400 && !strcmp(error, "authorization_pending")) ||
@@ -172,6 +229,8 @@ struct Flow {
             failures = 0;
             due = now + interval;
             message = "等待确认";
+            failure = {};
+            return;
         } else if (!http || http == 408 || http == 429 || http >= 500) {
             const int64_t delay = failures < 5 ? 1000LL << failures++ : 30000;
             due = now + (delay > interval ? delay : interval) + jitter % 501;
@@ -182,14 +241,22 @@ struct Flow {
                 revoking = false;  // only a 204 confirms revocation
                 message = "解绑失败";
             }
-        } else if (!strcmp(error, "access_denied") || http == 403) {
-            clear("授权被拒绝");
-        } else if (!strcmp(error, "invalid_grant") || !strcmp(error, "expired_token") ||
-                   http == 401) {
-            clear("请重新配对");
+        } else if (denied) {
+            clear(action == Action::Poll ? "工作台已拒绝配对" : "配对申请被拒绝");
+        } else if (invalid) {
+            clear("配对码已失效");
+        } else if (http == 401 || http == 403) {
+            restricted = true;
+            if (action == Action::Device)
+                clear(http == 403 ? "申请短码受限 (403)" : "申请短码未授权 (401)");
+            else
+                clear(http == 403 ? "配对确认受限 (403)" : "配对确认未授权 (401)");
         } else {
             clear("授权响应错误");
         }
+        failure.action = action;
+        failure.http = http;
+        failure.restricted = restricted;
     }
 };
 }  // namespace auth

@@ -173,7 +173,7 @@ void drawKeyboard(Face& face) {
     networkName(face, target, -188, 272);
     char info[56];
     snprintf(info, sizeof(info), "密码 %u/63  ·  %s", password.length,
-             password.length < 8 ? "至少 8 位" : "试连成功后保存");
+             password.canJoin() ? "试连成功后保存" : "至少 8 位");
     face.text(info, 0, -162, muted, 260, 17);
     if (password.length) showSecret(face, password.text, -136);
     else face.text("输入 Wi-Fi 密码", 0, -136, muted, 340, 17);
@@ -187,12 +187,13 @@ void drawKeyboard(Face& face) {
         }
     }
     button(face, tools[0], password.symbols ? (password.upper ? "2/2" : "1/2")
-                                           : (password.upper ? "大写" : "小写"), password.upper, cyan, 17);
-    button(face, tools[1], password.symbols ? "ABC" : "123", false, cyan);
-    button(face, tools[2], "空格", false, white, 17);
-    button(face, tools[3], "退格", false, orange, 17);
-    face.backButton(cancel);
-    button(face, submit, "连接", password.length >= 8, password.length >= 8 ? cyan : muted);
+                                           : (password.upper ? "大写" : "小写"),
+           password.selected(Keyboard::Shift), cyan, 17);
+    button(face, tools[1], password.symbols ? "ABC" : "123", password.selected(Keyboard::Layout), cyan);
+    button(face, tools[2], "空格", password.selected(Keyboard::Space), white, 17);
+    button(face, tools[3], "退格", password.selected(Keyboard::Erase), orange, 17);
+    face.backButton(cancel, password.selected(Keyboard::Back));
+    button(face, submit, "连接", password.selected(Keyboard::Connect), password.canJoin() ? cyan : muted);
 }
 }  // namespace
 
@@ -235,16 +236,15 @@ bool tick(uint32_t now) {
     return true;
 }
 
-void input(settings::Event event, int x, int y, uint32_t now) {
+void input(settings::Event event, int x, int y, uint32_t) {
     const bool tap = event == Event::Tap, a = event == Event::ClickA, b = event == Event::ClickB;
     if (event == Event::LongA) return goBack();
     if (page == Page::Password) {
-        if (tap && cancel.contains(x,y)) return goBack();
-        if (a) password.nextKey();
-        if (b) password.commit();
-        if (tap && submit.contains(x,y)) {
-            if (password.length >= 8) connectTo(false);
-        } else if (tap) password.tap(x,y,now);
+        if (a) return password.nextKey();
+        if (!tap && !b) return;
+        const auto result = tap ? password.tap(x,y) : password.commit();
+        if (result == Keyboard::Result::Return) return goBack();
+        if (result == Keyboard::Result::Join) return connectTo(false);
     } else if (page == Page::List) {
         if (tap && listBack.contains(x,y)) return goBack();
         if (tap && tabs[0].contains(x,y)) return showList(false);

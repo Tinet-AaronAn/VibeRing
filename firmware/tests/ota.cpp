@@ -4,6 +4,7 @@
 #include <string>
 
 using namespace ota::logic;
+using ota::State;
 
 static void versions() {
     Version v{};
@@ -96,14 +97,16 @@ static void stateMachine() {
     strcpy(m.version, "2.0.0");
     Flow upToDate;
     assert(upToDate.shouldCheck() && !upToDate.busy());
-    upToDate.startCheck();
+    upToDate.offline();
+    assert(upToDate.pending() && !upToDate.requestCheck());
+    upToDate.start();
     assert(!upToDate.shouldCheck() && upToDate.busy());
     assert(!upToDate.onManifest("2.0", m));
     assert(upToDate.state == State::UpToDate && !upToDate.busy());
 
     strcpy(m.version, "2.1.0");
     Flow upgrade;
-    upgrade.startCheck();
+    upgrade.start();
     assert(upgrade.onManifest("2.0", m));
     assert(upgrade.state == State::Downloading && upgrade.busy());
     upgrade.onProgress(500, 1000);
@@ -112,9 +115,51 @@ static void stateMachine() {
     assert(upgrade.state == State::Rebooting && upgrade.progress == 100 && !upgrade.busy());
 
     Flow failed;
-    failed.startCheck();
+    failed.start();
     failed.onFail();
     assert(failed.state == State::Failed && !failed.busy() && !failed.shouldCheck());
+}
+
+static void manualUpdate() {
+    Flow f;
+    f.start();
+    f.onFail(401);
+    assert(f.state == State::Unauthorized && !f.pending());
+    assert(f.requestCheck() && !f.requestCheck() && !f.requestInstall());
+    f.offline();
+    assert(f.state == State::Failed && !f.pending());
+    assert(f.requestCheck());
+    f.start();
+    Manifest m{};
+    strcpy(m.version, "2.0.2");
+    assert(!f.onManifest("2.0.2", m) && f.state == State::UpToDate);
+    assert(!f.requestInstall());
+    strcpy(m.version, "2.0.3");
+    for (int attempt = 0; attempt < 3; ++attempt) {
+        assert(f.requestCheck() && f.pending() && !f.progress);
+        f.start();
+        assert(f.busy() && !f.requestCheck() && !f.requestInstall());
+        assert(!f.onManifest("2.0.2", m));  // never start flashing on a manual check
+        assert(f.state == State::Available && !f.pending() && !strcmp(f.version, m.version));
+        assert(!f.requestCheck() && f.requestInstall() && !f.requestInstall());
+        assert(f.installing() && f.pending());
+        if (attempt == 0) {
+            f.offline();
+            assert(f.state == State::InstallFailed && !f.pending());
+            continue;
+        }
+        f.start();
+        assert(f.state == State::Downloading && !f.pending() && !f.requestCheck());
+        f.onProgress(3, 4);
+        assert(f.progress == 75);
+        if (attempt == 1) {
+            f.onFail();
+            assert(f.state == State::InstallFailed && !f.installing());
+        } else {
+            f.onComplete();
+            assert(f.state == State::Rebooting && !f.requestCheck() && !f.requestInstall());
+        }
+    }
 }
 
 int main() {
@@ -123,5 +168,6 @@ int main() {
     hashes();
     manifests();
     stateMachine();
+    manualUpdate();
     return 0;
 }

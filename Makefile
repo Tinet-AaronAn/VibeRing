@@ -2,7 +2,7 @@ PORT ?= /dev/cu.usbmodem1101
 PIO := uvx --from platformio==6.2.0 pio
 USB := uv run --locked python -m bridge
 JSON := firmware/.pio/libdeps/m5stack-stopwatch/ArduinoJson/src
-HOST_CASES := $(filter-out firmware/tests/face.cpp firmware/tests/wifi_panel.cpp,$(wildcard firmware/tests/*.cpp))
+HOST_CASES := $(filter-out firmware/tests/face.cpp firmware/tests/wifi_panel.cpp firmware/tests/zenava_storage.cpp,$(wildcard firmware/tests/*.cpp))
 
 .PHONY: test firmware pair status unpair wifi-gui wifi-list wifi-prefer wifi-remove
 test:
@@ -15,6 +15,12 @@ test:
 		$(CXX) -std=c++11 -Wall -Wextra -Ifirmware/include -I$(JSON) "$$src" -o "$$bin"; \
 		"$$bin"; \
 	done
+	@if pkg-config --exists mbedcrypto; then \
+		echo "Test firmware/tests/zenava_storage.cpp"; \
+		$(CXX) -std=c++11 -Wall -Wextra -Ifirmware/include firmware/tests/zenava_storage.cpp \
+			$$(pkg-config --cflags --libs mbedcrypto) -o firmware/.build/zenava_storage-test && \
+			firmware/.build/zenava_storage-test; \
+	else echo "Skip zenava_storage: host mbedcrypto unavailable"; fi
 	@if test -d firmware/.pio/libdeps/m5stack-stopwatch/M5GFX && pkg-config --exists sdl2; then \
 		$(MAKE) -C firmware -f tests/face.mk wifi-panel; \
 	fi
