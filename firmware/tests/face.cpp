@@ -31,7 +31,7 @@ int main(int argc, char** argv) {
   assert(!*clipped);
   auto batteryInk = [&](int level, bool charging) {
     frame.fillScreen(0);
-    face.footer("中继", {level, charging}, 0, 2);
+    face.footer("在线", {level, charging}, 0, 2);
     return frame.readPixel(face.x+61-32+10, face.y+158-6);
   };
   assert(batteryInk(-1, false) == muted && batteryInk(101, false) == muted);
@@ -48,19 +48,19 @@ int main(int argc, char** argv) {
   if (argc == 2 && std::string(argv[1]) == "connection") {
     for (int i = 0; i < 3; ++i) {
       frame.fillScreen(0);
-      const auto status = connection::describe(true, false, i > 0, i == 2, true,
-                                              i ? "tls" : "wifi", i ? 0 : 201, i ? 0 : 8);
+      const connection::Status status{i ? "已连接" : "未找到热点", "Wi-Fi 已连接", i ? 0u : 8u};
       face.menuRing(0);
-      face.connectionPage(status, 0, i == 2 ? 0 : 3, true, true, i == 2);
+      face.connectionPage(status, i ? 0 : 1, true, i == 2, i == 2,
+                          i == 1 ? "3BC4-DA99" : "", i == 2 ? "已绑定" : "未绑定");
       save("connection-" + std::to_string(i));
     }
     return 0;
   }
   if (argc == 2 && std::string(argv[1]) == "activity") {
     Slot tasks[] = {{"语音回复", "进行中", blue}, {"自动熄屏", "已结束", green},
-                    {"授权预选", "等你", orange}, {"任务简称", "已结束", green},
+                    {"工具审批", "等你", orange}, {"任务简称", "已结束", green},
                     {"VibeRing", "进行中", blue, "读取"}};
-    const std::string reply = "已修复语音授权时的闪退问题。现在可以在电脑上重新申请语音识别权限。授权后，进入任务详情，按住蓝色 B 键说话，松开即可查看转写结果。";
+    const std::string reply = "已修复语音授权时的闪退问题。现在可以在工作台重新申请语音识别权限。授权后，进入任务详情，按住蓝色 B 键说话，松开即可查看转写结果。";
     const auto lines = wrapReply(reply.c_str());
     assert(lines.size() > 5);
     std::string joined;
@@ -92,11 +92,11 @@ int main(int argc, char** argv) {
     for (int detail = 0; detail <= 1; ++detail) {
       frame.fillScreen(0);
       if (!detail) {
-        face.overview(tasks, 0, tasks[0].name, tasks[0].status, "中继", 1, blue, {82, false});
+        face.overview(tasks, 0, tasks[0].name, tasks[0].status, "在线", 1, blue, {82, false});
         face.wave(blue, 1200);
       } else {
         face.history("01 语音回复", "VibeRing · 进行中", blue, lines, 0,
-                     "最新回复 · B 滚动 · 按住 B 说话", "等待电脑回复");
+                     "最新回复 · B 滚动 · 按住 B 说话", "等待会话回复");
       }
       for (int i = 0; i < 5; ++i)
         face.track(i, tasks[i].color, !i, 1, i ? (detail ? 80 : 210) : 255);
@@ -111,15 +111,15 @@ int main(int argc, char** argv) {
     if (mode == 0 || mode == 1 || mode == 4) {
       const Battery reading = mode == 0 ? Battery{82, false}
                             : mode == 1 ? Battery{100, true} : Battery{18, false};
-      face.overview(slots, 0, slots[0].name, slots[0].status, mode == 1 ? "局域网" : "中继",
+      face.overview(slots, 0, slots[0].name, slots[0].status, "在线",
                     mode ? 0 : 2, blue, reading, mode == 4 ? 1 : 0, mode == 1 ? 1 : 2);
       if (mode) face.text("终端请求", 0, 89, muted, 116, 17);
       face.wave(blue, 1200);
     } else if (mode == 2) {
-      face.detail(0, false, slots[0], "工具返回", false);
+      face.detail(0, slots[0], "工具返回", false);
     } else {
       face.text("04  导出", 0, -163, orange, 148);
-      face.text("AskQuestion · 单选", 0, -132, muted, 260, 17);
+      face.text("单选", 0, -132, muted, 260, 17);
       face.text("默认导出什么格式？", 0, -102, white, 304);
       face.choice(option(2, 0), "CSV 文件", true);
       face.choice(option(2, 1), "Excel 文件", false);

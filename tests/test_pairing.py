@@ -1,93 +1,108 @@
-import base64
-import hmac
 import io
 import json
-import os
 from pathlib import Path
-import pty
-import select
 import tempfile
-import threading
 import unittest
 from unittest.mock import patch
 
-from bridge import pairing
-from bridge.desk import Desk, Task
-from bridge.history import History
-from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+from bridge import __main__ as cli, local, pairing
 
 
 class PairingTests(unittest.TestCase):
-    def test_seed_only_empty_offline_dial_and_only_send_labels(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            home = Path(tmp)
-            pairing.initialize(home, "192.168.1.20", 8765)
-            token = pairing.load(home)[0]["token"].encode()
-            d = Desk()
-            d.tasks["private"] = Task("gen", "项目", d.clock(), slot=1, reply="正文不应传输")
-            History(home, token, d).flush()
-            status = dict(configured=True, online=False, cachedSlots=0)
-            with patch.object(pairing, "exchange", side_effect=[
-                    {"nonce": "ce" * 12}, {"cachedSlots": 1}]) as send, patch("builtins.print"):
-                for change in (dict(configured=False), dict(online=True), dict(cachedSlots=1)):
-                    with self.assertRaises(ValueError):
-                        pairing.seed_home(home, None, dict(status, **change))
-                send.assert_not_called()
-                pairing.seed_home(home, None, status)
-                packet = send.call_args.args[1]
-                self.assertEqual(set(packet), {"type", "bundle"})
-                context = b"VibeRing/usb-home/v1"
-                key = hmac.digest(token, context, "sha256")
-                plain = AESGCM(key).decrypt(b"\xce" * 12, base64.b64decode(packet["bundle"]), context)
-                self.assertEqual(json.loads(plain), ["项目", "", "", "", ""])
+    def setUp(self):
+        self.home = Path(self.enterContext(tempfile.TemporaryDirectory())) / "usb"
+        self.config = self.home / "config.json"
+        self.enterContext(patch.object(local, "HOME", self.home))
+        self.device = self.enterContext(patch("bridge.pairing.serial.Serial")).return_value.__enter__.return_value
+        self.status = dict(type="status", configured=False, wifi=False, online=False, bound=False)
+        self.tty = self.enterContext(patch("sys.stdin.isatty", return_value=True))
+        self.name = self.enterContext(patch("builtins.input", return_value="办公室"))
+        self.secret = self.enterContext(patch("getpass.getpass", return_value="example-only"))
+        self.output = self.enterContext(patch("sys.stdout", new_callable=io.StringIO))
 
-    def test_status_uses_reported_firmware_and_display_fields_only(self):
-        status = dict(configured=True, wifi=True, online=False)
-        for version in (None, "1.0", "1.2.3"):
-            response = dict(status, version=version, screenOff=True, screenOffSeconds=30,
-                            powerKeyGuard=True) if version else status
-            with patch("bridge.pairing.serial.Serial"), patch("bridge.pairing.exchange", return_value=response), \
-                    patch("builtins.print") as output:
-                pairing.usb(None, "watch", "status")
-                output.assert_called_once_with(response)
+    def run_cli(self, *args):
+        with patch("sys.argv", ["bridge", *args]):
+            cli.main()
 
-    def test_usb_contract_over_pty(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            home = Path(tmp)
-            pairing.initialize(home, "192.168.1.20", 8765)
-            master, slave = pty.openpty()
-            self.addCleanup(os.close, master)
-            self.addCleanup(os.close, slave)
-            frames = []
+    def respond(self, *replies):
+        self.device.read_until.side_effect = [
+            json.dumps(msg).encode() + b"\n" for msg in (self.status, *replies)]
 
-            def device():
-                buf = b""
-                while len(frames) < 2 and select.select([master], [], [], 3)[0]:
-                    buf += os.read(master, 4096)
-                    while b"\n" in buf:
-                        raw, buf = buf.split(b"\n", 1)
-                        frames.append(json.loads(raw))
-                        if frames[-1]["type"] == "status":
-                            os.write(master, b'Boot\n{"type":"status","configured":false,"wifi":false,"online":false}\n')
-                        else:
-                            os.write(master, b'{"type":"paired"}\n')
+    def requests(self):
+        return [json.loads(call.args[0]) for call in self.device.write.call_args_list]
 
-            worker = threading.Thread(target=device, daemon=True)
-            worker.start()
-            with patch("sys.stdin.isatty", return_value=True), patch("builtins.input", return_value="办公室"), \
-                    patch("getpass.getpass", return_value="example-only"), patch("sys.stdout", new_callable=io.StringIO) as out:
-                pairing.usb(home, os.ttyname(slave), "pair")
-            worker.join(2)
-            self.assertEqual([f["type"] for f in frames], ["status", "pair"])
-            packet = frames[1]
-            self.assertEqual(len(packet), 7)
-            self.assertLess(len(json.dumps(packet).encode()), 4096)
-            self.assertEqual(packet["ssid"], "办公室")
-            self.assertEqual(packet["ca"], (home / "ca.pem").read_text())
-            for field in ("password", "token", "ca"):
-                self.assertNotIn(packet[field], out.getvalue())
-            for item in home.iterdir():
-                self.assertFalse(item.stat().st_mode & 0o077)
-                self.assertNotIn(b"example-only", item.read_bytes())
+    def test_first_pair_sends_only_token(self):
+        self.tty.return_value = False
+        self.respond({"type": "paired"})
+        self.run_cli("pair", "COM3")
+        token = local.usb_token(self.home)
+        self.assertEqual(self.requests(), [{"type": "status"}, {"type": "pair", "token": token}])
+        self.assertEqual(list(self.home.iterdir()), [self.config])
+        self.assertEqual(json.loads(self.config.read_bytes()), {"token": token})
+        self.assertNotIn(token, self.output.getvalue())
+        self.name.assert_not_called()
+        self.secret.assert_not_called()
+
+    def test_gui_initialization_uses_only_token_from_legacy_config(self):
+        self.home.mkdir()
+        token = "Aa" * 32
+        original = json.dumps(dict(token=token, host="unused", port=8765, ca="unused")).encode()
+        self.config.write_bytes(original)
+        self.respond({"type": "paired"})
+        pairing.pair(self.home, "COM3")
+        self.assertEqual(self.requests()[-1], dict(type="pair", token=token))
+        self.assertEqual(self.config.read_bytes(), original)
+        self.name.assert_not_called()
+        self.secret.assert_not_called()
+
+    def test_unconfirmed_pair_keeps_key_and_never_retries(self):
+        self.respond({"type": "error"})
+        with self.assertRaisesRegex(ValueError, "拒绝"):
+            self.run_cli("pair", "COM3")
+        self.assertEqual(len(self.requests()), 2)
+        self.assertEqual(self.requests()[-1]["token"], local.usb_token(self.home))
+        self.assertNotIn("已完成", self.output.getvalue())
+
+    def test_existing_pair_does_not_send_another_request(self):
+        self.status["configured"] = True
+        self.tty.return_value = False
+        self.respond()
+        with self.assertRaises(ValueError):
+            self.run_cli("pair", "COM3")
+        self.assertEqual(self.requests(), [{"type": "status"}])
+        self.secret.assert_not_called()
+        self.name.assert_not_called()
+        self.assertFalse(self.home.exists())
+
+    def test_status_is_allowlisted_and_bound_must_be_boolean(self):
+        self.status.update(version="2.0", screenOff=True, screenOffSeconds=30, powerKeyGuard=True, bound=True)
+        visible = self.status.copy()
+        del visible["type"]
+        self.status.update(route=1, relayConfigured=True, relayCapable=True, link="old", token="redacted",
+                           ssid="private", phase={"password": "private"}, unknown="not printed")
+        self.respond()
+        with patch("builtins.print") as out:
+            self.run_cli("status", "COM3")
+            out.assert_called_once_with(visible)
+        self.status.update(link="zenava", phase="online", online=True, reason="sensitive")
+        self.respond()
+        with patch("builtins.print") as out:
+            self.run_cli("status", "COM3")
+            out.assert_called_once_with(dict(visible, online=True, link="zenava", phase="online"))
+        for bound in (0, "true", None):
+            self.status.update(bound=bound)
+            self.respond()
             with self.assertRaises(ValueError):
-                pairing.initialize(home, "192.168.1.20", 8765)
+                self.run_cli("status", "COM3")
+        self.assertFalse(self.home.exists())
+
+    def test_only_usb_subcommands(self):
+        with patch("sys.stderr", new_callable=io.StringIO), patch("bridge.wifi_gui.run") as gui:
+            self.run_cli("wifi-gui")
+            gui.assert_called_once_with(self.home)
+            for args in (("serve",), ("init", "localhost"), ("pair", "COM3", "--relay"),
+                         ("wifi", "COM3", "list", "1"), ("wifi", "COM3", "prefer")):
+                with self.assertRaises(SystemExit) as exit_info:
+                    self.run_cli(*args)
+                self.assertEqual(exit_info.exception.code, 2)
+        self.device.write.assert_not_called()

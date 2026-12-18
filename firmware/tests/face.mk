@@ -13,6 +13,13 @@ preview connection activity: .build/face
 .build/face: $(OBJECTS) tests/face.cpp src/dial.cpp include/dial.h include/ui_layout.h include/motion.h include/connection.h include/settings.h
 	$(CXX) $(CPPFLAGS) $(CXXFLAGS) $(filter %.cpp %.o,$^) $(shell pkg-config --libs sdl2) -o $@
 
+.PHONY: wifi-panel
+wifi-panel: .build/wifi-panel
+	.build/wifi-panel
+
+.build/wifi-panel: $(OBJECTS) tests/wifi_panel.cpp src/wifi_panel.cpp src/dial.cpp include/wifi_panel.h include/transport.h include/dial.h include/ui_layout.h include/settings.h
+	$(CXX) $(CPPFLAGS) $(CXXFLAGS) $(filter %.cpp %.o,$^) $(shell pkg-config --libs sdl2) -o $@
+
 .build/%.o: %.cpp | .build
 	$(CXX) $(CPPFLAGS) $(CXXFLAGS) -c $< -o $@
 .build/%.o: %.c | .build

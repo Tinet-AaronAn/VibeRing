@@ -81,42 +81,45 @@ void Face::menuRing(int selected) {
   }
 }
 
-void Face::connectionPage(connection::Status status, int route, int focus, bool hasRelay,
-                          bool canReconnect, bool online, const char* error) {
-  text("连接", 0, -151, cyan, 140);
-  text(status.title, 0, -105, online ? green : status.retrySeconds ? orange : white, 290);
-  char countdown[64];
-  if (status.retrySeconds) {
-    snprintf(countdown, sizeof(countdown), "%u 秒后自动重试", status.retrySeconds);
-  }
-  text(error ? error : status.retrySeconds ? countdown : status.detail,
-       0, -66, error ? orange : muted, 290, 17);
-
-  const char* routes[] = {"自动", "局域网", "中继"};
+void Face::connectionPage(connection::Status status, int focus, bool configured, bool bound,
+                          bool confirming, const char* code, const char* auth, const char* error,
+                          const char* network) {
+  const bool pairing = !bound && code && *code;
+  text(bound ? "Zenava · 已绑定" : "Zenava · 未绑定", 0, -162, bound ? green : cyan, 196, 17);
+  text(pairing ? code : status.title, 0, -122, pairing ? cyan : white, 260, pairing ? 38 : 24);
+  text(pairing ? "工作台设置 → Zenava → 伴随设备" : auth, 0, -84, muted, 300, 17);
+  char countdown[80];
+  if (network && *network && status.retrySeconds)
+    snprintf(countdown, sizeof(countdown), "%s · %u 秒后重试", network, status.retrySeconds);
+  else snprintf(countdown, sizeof(countdown), "%u 秒后自动重试", status.retrySeconds);
+  const char* hint = !configured ? "请先完成 USB 初始化" :
+                     pairing ? "选择添加设备，输入上方短码" :
+                     confirming ? "按住 B 0.8 秒解绑，A 取消" :
+                     status.retrySeconds ? countdown :
+                     network && *network ? network :
+                     "请在 Wi-Fi 管理中添加网络";
+  text(error ? error : hint, 0, -54, error || confirming ? orange : muted, 312, 17);
+  const char* actions[] = {confirming ? "确认解绑" : bound ? "解除绑定" :
+                            pairing ? "等待工作台授权" : "申请配对码", "立即重连", "Wi-Fi 管理"};
   for (int i = 0; i < 3; ++i) {
     const Box b = connectionControls[i];
-    const bool enabled = i != 2 || hasRelay;
-    box(b, route == i ? 0x0947 : panel, focus == i ? cyan : 0x2147);
-    text(routes[i], b.x, b.y, !enabled ? muted : route == i ? cyan : white, b.w-8);
-    if (route == i) g->fillRoundRect(x+b.x-9, y+b.y+17, 18, 3, 1, cyan);
+    const bool enabled = configured && !(i == settings::pairingRow && pairing);
+    const auto ink = i == settings::pairingRow && confirming ? red : cyan;
+    box(b, focus == i ? 0x0947 : panel, focus == i ? ink : 0x424b);
+    text(actions[i], b.x, b.y, !enabled ? muted : focus == i ? ink : white, b.w-12);
   }
-  const Box retry = connectionControls[3];
-  box(retry, focus == 3 ? 0x0947 : panel, focus == 3 ? cyan : 0x424b);
-  const auto ink = canReconnect ? cyan : muted;
-  const int ax = x-62, ay = y+retry.y;
-  g->fillArc(ax, ay, 11, 8, 20, 312, ink);
-  g->fillTriangle(ax+11, ay-2, ax+10, ay-12, ax+2, ay-6, ink);
-  text("立即重连", 15, retry.y, canReconnect ? white : muted, 160);
   backButton(menuBack);
 }
 
-void Face::choice(Box b, const char* option, bool picked) {
+void Face::choice(Box b, const char* option, bool picked, const char* description) {
   box(b, picked ? 0x3121 : panel, picked ? orange : 0x2147);
   const int left = x+b.x-b.w/2+26;
   g->fillSmoothCircle(left, y+b.y, 10, picked ? orange : muted);
   g->fillSmoothCircle(left, y+b.y, 8, picked ? 0x3121 : panel);
   if (picked) g->fillSmoothCircle(left, y+b.y, 5, orange);
-  text(option, b.x+13, b.y, picked ? orange : white, 244);
+  const bool more = description && *description;
+  text(option, b.x+13, b.y-(more ? 11 : 0), picked ? orange : white, 244);
+  if (more) text(description, b.x+13, b.y+14, muted, 244, 17);
 }
 
 void Face::indexes() {
@@ -340,11 +343,11 @@ void Face::history(const char* heading, const char* status, uint16_t color,
   backButton(historyBack);
 }
 
-void Face::detail(int focus, bool demo, const Slot& slot, const char* activity, bool awaiting) {
+void Face::detail(int focus, const Slot& slot, const char* activity, bool awaiting) {
   const auto tint = slot.color;
   char index[12];
   snprintf(index, sizeof(index), "%02d", focus + 1);
-  text(demo ? "DEMO" : index, 0, -156, muted, 110, 17);
+  text(index, 0, -156, muted, 110, 17);
   const int top = y-99;
   g->fillSmoothCircle(x, top, 32, blend(0, tint, 45));
   auto stroke = [&](int x1, int y1, int x2, int y2) {

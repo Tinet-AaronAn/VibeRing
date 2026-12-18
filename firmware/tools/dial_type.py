@@ -23,9 +23,8 @@ if hashlib.sha512(bundle.read_bytes()).digest() != base64.b64decode(expected):
     raise ValueError("Unexpected font archive")
 
 chars = set(range(32, 127))
-for source in ("src/main.cpp", "src/dial.cpp", "src/dictation.cpp", "include/connection.h",
-               "../bridge/desk.py", "../bridge/hook.py", "../bridge/server.py", "../bridge/voice.py"):
-    chars.update(ord(ch) for ch in (root / source).read_text() if 127 < ord(ch) <= 0xffff)
+for source in (*root.glob("src/*.cpp"), *root.glob("include/*.h")):
+    chars.update(ord(ch) for ch in source.read_text() if 127 < ord(ch) <= 0xffff)
 chars.update(map(ord, "项目拍板就绪正在暂停详情更新最近操作需要成功测试启用关闭中止网络工作异常"
                       "导入系统构建发布前后端服务优化接口设计重构调试修复验证检查参数分析代码部署开发应用数据报表"))
 

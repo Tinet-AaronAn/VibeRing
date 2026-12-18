@@ -4,8 +4,11 @@
 
 int main() {
   using namespace dial;
-  static_assert(sizeof(connectionControls)/sizeof(Box) == settings::reconnectRow+1,
+  static_assert(sizeof(connectionControls)/sizeof(Box) == settings::wifiRow+1,
                 "Each connection action needs its own touch target");
+  assert(connectionControls[settings::pairingRow].contains(0, 0));
+  assert(connectionControls[settings::reconnectRow].contains(-79, 68));
+  assert(connectionControls[settings::wifiRow].contains(79, 68));
   for (int x = -233; x <= 233; ++x) {
     for (int y = -233; y <= 233; ++y) {
       const int r2 = x*x + y*y;
@@ -23,7 +26,7 @@ int main() {
       if (displayRows) assert(displayRows == 1 && !menuBack.contains(x, y) && r2 < 192*192);
       int controls = 0;
       for (auto b : connectionControls) controls += b.contains(x, y);
-      if (controls) assert(controls == 1 && r2 < 192*192 && !menuBack.contains(x, y));
+      if (controls) assert(controls == 1 && y > -40 && r2 < 192*192 && !menuBack.contains(x, y));
       for (int count = 0; count <= 3; ++count) {
         if (count == 1) continue;
         int actions = back(count).contains(x, y);

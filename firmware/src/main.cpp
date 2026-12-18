@@ -2,16 +2,18 @@
 #include <ArduinoJson.h>
 #include <M5Unified.h>
 #include <Preferences.h>
-#include <array>
-#include <climits>
+#include <esp_system.h>
 #include <cstdio>
+#include <deque>
 #include <set>
-#include <vector>
+#include "companion.h"
 #include "motion.h"
 #include "dictation.h"
 #include "settings.h"
 #include "transport.h"
 #include "dial.h"
+#include "wifi_panel.h"
+#include "zenava_auth.h"
 
 extern const uint8_t captionData[] asm("_binary_assets_caption_vlw_start");
 extern const uint8_t bodyData[] asm("_binary_assets_body_vlw_start");
@@ -19,7 +21,7 @@ extern const uint8_t titleData[] asm("_binary_assets_title_vlw_start");
 
 namespace {
 constexpr int pageSize = motion::count;
-constexpr uint32_t ackMs = 8000;
+static_assert(pageSize == companion::pageSize, "One task per segment");
 using dial::cyan;
 using dial::white;
 using dial::muted;
@@ -28,7 +30,7 @@ using dial::orange;
 using dial::blue;
 using dial::green;
 using dial::red;
-using settings::VoiceMode;
+using companion::Task;
 dial::Face face;
 constexpr int labelX[] = {0, 130, 82, -82, -130};
 constexpr int labelY[] = {-144, -43, 112, 112, -43};
@@ -46,7 +48,7 @@ settings::Menu menu;
 settings::Screen screen;
 settings::PowerKey powerKey;
 bool wakeForMessage = false, powerKeyEnabled = false, powerPressed = false;
-settings::Messages messages;
+bool newRequest = false;
 settings::Pulse messagePulse, testPulse;
 uint32_t messageWakes = 0, messageBuzzes = 0, motorErrors = 0;
 Preferences uiPrefs;
@@ -76,176 +78,94 @@ void loadOptions() {
   }
 }
 
-const char demoSnapshot[] = R"json({"type":"snapshot","demo":true,"tasks":[
-  {"slot":1,"name":"登录页","status":"active","activity":"刚修改了登录表单","reply":"登录表单已更新。输入有误时，页面会在对应输入框下方显示具体原因。正在检查手机上的显示效果。"},
-  {"slot":2,"name":"订单表","status":"waiting","activity":"Shell · web/ · 仅本次","request":{"id":"test","title":"npm test -- orders","options":["Run · 运行一次","Skip · 跳过"]}},
-  {"slot":3,"name":"回归","status":"active","activity":"已发起单元测试"},
-  {"slot":4,"name":"导出","status":"waiting","activity":"AskQuestion · 单选","request":{"id":"export","title":"默认导出什么格式？","options":["CSV 文件","Excel 文件"]}},
-  {"slot":5,"name":"文档","status":"done","activity":"本轮结束","reply":"已更新使用说明，补充了配对步骤和常见问题。"}
-]})json";
-
-struct Task {
-  String name, topic, ref, status, activity, id, title;
-  dial::ReplyLines reply;
-  bool previous = false;
-  bool archived = false;
-  VoiceMode voice = VoiceMode::None;
-  String conversation;
-  std::array<String, 3> options;
-  int count = 0;
-  bool request = false;
-  bool approval = false;
-  bool readable = false;
-  uint32_t order = 0;
-
-  bool sameCard(const Task& other) const {
-    return ref == other.ref && topic == other.topic &&
-           id == other.id && title == other.title && options == other.options &&
-           count == other.count && name == other.name && activity == other.activity &&
-           status == other.status && request == other.request && approval == other.approval &&
-           readable == other.readable && archived == other.archived &&
-           voice == other.voice && conversation == other.conversation;
-  }
-
-  bool pending() const { return request || status == "waiting"; }
-
-  bool sameReminder(const Task& other, bool reconnect) const {
-    if (!pending() || !other.pending()) return false;
-    // A reconnect rotates the ticket. Activity text and slot can also change
-    // without creating another request. Never use this match for approval.
-    if (!id.isEmpty() && id == other.id) return true;
-    return (reconnect || (id.isEmpty() && other.id.isEmpty())) &&
-           name == other.name && title == other.title && options == other.options;
-  }
-};
-
-std::array<Task, pageSize> tasks;
-std::array<String, pageSize> homeNames;
-int page = 1, pages = 1, otherPending = 0, pendingPage = 0;
+companion::Projection session;
 dial::Battery battery{-1, false};
-bool turning = false;
-uint32_t turnAt = 0;
-// Never evict an uncertain send to make room for a retry. The bridge also
-// needs to consume IDs atomically (a reboot clears this in-memory history).
-std::set<String> attempted;
-String awaiting, notice;
-uint32_t sentAt, noticeAt, sequence;
-bool localDemo, demo, synced, detail;
-bool voiceEnabled = false;
+dial::ReplyLines history;
+std::deque<std::string> notified;
+std::set<std::string> attempted;
+companion::Receipt receipt;
+String notice;
+uint32_t noticeAt;
+bool detail = false, revokeConfirm = false;
 int historyOffset = 0;
 uint32_t bottomAt = 0;
 bool bottomPulse = false;
 bool dirty = true;
-int focus = 0, pick = -1, cx, cy;
+int page = 0, focus = 0, pick = -1, cx, cy;
 
-bool available() {
-  return synced && (localDemo || transportOnline());
+bool available() { return session.synced && transportOnline(); }
+int indexOf(int slot) { return page * pageSize + slot; }
+const Task& slotAt(int i) {
+  static const Task empty;
+  const size_t index = indexOf(i);
+  return index < session.tasks.size() ? session.tasks[index] : empty;
 }
-
+const Task& current() { return slotAt(focus); }
 bool selectable(const Task& t) {
-  return t.readable && !attempted.count(t.id) && attempted.size() < 512;
+  return t.card.count && (t.card.approval ? session.caps.approval : session.caps.answer) &&
+         !attempted.count(t.card.request) && attempted.size() < 512;
 }
-
 bool ready() {
   return !screen.asleep && !menu.open && !values[Hidden] && available() && detail &&
-         awaiting.isEmpty() && selectable(tasks[focus]);
+         !receipt.pending() && selectable(current());
 }
-
 bool historyOpen() {
-  const auto& task = tasks[focus];
-  return detail && !menu.open && !values[Hidden] && available() && !task.pending() &&
-         awaiting.isEmpty() && !task.status.isEmpty();
+  return detail && !menu.open && !values[Hidden] && available() && !current().waiting() &&
+         !receipt.pending() && !current().id.empty();
 }
+bool canDictate() { return historyOpen() && current().voice(session.caps); }
 
-bool canDictate() {
-  const auto& task = tasks[focus];
-  return voiceEnabled && !demo && historyOpen() && task.voice != VoiceMode::None &&
-         task.ref.length() == 16;
-}
-
-int oldest() {
-  int result = -1;
-  for (int i = 0; i < pageSize; ++i) {
-    if (selectable(tasks[i]) && (result < 0 || tasks[i].order < tasks[result].order))
-      result = i;
-  }
-  return result;
-}
-
-int nextTask(int current) {
-  for (int step = 1; step <= pageSize; ++step) {
-    const int i = (current + step) % pageSize;
-    if (!tasks[i].status.isEmpty()) return i;
-  }
-  return 0;
-}
-
-void moveTo(int slot, bool open) {
-  dictation::cancel();
+void updateHistory() {
+  history.clear();
   historyOffset = 0;
-  bottomPulse = false;
-  focus = slot;
-  detail = open;
-  pick = -1;
-  if (open && ready()) {
-    const Task& t = tasks[slot];
-    // Legacy demos have fixed option pairs but no type marker. Live
-    // questions require explicit approval metadata from the adapter.
-    pick = settings::approvalPick(demo || t.approval, t.count,
-                                  t.options[0].c_str(), t.options[1].c_str());
+  if (!historyOpen()) return;
+  auto append = [](const std::string& text) {
+    auto lines = dial::wrapReply(text.c_str());
+    for (auto& line : lines) history.push_back(std::move(line));
+  };
+  const auto& t = current();
+  if (!t.title.empty()) append(t.title);
+  else {
+    append("会话 " + t.id);
+    append("轮次 " + t.turn);
   }
-  // A background task change invalidates single-key gestures, not A+B.
-  keys.changeView();
+  for (const auto& line : t.activity) append("· " + line);
+  if (!t.reply.empty()) {
+    history.emplace_back("最新回复");
+    append(t.reply);
+  }
+}
+
+void moveTo(int index, bool open) {
+  dictation::cancel();
+  bottomPulse = false;
+  if (index < 0 || index >= int(session.tasks.size())) index = 0;
+  page = index / pageSize;
+  focus = index % pageSize;
+  detail = open && !current().id.empty();
+  pick = -1;
+  updateHistory();
+  if (!menu.open) keys.changeView();
   dirty = true;
 }
 
-void showPage(int next) {
-  if (pages <= 1 || turning || detail || menu.open) return;
-  if (next < 1) next = pages;
-  if (next > pages) next = 1;
-  if (transportSend(String("{\"type\":\"page\",\"page\":") + next + "}")) {
-    turning = true;
-    turnAt = millis();
-    keys.drain();
-  }
-}
-
-void finish(const String& message) {
-  awaiting = "";
+void finish(const char* message) {
+  receipt = {};
   notice = message;
   noticeAt = millis();
-  int next = oldest();
-  moveTo(next < 0 ? focus : next, false);
+  moveTo(indexOf(focus), false);
 }
 
 void invalidate() {
-  turning = false;
-  synced = false;
-  if (!menu.open) finish(awaiting.isEmpty() ? "" : "请核对电脑");
+  session = {};
+  newRequest = wakeForMessage = false;
+  finish(receipt.pending() ? "请到工作台核对" : "");
 }
 
-// USB pairing can change while the UI is running. Never carry a simulated
-// selection into a live session, or retain the previous user's task text.
-void updateMode() {
-  const bool unpaired = !transportConfigured();
-  if (localDemo == unpaired) return;
-  localDemo = unpaired;
-  tasks = {};
-  page = pages = 1;
-  otherPending = pendingPage = 0;
-  turning = false;
-  demo = synced = false;
-  awaiting = notice = "";
-  if (!menu.open) {
-    moveTo(0, false);
-  } else focus = 0;
-  if (localDemo) onBridgeMessage(demoSnapshot);
-}
-
-// Check the actual glyph table as well as measured width. M5GFX draws
-// placeholders for missing glyphs; measuring the string alone is unsafe.
-bool fits(const String& s, const lgfx::IFont& font, int width) {
-  if (s.isEmpty() || s.length() > 192 || s[0] == ' ' || s[s.length()-1] == ' ') return false;
+// An actionable line must have no bidi controls, missing glyphs or truncation.
+bool fits(const std::string& s, int width) {
+  if (lcd.width() < 466 || lcd.height() < 466 || s.empty() || s.front() == ' ' || s.back() == ' ')
+    return false;
   const uint8_t* p = reinterpret_cast<const uint8_t*>(s.c_str());
   while (*p) {
     uint32_t cp = *p++;
@@ -263,259 +183,124 @@ bool fits(const String& s, const lgfx::IFont& font, int width) {
     if (cp < 32 || (cp >= 127 && cp <= 160) || (cp >= 0x2000 && cp <= 0x200f) ||
         (cp >= 0x2028 && cp <= 0x202f) || (cp >= 0x2060 && cp <= 0x206f) ||
         (cp >= 0xd800 && cp <= 0xdfff) || cp == 0xfffd || cp == 0xfeff ||
-        !font.updateFontMetric(&metric, cp) || metric.x_advance <= 0) return false;
+        !small.updateFontMetric(&metric, cp) || metric.x_advance <= 0 ||
+        !large.updateFontMetric(&metric, cp) || metric.x_advance <= 0) return false;
   }
-  return lcd.textWidth(s, &font) <= width;
-}
-
-String field(JsonVariantConst value) {
-  const JsonString s = value.as<JsonString>();
-  if (!s || s.size() > 192 || s.size() != strlen(s.c_str())) return "";
-  String copy(s.c_str());
-  return copy.length() == s.size() ? copy : String();
-}
-
-// Only display labels survive power loss. Never reconstruct an actionable
-// Task from flash, or write replies, request IDs, options or voice state.
-bool decodeHome(const String& data, std::array<String, pageSize>& names) {
-  JsonDocument doc;
-  if (data.isEmpty() || data.length() > 512 || deserializeJson(doc, data) ||
-      !doc.is<JsonArray>() || doc.size() != pageSize || measureJson(doc) != data.length()) return false;
-  for (int i = 0; i < pageSize; ++i) {
-    if (!doc[i].is<const char*>()) return false;
-    const String name = field(doc[i]);
-    if (name.length() <= 32 && fits(name, small, 196)) names[i] = name;
-  }
-  return true;
-}
-
-void loadHome() {
-  if (!transportConfigured()) return;
-  if (values[Hidden]) transportSaveHome("");
-  else decodeHome(transportHome(), homeNames);
-}
-
-void saveHome() {
-  if (demo || localDemo || !synced || page != 1 || values[Hidden]) return;
-  std::array<String, pageSize> names;
-  for (int i = 0; i < pageSize; ++i) {
-    const auto& t = tasks[i];
-    const auto& name = t.topic.isEmpty() ? t.name : t.topic;
-    if (name.length() <= 32 && fits(name, small, 196)) names[i] = name;
-  }
-  if (names == homeNames) return;
-  JsonDocument doc;
-  for (const auto& name : names) doc.add(name);
-  String data;
-  if (!doc.overflowed() && serializeJson(doc, data) == measureJson(doc) &&
-      transportSaveHome(data)) homeNames = std::move(names);
-}
-
-void parseTask(JsonObjectConst obj, Task& t) {
-  t.name = field(obj["name"]);
-  if (t.name == "m5stack") t.name = deviceName;  // Older bridges send the directory name.
-  t.topic = field(obj["topic"]);
-  if (!fits(t.topic, small, 160)) t.topic = "";
-  t.ref = field(obj["ref"]);
-  const JsonString reply = obj["reply"].as<JsonString>();
-  if (reply && reply.size() <= 720 && reply.size() == strlen(reply.c_str())) {
-    t.reply = dial::wrapReply(reply.c_str());
-    t.previous = obj["previous"] | false;
-  }
-  t.activity = field(obj["activity"]);
-  t.status = field(obj["status"]);
-  t.archived = obj["archived"] | false;
-  t.conversation = field(obj["voiceChat"]);
-  t.voice = settings::voiceMode(t.status.c_str(), t.archived,
-      obj["voicePreview"].is<bool>() && obj["voicePreview"].as<bool>(),
-      obj["voiceCopy"].is<bool>() && obj["voiceCopy"].as<bool>(), t.conversation.length() == 16);
-  t.request = !obj["request"].isNull();
-  if (!t.request) return;
-  t.approval = obj["approval"].is<bool>() && obj["approval"].as<bool>();
-  JsonObjectConst req = obj["request"];
-  t.id = field(req["id"]);
-  t.title = field(req["title"]);
-  JsonArrayConst opts = req["options"];
-  if (req.size() != 3 || opts.size() < 2 || opts.size() > 3 || t.id.isEmpty() ||
-      lcd.width() < 466 || lcd.height() < 466 ||
-      (t.status != "waiting" && t.status != "active") ||
-      !fits(t.name, small, 112) || !fits(t.activity, small, 260) ||
-      !fits(t.title, large, 304)) return;
-  t.count = opts.size();
-  for (int j = 0; j < t.count; ++j) {
-    t.options[j] = field(opts[j]);
-    if (!fits(t.options[j], large, 244)) return;
-    for (int k = 0; k < j; ++k) if (t.options[j] == t.options[k]) return;
-  }
-  t.readable = true;
+  return lcd.textWidth(s.c_str(), &small) <= width;
 }
 
 bool snapshot(JsonObjectConst root) {
-  JsonArrayConst list = root["tasks"];
-  if (!list || list.size() > pageSize || !root["demo"].is<bool>()) return false;
-  const int nextPage = root["page"] | 1, total = root["pages"] | 1;
-  const int other = root["otherPending"] | 0, pendingTarget = root["pendingPage"] | 0;
-  if (nextPage < 1 || total < nextPage || total > INT_MAX/pageSize || other < 0 ||
-      other > (total-1)*pageSize ||
-      (other && (pendingTarget < 1 || pendingTarget > total || pendingTarget == nextPage)))
-    return false;
-  const bool nextDemo = root["demo"];
-  const bool nextVoice = !nextDemo && root["voice"].is<bool>() && root["voice"].as<bool>();
-  std::array<Task, pageSize> next;
-  bool seen[pageSize] = {};
-  const bool initial = !synced || demo != nextDemo;
-  const bool newPage = page != nextPage;
-  bool changed = initial || newPage || total != pages || other != otherPending || nextVoice != voiceEnabled;
-  int previousCount = otherPending, nextCount = other;
-  for (const Task& old : tasks) previousCount += old.pending();
-  int newHere = 0;
-  for (JsonObjectConst obj : list) {
-    if (!obj["slot"].is<int>()) return false;
-    const int slot = obj["slot"];
-    if (slot < 1 || slot > pageSize || seen[slot-1]) return false;
-    const int i = slot-1;
-    seen[i] = true;
-    Task& t = next[i];
-    parseTask(obj, t);
-    if (!t.id.isEmpty()) {
-      for (const Task& s : next) if (&s != &t && s.id == t.id) return false;
-    }
-    if (t.pending()) {
-      ++nextCount;
-      bool known = false;
-      for (const Task& old : tasks) {
-        if (t.sameReminder(old, initial)) {
-          known = true;
-          t.order = old.order;
-          break;
-        }
+  if (!transportOnline() || !session.caps.status) return false;
+  if (session.obsolete(root)) return true;
+  companion::Projection next;
+  next.caps = session.caps;
+  if (!next.snapshot(root, fits)) return false;
+  const auto& old = current();
+  int index = next.find(old.id);
+  const bool same = index >= 0 && old.sameTurn(next.tasks[index]);
+  const bool preserved = same && (old.waiting() ? old.sameAction(next.tasks[index]) :
+      !next.tasks[index].waiting() && old.voice(session.caps) == next.tasks[index].voice(next.caps));
+  const bool changedText = same && (old.reply != next.tasks[index].reply ||
+      old.title != next.tasks[index].title || old.activity != next.tasks[index].activity);
+  for (const auto& t : next.tasks) {
+    const int previous = session.find(t.id);
+    const Task* prior = previous >= 0 ? &session.tasks[previous] : nullptr;
+    if (t.waiting()) {
+      // With status-only access there is no request ID. Deduplicate the
+      // reminder by turn instead, never use that fallback for a decision.
+      const auto key = t.card.request.empty() ? t.id + ":" + t.turn : t.card.request;
+      bool fresh = true;
+      for (const auto& id : notified) if (key == id) fresh = false;
+      if (fresh) {
+        notified.push_back(key);
+        if (notified.size() > 64) notified.pop_front();
+        newRequest = wakeForMessage = true;
       }
-      if (!known) ++newHere;
-      if (selectable(t) && !t.order) t.order = ++sequence;
     }
-  }
-  // Switching pages or closing a gap left by an expired task can bring
-  // existing requests into view. Only notify for additional requests.
-  const bool incoming = nextCount > previousCount ||
-      (!newPage && newHere > 0 && newHere > otherPending - other);
-  if (root["messageSeq"].is<uint32_t>()) {
-    if (messages.receive(root["messageSeq"].as<uint32_t>(), initial, root["messageEpoch"] | 0u,
-                         root["activitySeq"] | 0u, values[AllMessages]) && !nextDemo)
+    if (prior && !t.waiting() &&
+        ((!t.reply.empty() && prior->reply != t.reply) ||
+         (values[AllMessages] && (prior->state != t.state || prior->activity != t.activity))))
       wakeForMessage = true;
+  }
+  // A pending prompt may already have advanced the turn. Keep only its
+  // receipt view, never a recording or a draft, while the same task remains.
+  const bool pendingPrompt = index >= 0 && dictation::directPending() && !next.tasks[index].waiting();
+  const bool moved = index != indexOf(focus);
+  session = std::move(next);
+  if (index < 0) index = 0;
+  if (!preserved && !pendingPrompt) {
+    moveTo(index, false);
   } else {
-    // Older bridges have no global counter. Match by turn, not slot or page.
-    messages.synced = false;
-    if (incoming) wakeForMessage = true;
-    if (!initial && !newPage && !nextDemo) {
-      for (const Task& t : next) {
-        if (t.previous || t.ref.isEmpty() || t.reply.empty()) continue;
-        for (const Task& old : tasks) {
-          if (old.ref == t.ref && (old.previous || old.reply != t.reply)) wakeForMessage = true;
-        }
-      }
+    page = index / pageSize;
+    focus = index % pageSize;
+    if (moved && !menu.open) {
+      pick = -1;
+      keys.changeView();
     }
+    if (changedText || pendingPrompt) updateHistory();
   }
-  const bool replaced = initial || newPage || !next[focus].sameCard(tasks[focus]);
-  // A direct send may start a new turn before the button receipt arrives.
-  // Only that receipt (never an unconfirmed draft) can survive a ref change.
-  const bool receiving = dictation::directPending() && tasks[focus].voice == VoiceMode::Direct &&
-      next[focus].voice == VoiceMode::Direct && tasks[focus].conversation == next[focus].conversation;
-  const bool sameHistory = !initial && !newPage && detail && !tasks[focus].pending() &&
-      !tasks[focus].ref.isEmpty() && (tasks[focus].ref == next[focus].ref || receiving);
-  if (sameHistory && tasks[focus].reply != next[focus].reply) historyOffset = 0;
-  // A held key or an existing draft must never switch from follow-up to copy.
-  if (sameHistory && (tasks[focus].voice != next[focus].voice ||
-      tasks[focus].conversation != next[focus].conversation)) {
-    dictation::cancel();
-    keys.drain();
-  }
-  for (int i = 0; i < pageSize; ++i)
-    changed |= !next[i].sameCard(tasks[i]) || next[i].reply != tasks[i].reply ||
-               next[i].previous != tasks[i].previous;
-  tasks = std::move(next);
-  page = nextPage;
-  pages = total;
-  otherPending = other;
-  pendingPage = pendingTarget;
-  if (initial || newPage || pages == 1) turning = false;
-  demo = nextDemo;
-  voiceEnabled = nextVoice;
-  synced = true;
-  saveHome();
-  if (newPage && !detail) moveTo(0, false);
-  if (!detail && tasks[focus].status.isEmpty() && list.size())
-    moveTo(nextTask(focus), false);
-  if (incoming && screen.asleep) {
-    menu = {};
-    moveTo(focus, false);
-  }
-  if (menu.open) return true;  // Do not interrupt an active settings session.
-  dirty |= changed;
-  const uint32_t now = millis();
-  if (detail && sameHistory && tasks[focus].pending()) {
-    // A fresh card takes over the detail page. Discard any held B/voice
-    // gesture, so it cannot double as approval.
-    moveTo(focus, true);
-    keys.drain();
-  } else if (replaced && detail && !sameHistory) {
-    finish(awaiting.isEmpty() ? "任务已变更" : "请核对电脑");
-  }
-  if (!canDictate() && dictation::active()) {
-    dictation::cancel();
-    keys.drain();
-  }
-  if (!detail && (initial || ((incoming || replaced) && now - screen.activeAt > 6000))) {
-    const int first = oldest();
-    if (first >= 0) moveTo(first, false);
-  }
-  if (!detail && tasks[focus].status.isEmpty() && focus) moveTo(0, false);
+  dirty = true;
   return true;
 }
 
 void submit() {
-  const Task& t = tasks[focus];
-  if (!ready() || pick < 0 || pick >= t.count) return;
-  if (localDemo) {
-    Task& item = tasks[focus];
-    item.activity = String("已选择：") + t.options[pick];
-    item.status = "active";
-    item.readable = item.request = false;
-    finish("模拟已选");
-    return;
-  }
+  const auto& t = current();
+  if (!ready() || pick < 0 || pick >= t.card.count) return;
+  char command[33];
+  snprintf(command, sizeof(command), "%08x%08x%08x%08x",
+           unsigned(esp_random()), unsigned(esp_random()), unsigned(esp_random()), unsigned(esp_random()));
   JsonDocument doc;
-  doc["type"] = "choose";
-  doc["id"] = t.id;
-  doc["index"] = pick;
   String text;
-  if (doc.overflowed() || serializeJson(doc, text) != measureJson(doc)) {
-    finish("请用电脑");
-    return;
-  }
-  awaiting = t.id;
-  if (awaiting != t.id || !attempted.insert(t.id).second || !attempted.count(t.id)) {
-    finish("请用电脑");
-    return;
-  }
+  if (!companion::decision(doc, t, session.caps, command, pick) ||
+      serializeJson(doc, text) != measureJson(doc) || text.length() != measureJson(doc))
+    return finish("请到工作台处理");
+  if (!attempted.insert(t.card.request).second) return finish("请到工作台核对");
+  receipt.start(command, t.card.approval, millis());
+  pick = -1;
   keys.drain();
-  sentAt = millis();
   dirty = true;
-  if (!transportSend(text)) finish("请核对电脑");
+  if (!transportSend(text)) finish("请到工作台核对");
+}
+
+void receiveAck(JsonObjectConst root) {
+  const auto id = companion::field(root["id"]), code = companion::field(root["code"]);
+  if (!companion::identifier(id) || code.empty()) return;
+  if (!receipt.matches(id)) {
+    if (!dictation::active()) return;
+    const auto draft = companion::field(root["text"], 32768);
+    if (!dictation::receive(id.c_str(), code.c_str(), draft.c_str())) return;
+    if (code == "forbidden" || code == "unsupported") session.caps.pcm = false;
+    keys.drain();
+    screen.activeAt = millis();
+    dirty = true;
+    return;
+  }
+  if (values[AllMessages]) wakeForMessage = true;
+  if (code == "accepted") finish("已受理");
+  else if (code == "queued") finish("已排队");
+  else if (code == "stale") {
+    transportSend("{\"type\":\"sync\"}");
+    finish("请求已过期");
+  } else if (code == "forbidden" || code == "unsupported") {
+    if (receipt.approval) session.caps.approval = false;
+    else session.caps.answer = false;
+    finish("请核对授权");
+  } else if (code == "invalid") finish("请到工作台处理");
+  else finish("请到工作台核对");
 }
 
 struct State { const char* label; uint16_t color; };
 State state(const Task& t) {
   if (!available()) return {"未同步", dial::vacant};
-  if (!awaiting.isEmpty() && t.id == awaiting) return {"核验中", orange};
-  if (attempted.count(t.id)) return {"待核对", muted};
-  if (selectable(t)) return values[Hidden] ? State{"看电脑", muted} : State{"等你", orange};
-  if (t.archived) return {"旧记录", muted};
-  if (t.status == "error") return {"出错", red};
-  if (t.status == "done") return {"已结束", green};
-  if (t.request || t.status == "waiting") return {"看电脑", muted};
-  if (t.status == "active") return {"进行中", blue};
-  if (t.status == "idle") return {"已停止", muted};
-  return t.status.isEmpty() ? State{"空位", dial::vacant} : State{"未知", muted};
+  if (t.waiting()) {
+    if (attempted.count(t.card.request)) return {"待核对", orange};
+    return {selectable(t) && !values[Hidden] ? "等你" : "待处理", orange};
+  }
+  if (t.state == "error") return {"出错", red};
+  if (t.state == "done") return {"已完成", green};
+  if (t.state == "running") return {"进行中", blue};
+  if (t.state == "idle") return {"空闲", muted};
+  return t.id.empty() ? State{"空位", dial::vacant} : State{"未知", muted};
 }
 
 void label(const String& s, int x, int y, uint16_t color, const lgfx::IFont& font = small) {
@@ -530,115 +315,79 @@ String number(int i) {
 }
 
 uint16_t focusColor() {
-  const auto color = state(tasks[focus]).color;
+  const auto color = state(current()).color;
   return color == dial::vacant ? muted : color;
-}
-
-const char* activityHint(const Task& task) {
-  if (task.pending()) return "待办";
-  if (task.archived) return "历史";
-  if (task.status == "done") return "结束";
-  if (task.status == "error") return "出错";
-  if (task.status == "idle") return "停止";
-  if (task.activity == "已提交") return "提交";
-  if (task.activity == "终端请求") return "终端";
-  if (task.activity == "读取文件") return "读取";
-  if (task.activity == "编辑文件" || task.activity == "已改文件") return "编辑";
-  if (task.activity == "搜索") return "搜索";
-  if (task.activity == "工具失败") return "失败";
-  if (task.activity == "工具返回") return "返回";
-  return "运行";
 }
 
 void overview() {
   dial::Slot ring[pageSize];
   const bool online = available();
-  int pending = online && !values[Hidden] ? otherPending : 0;
+  int pending = 0;
+  if (online && !values[Hidden])
+    for (const auto& t : session.tasks) pending += t.waiting();
   for (int i = 0; i < pageSize; ++i) {
-    const auto& task = tasks[i];
-    if (!online && !values[Hidden] && !homeNames[i].isEmpty()) {
-      ring[i] = {homeNames[i].c_str(), "未同步", muted, "离线"};
-      continue;
-    }
-    pending += online && !values[Hidden] && selectable(task);
+    const auto& task = slotAt(i);
     const auto st = state(task);
-    const bool visible = online && !values[Hidden];
-    const auto& name = task.topic.isEmpty() ? task.name : task.topic;
-    const char* shown = visible && fits(name, small, 196) ? name.c_str() : nullptr;
-    ring[i] = {shown, st.label, st.color,
-               shown && task.topic.isEmpty() && !demo ? activityHint(task) : nullptr};
+    const char* shown = online && !values[Hidden] && fits(task.title, 2048) ? task.title.c_str() : nullptr;
+    ring[i] = {shown, st.label, st.color, st.label};
   }
-  const auto& task = tasks[focus];
+  const auto& task = current();
   const char* title = deviceName;
   const char* status = ring[focus].status;
   const char* subtitle = nullptr;
+  char shortName[40];
+  const String index = number(indexOf(focus));
   if (!online) {
-    status = transportOnline() ? "同步中" : "已断开";
+    status = !transportConfigured() ? "USB 配置 Wi-Fi" : !zenava::bound() ? "待配对" :
+             transportOnline() ? "同步中" : "已断开";
     subtitle = "长按 A+B 设置";
-  } else if (task.status.isEmpty()) {
-    status = "等待新任务";
-  } else if (values[Hidden]) {
-    title = "隐私模式";
-  } else {
-    title = ring[focus].name ? ring[focus].name : "任务";
-    if (!notice.isEmpty()) status = notice.c_str();
-    else if (localDemo && !pending) subtitle = "长按 A 重置";
-    else if (!pending && !task.topic.isEmpty() && fits(task.name, small, 116)) subtitle = task.name.c_str();
-    else if (!pending && fits(task.activity, small, 116)) subtitle = task.activity.c_str();
+  } else if (task.id.empty()) status = "等待新会话";
+  else if (values[Hidden]) title = "隐私模式";
+  else {
+    face.slotName(shortName, ring[focus].name, 196);
+    title = *shortName ? shortName : index.c_str();
+    if (!pending && !task.activity.empty() && fits(task.activity.back(), 116))
+      subtitle = task.activity.back().c_str();
   }
-  const char* link = !online ? "离线" : demo ? "DEMO" : transportViaRelay() ? "中继" : "局域网";
-  face.overview(ring, focus, title, status, link, pending, focusColor(), battery,
-                online ? page-1 : 0, online ? pages : 1);
+  if (!notice.isEmpty()) status = notice.c_str();
+  else if (receipt.pending()) status = "等待回执";
+  face.overview(ring, focus, title, status, online ? "在线" : "离线", pending, focusColor(), battery,
+                online ? page : 0, online ? session.pages() : 1);
   if (subtitle) face.text(subtitle, 0, 89, muted, 116, 17);
 }
 
 void details() {
-  const auto& task = tasks[focus];
-  const int index = (page-1)*pageSize + focus;
+  const auto& task = current();
+  const int index = indexOf(focus);
   const auto st = state(task);
-  String prefix = demo ? "DEMO " : "";
-  const char* name = !values[Hidden] && fits(task.name, small, 180) ? task.name.c_str() : "任务";
+  char name[40];
+  face.slotName(name, !values[Hidden] && fits(task.title, 2048) ? task.title.c_str() : nullptr, 160);
+  const String title = number(index) + " " + name;
   if (historyOpen()) {
-    const String title = number(index) + " " + (task.topic.isEmpty() ? name : task.topic.c_str());
-    if (dictation::active()) {
-      dictation::draw(face, title.c_str());
-      return;
-    }
-    const String status = task.topic.isEmpty() ? String(st.label) : String(name) + " · " + st.label;
-    String hint = task.previous ? "此前回复" : task.reply.empty() ? "" : "最新回复";
-    if (settings::atBottom(historyOffset, task.reply.size())) hint += " · 已到底";
-    else if (task.reply.size() > settings::historyRows) hint += " · B 滚动";
-    if (task.archived) hint = canDictate() ? "按住 B 说话 · 仅转写" : "旧记录未关联会话";
-    else if (canDictate()) hint += hint.isEmpty() ? "按住 B 说话" : " · 按住 B 说话";
-    face.history(title.c_str(), status.c_str(), st.color, task.reply, historyOffset, hint.c_str(),
-                 task.archived ? "请在原会话发一条消息" :
-                 task.status == "active" ? "等待电脑回复" : "暂无回复，请查看电脑");
+    if (dictation::active()) return dictation::draw(face, title.c_str());
+    String hint = settings::atBottom(historyOffset, history.size()) ? "已到底" :
+                  history.size() > settings::historyRows ? "B 滚动" : "";
+    if (canDictate()) hint += hint.isEmpty() ? "按住 B 说话" : " · 按住 B 说话";
+    face.history(title.c_str(), st.label, st.color, history, historyOffset, hint.c_str(),
+                 session.caps.preview ? "暂无活动" : "未授权预览");
   } else if (ready()) {
-    const String title = prefix + number(index) + " " + name;
-    face.text(title.c_str(), 0, -163, st.color, 148);
-    face.text(task.activity.c_str(), 0, -132, muted, 260, 17);
-    face.text(task.title.c_str(), 0, -102, white, 304);
-    for (int i = 0; i < task.count; ++i) {
-      face.choice(dial::option(task.count, i), task.options[i].c_str(), i == pick);
-    }
-    if (task.count == 3) {
-      if (pick < 0) label("A 切换", 72, 145, white, large);
-      else {
-        label("按住 B", 72, 132, orange, large);
-        label("确认", 72, 158, orange, large);
-      }
-    } else {
-      face.text(pick < 0 ? "A 切换选项" : "按住 B 0.8秒确认", 0, 84, pick < 0 ? muted : orange, 270, 17);
-    }
-    face.backButton(dial::back(task.count));
+    const auto& c = task.card;
+    const String action = number(index) + (c.approval ? " 工具审批" : c.continued ? " 补答 · 单选" : " 单选");
+    face.text(action.c_str(), 0, -166, orange, 180, 17);
+    face.text(c.heading.c_str(), 0, -139, cyan, 230, 17);
+    face.text(c.body.c_str(), 0, c.count == 3 ? -107 : -115, white, c.approval ? 268 : 292, 17);
+    face.text(c.extra.c_str(), 0, -91, white, 296, 17);
+    for (int i = 0; i < c.count; ++i)
+      face.choice(dial::option(c.count, i), c.labels[i].c_str(), i == pick, c.descriptions[i].c_str());
+    if (c.count == 3) {
+      face.text(pick < 0 ? "A 切换" : "按住 B", 70, 133, white, 86, 17);
+      face.text(pick < 0 ? "单选" : "确认", 70, 155, orange, 86, 17);
+    } else face.text(pick < 0 ? "A 切换选项" : "按住 B 0.8 秒确认", 0, 84, pick < 0 ? muted : orange, 270, 17);
+    face.backButton(dial::back(c.count));
   } else {
-    const char* activity = nullptr;
-    if (!awaiting.isEmpty()) activity = "等待回执，请勿重发";
-    else if (values[Hidden]) activity = "内容已隐藏，请在电脑处理";
-    else if (task.request || task.status == "waiting") activity = "请在电脑上核对处理";
-    else if (!task.activity.isEmpty())
-      activity = fits(task.activity, small, 332) ? task.activity.c_str() : "请在电脑查看完整内容";
-    face.detail(index, demo, {name, st.label, focusColor(), nullptr}, activity, !awaiting.isEmpty());
+    const char* text = receipt.pending() ? "等待回执，请勿重发" :
+                       values[Hidden] ? "内容已隐藏，请在工作台处理" : "请到工作台核对处理";
+    face.detail(index, {*name ? name : title.c_str(), st.label, focusColor(), nullptr}, text, receipt.pending());
   }
 }
 
@@ -660,14 +409,14 @@ void comet(float start, float head, uint16_t color) {
 }
 
 void orbit(uint32_t now, bool animate) {
-  const bool scanning = !available() || !awaiting.isEmpty();
+  const bool scanning = !available() || receipt.pending();
   for (int i = 0; i < pageSize; ++i) {
     const float reveal = launching ? motion::reveal(i, now-launchAt) : 1.f;
     if (reveal <= 0.f) continue;
     const float start = i*72 - 122;
     const float end = start + 64.f*reveal;
     const float weight = animate ? arcFocus.weight(i, now) : float(i == focus);
-    const uint16_t base = state(tasks[i]).color;
+    const uint16_t base = state(slotAt(i)).color;
     int level = detail && i != focus ? 80 : 210 + int(weight*45);
     const bool live = animate && !scanning && !keys.confirming() && (!detail || i == focus);
     if (live && base == orange) {
@@ -685,7 +434,7 @@ void orbit(uint32_t now, bool animate) {
   }
   if (animate && scanning && !launching) {
     const float head = -90.f + 360.f*(now % 2400)/2400.f;
-    comet(head-18, head, awaiting.isEmpty() ? muted : orange);
+    comet(head-18, head, receipt.pending() ? orange : muted);
   }
 }
 
@@ -694,9 +443,7 @@ constexpr const char* options[] = {"亮度", "闲置降亮", "自动熄屏", "�
                                    "所有消息", "震动时长"};
 const char* menuError = nullptr;
 
-const char* linkState() {
-  return transportStatus().title;
-}
+const char* linkState() { return transportStatus().title; }
 
 int menuOption(int row) {
   if (menu.section == settings::Alerts) {
@@ -733,6 +480,7 @@ String summary() {
 }
 
 void drawMenu() {
+  if (wifi_panel::active()) return wifi_panel::draw(face);
   face.menuRing(menu.section);
   if (!menu.inside) {
     for (int i = 0; i < settings::Sections; ++i)
@@ -746,13 +494,18 @@ void drawMenu() {
     return;
   }
   if (menu.section == settings::Connection) {
-    face.connectionPage(transportStatus(), transportRoute(), menu.row, transportHasRelay(),
-                        transportConfigured() && !transportReconnecting(), transportOnline(), menuError);
+    WifiView wifi{};
+    transportWifiView(wifi);
+    const uint8_t slot = wifi.current ? wifi.current : wifi.preferred;
+    const char* network = slot && slot <= wifi.saved ? wifi.names[slot - 1] : "";
+    face.connectionPage(transportStatus(), menu.row, transportConfigured(), zenava::bound(),
+                        revokeConfirm, zenava::code().c_str(), zenava::status().c_str(), menuError,
+                        network);
     return;
   }
   label(sections[menu.section], 0, -150, cyan, large);
   if (menuError) label(menuError, 0, -107, orange);
-  else if (menu.section == settings::Privacy) label("隐藏后仅可在电脑上处理", 0, -107, muted);
+  else if (menu.section == settings::Privacy) label("隐藏后仅可在工作台处理", 0, -107, muted);
   else label(menu.section == settings::Diagnostics ? "VibeRing v" VIBERING_VERSION "  ·  B 返回"
                                                   : "A 切换  B 修改", 0, -107, muted);
   for (int i = 0; i < menu.rows(); ++i) {
@@ -797,12 +550,12 @@ void render(uint32_t now) {
   if (!menu.open && now-screen.activeAt < idleMs()) {
     for (int i = 0; i < pageSize && !ambient; ++i) {
       if (detail && i != focus) continue;
-      const auto color = state(tasks[i]).color;
+      const auto color = state(slotAt(i)).color;
       ambient = color == blue || color == orange;
     }
   } else ambient = false;
   const bool moving = buffered && !menu.open && values[Animation] &&
-                      (fast || ambient || !awaiting.isEmpty());
+                      (fast || ambient || receipt.pending());
   const uint32_t interval = fast ? 40 : 66;
   if (!dirty && moving == wasMoving &&
       ((!moving && !holding) || now-lastFrame < interval)) return;
@@ -864,20 +617,22 @@ int sector(int x, int y) {
 void tap(int x, int y) {
   if (!detail) {
     if (dial::pending.contains(x, y) && !values[Hidden]) {
-      if (oldest() >= 0) return moveTo(oldest(), true);
-      if (otherPending) return showPage(pendingPage);
+      for (int i = 0; i < int(session.tasks.size()); ++i)
+        if (selectable(session.tasks[i])) return moveTo(i, true);
+      for (int i = 0; i < int(session.tasks.size()); ++i)
+        if (session.tasks[i].waiting()) return moveTo(i, true);
     }
     int target = x*x+y*y < 116*116 ? focus : sector(x, y);
     for (int i = 0; i < pageSize; ++i) {
       if (dial::tiles[i].contains(x, y)) target = i;
     }
-    if (!tasks[target].status.isEmpty()) moveTo(target, true);
+    if (!slotAt(target).id.empty()) moveTo(indexOf(target), true);
   } else if (historyOpen()) {
-    if (dial::historyBack.contains(x, y)) moveTo(focus, false);
-  } else if (dial::back(ready() ? tasks[focus].count : 0).contains(x, y)) moveTo(focus, false);
+    if (dial::historyBack.contains(x, y)) moveTo(indexOf(focus), false);
+  } else if (dial::back(ready() ? current().card.count : 0).contains(x, y)) moveTo(indexOf(focus), false);
   else if (ready()) {
-    for (int i = 0; i < tasks[focus].count; ++i)
-      if (dial::option(tasks[focus].count, i).contains(x, y)) pick = i;
+    for (int i = 0; i < current().card.count; ++i)
+      if (dial::option(current().card.count, i).contains(x, y)) pick = i;
   }
   dirty = true;
 }
@@ -888,38 +643,41 @@ void activateRow() {
   } else if (menu.section == settings::Alerts && menu.row == 3) {
     testPulse.start(millis(), true, values[BuzzTime]);
   } else if (menu.section == settings::Connection) {
-    if (menu.row == settings::reconnectRow) {
+    if (!transportConfigured()) menuError = "请先完成 USB 初始化";
+    else if (menu.row == settings::wifiRow) wifi_panel::open();
+    else if (menu.row == settings::reconnectRow) {
       if (transportReconnect()) invalidate();
-      else if (!transportReconnecting()) menuError = transportConfigured() ? "重连失败" : "未配对";
-    } else if (!settings::routeAllowed(menu.row, transportHasRelay())) menuError = "中继未配置";
-    else if (menu.row != transportRoute()) {
-      if (!transportSetRoute(menu.row)) menuError = "切换失败";
-      else if (!localDemo) invalidate();
-    }
+      else if (!transportReconnecting()) menuError = "重连失败";
+    } else if (zenava::bound()) {
+      revokeConfirm = true;
+      keys.drain();
+    } else if (zenava::code().isEmpty() && !zenava::requestPair()) menuError = "暂时无法申请配对码";
   } else {
     const int i = menuOption(menu.row);
     const uint8_t next = (values[i]+1) % choices(i);
-    if (uiPrefs.putUChar(optionKeys[i], next) == 1) {
-      values[i] = next;
-      if (i == Hidden && next) {
-        forgetHome();
-        if (!transportSaveHome("")) menuError = "清除失败";
-      } else if (i == Hidden) saveHome();
-    } else menuError = "保存失败";
+    if (uiPrefs.putUChar(optionKeys[i], next) == 1) values[i] = next;
+    else menuError = "保存失败";
   }
 }
 
 void enterSection() {
   menu.enter();
-  if (menu.section == settings::Connection) {
-    menu.row = transportConfigured() && !transportOnline() ? settings::reconnectRow : transportRoute();
-  }
+  if (menu.section == settings::Connection && zenava::bound()) menu.row = settings::reconnectRow;
 }
 
 void menuInput(settings::Event event, int x, int y) {
   using settings::Event;
   menuError = nullptr;
   dirty = true;
+  if (wifi_panel::active()) return wifi_panel::input(event, x, y, millis());
+  if (revokeConfirm) {
+    revokeConfirm = false;
+    if (event == Event::Confirm && zenava::bound()) {
+      if (zenava::requestRevoke()) invalidate();
+      else menuError = "暂时无法解绑";
+    }
+    return;
+  }
   if (event == Event::LongA) menu.back();
   else if (event == Event::ClickA) menu.next();
   else if (event == Event::ClickB) {
@@ -952,7 +710,7 @@ void menuInput(settings::Event event, int x, int y) {
       }
     }
   }
-  if (!menu.open) moveTo(focus, false);
+  if (!menu.open) moveTo(indexOf(focus), false);
 }
 
 bool configurePowerKey() {
@@ -981,7 +739,7 @@ void pollPower(uint32_t now, bool otherInput) {
   powerPressed = valid && (status & 1);
   const bool wasHolding = powerKey.holding();
   const bool wasArmed = powerKey.armed();
-  const bool blocked = screen.asleep || otherInput || !awaiting.isEmpty();
+  const bool blocked = screen.asleep || otherInput || receipt.pending();
   if (powerKey.poll(now, valid, powerPressed, blocked)) {
     M5.Power.setVibration(0);
     M5.Power.M5pm1.powerOff();
@@ -1001,8 +759,10 @@ void input(uint32_t now) {
   const auto change = screen.update(now, offMs(), interaction, notify);
   if (change == settings::Screen::Sleep) {
     dictation::cancel();
+    wifi_panel::close();
     keys.drain();
     pick = -1;
+    revokeConfirm = false;
     // Blank the old frame before sleep so waking cannot flash stale task text.
     lcd.fillScreen(0);
     lcd.sleep();
@@ -1016,28 +776,31 @@ void input(uint32_t now) {
   if (notify || change == settings::Screen::Wake) {
     lcd.setBrightness(brightnessLevels[values[Brightness]]);
     screen.activeAt = millis();
-    if (notify) messagePulse.start(screen.activeAt, values[Vibration], values[BuzzTime]);
+    if (notify) {
+      messagePulse.start(screen.activeAt, values[Vibration], values[BuzzTime], newRequest);
+      newRequest = false;
+    }
     dirty = true;
     if (change == settings::Screen::Wake) return;
   }
   if (screen.asleep) return;
   if (powerPressed) {
-    if (dictation::active()) {
-      dictation::cancel();
-      dirty = true;
-    }
+    if (dictation::active()) dictation::cancel();
     keys.block();
     pick = -1;
+    revokeConfirm = false;
+    dirty = true;
     return;
   }
-  if (turning && now-turnAt >= 2500) turning = false;
   if (dictation::active() && a && b) {
     dictation::cancel();
     keys.drain();
     dirty = true;
   }
   if (dictation::active()) {
-    if (!canDictate() || a || touched) {
+    // An authorization error disables the next recording immediately. Leave
+    // its result visible until the voice module expires it.
+    if (!historyOpen() || a || (touched && !dictation::reviewing())) {
       dictation::cancel();
       keys.drain();
       dirty = true;
@@ -1050,41 +813,43 @@ void input(uint32_t now) {
     }
   }
   const bool confirming = keys.confirming(), recordingHold = keys.recordingHold(), center = keys.centerHold();
-  if (turning) keys.drain();
-  const Event event = keys.poll(now, a, b, touched, !awaiting.isEmpty(),
-                                (pick >= 0 && ready()) || dictation::reviewing(),
+  const Event event = keys.poll(now, a, b, touched, !menu.open && receipt.pending(),
+                                (pick >= 0 && ready()) || dictation::reviewing() || revokeConfirm,
                                 touch.x-cx, touch.y-cy, canDictate() && !dictation::active(),
-                                !menu.open && !detail && !turning);
+                                !menu.open && !detail);
   dirty |= confirming != keys.confirming() || recordingHold != keys.recordingHold() ||
            center != keys.centerHold();
   if (event == Event::None) return;
   if (event == Event::Cancel) {
     pick = -1;
+    revokeConfirm = false;
     dirty = true;
     return;
   }
   if (event == Event::Toggle) {
     const bool entering = !menu.open;
+    wifi_panel::close();
     menu = {};
     menu.open = entering;
     menuError = nullptr;
+    revokeConfirm = false;
     notice = "";
-    moveTo(focus, false);
+    moveTo(indexOf(focus), false);
     return;
   }
-  if (menu.open) {
-    menuInput(event, keys.touchX, keys.touchY);
-    return;
-  }
-  if (!available() || !awaiting.isEmpty()) return;
-  if (event == Event::Record && canDictate()) {
-    dictation::start(tasks[focus].ref, tasks[focus].voice);
+  if (menu.open) return menuInput(event, keys.touchX, keys.touchY);
+  if (!available() || receipt.pending()) return;
+  if (dictation::reviewing()) {
+    if (event == Event::Confirm && canDictate()) dictation::confirm();
+    else if (event == Event::Newer || event == Event::NextPage) dictation::scroll(1);
+    else if (event == Event::Older || event == Event::PrevPage) dictation::scroll(-1);
+    else if (event == Event::Tap && dial::historyBack.contains(keys.touchX, keys.touchY)) dictation::cancel();
     dirty = true;
-  } else if (event == Event::Confirm && dictation::reviewing()) {
-    dictation::confirm();
+  } else if (event == Event::Record && canDictate()) {
+    dictation::start(current().id.c_str(), current().turn.c_str());
     dirty = true;
   } else if (historyOpen() && (event == Event::ClickB || event == Event::Older || event == Event::Newer)) {
-    const int count = tasks[focus].reply.size();
+    const int count = history.size();
     const int next = settings::scroll(historyOffset, count, event);
     if (next > historyOffset && settings::atBottom(next, count) && values[Vibration] && !messagePulse.active) {
       bottomAt = now;
@@ -1093,23 +858,25 @@ void input(uint32_t now) {
     historyOffset = next;
     dirty = true;
   } else if (event == Event::Tap) tap(keys.touchX, keys.touchY);
-  else if (event == Event::NextPage) showPage(page+1);
-  else if (event == Event::PrevPage) showPage(page-1);
-  else if (event == Event::LongA && detail) moveTo(focus, false);
-  else if (event == Event::LongA && localDemo && oldest() == -1) {
-    notice = "";
-    moveTo(1, false);
-    onBridgeMessage(demoSnapshot);
+  else if (event == Event::NextPage || event == Event::PrevPage) {
+    const int pages = session.pages();
+    if (!detail && pages > 1) {
+      const int delta = event == Event::NextPage ? 1 : -1;
+      moveTo(((page + pages + delta) % pages) * pageSize, false);
+    }
+  } else if (event == Event::LongA && detail) {
+    if (pick >= 0) { pick = -1; dirty = true; }
+    else moveTo(indexOf(focus), false);
   } else if (event == Event::ClickA) {
-    if (!detail) moveTo(nextTask(focus), false);
-    else if (!ready()) moveTo(focus, false);
+    if (!detail && !session.tasks.empty()) moveTo((indexOf(focus)+1) % session.tasks.size(), false);
+    else if (!ready()) moveTo(indexOf(focus), false);
     else {
-      pick = (pick+1) % tasks[focus].count;
+      pick = (pick+1) % current().card.count;
       dirty = true;
     }
   } else if (event == Event::ClickB) {
-    if (!detail && !tasks[focus].status.isEmpty()) moveTo(focus, true);
-    else if (!ready()) moveTo(focus, false);
+    if (!detail && !current().id.empty()) moveTo(indexOf(focus), true);
+    else if (!ready()) moveTo(indexOf(focus), false);
   } else if (event == Event::Confirm) submit();
 }
 
@@ -1160,69 +927,47 @@ void feedback(uint32_t now) {
 }
 }  // namespace
 
-void forgetHome() { homeNames = {}; }
-
-bool seedHome(const String& data) {
-  if (values[Hidden] || synced || !transportConfigured() || transportOnline() ||
-      !transportHome().isEmpty()) return false;
-  std::array<String, pageSize> names;
-  if (!decodeHome(data, names)) return false;
-  JsonDocument doc;
-  for (const auto& name : names) doc.add(name);
-  String normalized;
-  if (doc.overflowed() || serializeJson(doc, normalized) != measureJson(doc) ||
-      normalized != data || !transportSaveHome(normalized)) return false;
-  homeNames = std::move(names);
-  dirty = true;
-  return true;
-}
-
 DisplayStatus displayStatus() {
-  uint8_t cached = 0, voice = 0, preview = 0;
-  for (const auto& name : homeNames) if (!name.isEmpty()) ++cached;
-  if (available() && voiceEnabled && !demo && !values[Hidden]) {
-    for (const auto& task : tasks) {
-      if (task.pending() || task.ref.length() != 16 || task.voice == VoiceMode::None) continue;
-      if (task.voice == VoiceMode::Preview) ++preview;
-      else ++voice;
+  DisplayStatus out{};
+  out.asleep = screen.asleep;
+  out.timeoutSeconds = offMs()/1000;
+  out.powerKeyGuard = powerKeyEnabled;
+  out.vibration = values[Vibration];
+  out.allMessages = values[AllMessages];
+  out.vibrationMs = settings::buzzTimes[values[BuzzTime]];
+  out.brightness = screen.asleep ? 0 : lcd.getBrightness();
+  if (available() && !values[Hidden]) {
+    for (const auto& t : session.tasks) {
+      out.voiceSlots += t.voice(session.caps);
+      out.previewSlots += session.caps.preview;
     }
   }
-  return {screen.asleep, offMs()/1000, powerKeyEnabled, cached, bool(values[Vibration]),
-          bool(values[AllMessages]), settings::buzzTimes[values[BuzzTime]],
-          uint8_t(screen.asleep ? 0 : lcd.getBrightness()), voice, preview,
-          messageWakes, messageBuzzes, motorErrors};
+  out.messageWakes = messageWakes;
+  out.messageBuzzes = messageBuzzes;
+  out.motorErrors = motorErrors;
+  return out;
 }
 
-void onBridgeMessage(const String& text) {
-  if (localDemo && transportConfigured()) updateMode();
+bool onCompanionMessage(const String& text) {
   JsonDocument doc;
-  if (deserializeJson(doc, text)) {
-    invalidate();
-    return;
-  }
-  String type = field(doc["type"]);
-  if (type == "snapshot") {
-    if (!snapshot(doc.as<JsonObjectConst>())) invalidate();
-  } else if ((type == "voiceDraft" || type == "voiceAck") && canDictate()) {
-    const bool draft = type == "voiceDraft";
-    const String message = field(doc[draft ? "text" : "message"]);
-    if (dictation::receive(field(doc["id"]), draft, message, fits(message, small, draft ? 900 : 296))) {
-      if (values[AllMessages]) wakeForMessage = true;
-      keys.drain();
-      screen.activeAt = millis();
-      dirty = true;
+  if (!deserializeJson(doc, text) && doc.is<JsonObject>()) {
+    const auto root = doc.as<JsonObjectConst>();
+    const auto type = companion::field(root["type"]);
+    if (type == "welcome") {
+      invalidate();
+      return session.welcome(root);
     }
-  } else if (type == "ack" && !awaiting.isEmpty() && field(doc["id"]) == awaiting) {
-    if (values[AllMessages]) wakeForMessage = true;
-    String message = field(doc["message"]);
-    finish(fits(message, small, 128) ? message : "请核对电脑");
+    if (type == "ack" && available()) receiveAck(root);
+    if (type != "snapshot" || snapshot(root)) return true;
   }
+  invalidate();
+  return false;
 }
 
 void setup() {
   auto cfg = M5.config();
   cfg.fallback_board = m5::board_t::board_M5StopWatch;
-  cfg.internal_mic = true;  // Configure pins; voice::begin() starts capture only on a B hold.
+  cfg.internal_mic = true;
   cfg.internal_spk = false;
   cfg.serial_baudrate = 0;
   M5.begin(cfg);
@@ -1237,24 +982,44 @@ void setup() {
   if (buffered) surface = &frame;
   face.init(*surface, captionData, bodyData, titleData);
   transportBegin();
-  updateMode();
-  loadHome();
   launchAt = screen.activeAt = millis();
 }
 
 void loop() {
-  if (!localDemo && synced && !transportOnline()) invalidate();
+  if (session.synced && !transportOnline()) invalidate();
   transportLoop();
-  updateMode();
   M5.update();
   const uint32_t now = millis();
-  if (!localDemo && synced && !transportOnline()) invalidate();
-  if (!awaiting.isEmpty() && now-sentAt >= ackMs) finish("请核对电脑");
-  if (!notice.isEmpty() && now-noticeAt >= 2500) {
+  if (session.synced && !transportOnline()) invalidate();
+  static bool wasBound = false, wasConfigured = false;
+  const bool bound = zenava::bound(), configured = transportConfigured();
+  if (bound != wasBound || configured != wasConfigured) dirty = true;
+  wasBound = bound;
+  wasConfigured = configured;
+  if (!bound) {
+    if (session.caps.status) invalidate();
+    notified.clear();
+    attempted.clear();
+    if (revokeConfirm) {
+      revokeConfirm = false;
+      keys.drain();
+      dirty = true;
+    }
+  }
+  const auto action = receipt.poll(now);
+  if (action == companion::Receipt::Uncertain ||
+      (action == companion::Receipt::Query && (!available() ||
+       !transportSend(String("{\"type\":\"result\",\"id\":\"") + receipt.id.c_str() + "\"}"))))
+    finish("请到工作台核对");
+  if (!notice.isEmpty() && millis()-noticeAt >= 3500) {
     notice = "";
     dirty = true;
   }
   input(now);
+  if (wifi_panel::tick(millis())) {
+    keys.changeView();
+    dirty = true;
+  }
   feedback(millis());
   if (!screen.asleep) render(millis());
   delay(screen.asleep ? 15 : 5);

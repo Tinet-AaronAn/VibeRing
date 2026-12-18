@@ -1,14 +1,16 @@
 #include "transport.h"
+#include "wifi_radio.h"
+#include "wifi_storage.h"
 
 #include <ArduinoJson.h>
 #include <Preferences.h>
 #include <WiFi.h>
-#include <WiFiClientSecure.h>
-#include <WebSocketsClient.h>
+#include "zenava_auth.h"
+#include "zenava_socket.h"
+#include <esp_wifi.h>
 #include <freertos/FreeRTOS.h>
 #include <freertos/queue.h>
 #include <freertos/task.h>
-#include <mbedtls/x509_crt.h>
 #include <mbedtls/gcm.h>
 #include <mbedtls/md.h>
 #include <mbedtls/base64.h>
@@ -19,23 +21,32 @@
 #include <time.h>
 
 namespace {
-constexpr uint32_t kTimeout = 6000;
 constexpr size_t kLineSize = 4096;
 constexpr char kKey[] = "pair";
 Preferences prefs;
-char line[kLineSize];
+// The USB limit stays unchanged. Only internal NVS records may carry extras.
+char line[kLineSize + 2048];
+size_t serialUsed = 0;
+using wifi_profiles::Profiles;
+Profiles networks{};
+portMUX_TYPE wifiMux = portMUX_INITIALIZER_UNLOCKED;
+std::atomic<uint8_t> radioIndex{0}, wifiCount{0};
+// Only the loop publishes job IDs/states and writes NVS. The atomic handoff
+// gives the radio exclusive access to nearby during Scan and a read-only
+// trial during Join/Testing. Neither task waits for the other to take a lock.
+using wifi_radio::State;
+wifi_radio::Job job{};
+wifi_radio::Nearby nearby{};
+wifi_radio::Trial trial{};
+enum class Work { None, Scan, Scanned, ScanError, Join, Testing, Verified, Rollback, Failed, SaveError };
+std::atomic<Work> work{Work::None};
+std::atomic<uint32_t> ipEvents{0};
 bool configured = false;
 bool ready = false;
-bool hasRelay = false;
-std::atomic<uint8_t> route{0};
-std::atomic<uint32_t> revision{0}, activeRevision{0};
-std::atomic<bool> viaRelay{false};
-
-// Only the network task owns the live document (including the borrowed CA).
-// An empty document means unpair. Superseded updates never enter a session.
-std::atomic<JsonDocument*> pending{nullptr};
+std::atomic<bool> pending{false};
+std::atomic<uint32_t> rejectedSession{0}, retryDelay{0};
 std::atomic<uint32_t> session{0}, lastRx{0};
-std::atomic<int> disconnectReason{0}, tlsError{0};
+std::atomic<int> disconnectReason{0};
 std::atomic<uint32_t> attempts{0}, snapshots{0};
 std::atomic<const char*> phase{"idle"};
 std::atomic<uint32_t> wifiAttempt{0}, wsAttempt{0};
@@ -43,10 +54,9 @@ std::atomic<bool> reconnectRequested{false};
 uint32_t manualAt = 0;
 bool manualActive = false;
 uint32_t displayedSession = 0;  // loop task only
-constexpr char homeContext[] = "VibeRing/usb-home/v1";
-uint8_t homeKey[32], homeNonce[12];
-bool homeReady = false, homeRequested = false;
-uint32_t homeRequestedAt = 0;
+uint8_t requestKey[32], replyKey[32], challenge[12];
+bool wifiReady = false, challenged = false;
+uint32_t challengedAt = 0;
 
 struct Frame {
     uint32_t id;
@@ -81,9 +91,9 @@ struct Reader {
     }
 };
 
-bool parseCommand(JsonDocument& doc, size_t len) {
+bool parseCommand(JsonDocument& doc, size_t len, uint8_t depth = 1) {
     Reader input{line, line + len};
-    if (deserializeJson(doc, input, DeserializationOption::NestingLimit(1)) ||
+    if (deserializeJson(doc, input, DeserializationOption::NestingLimit(depth)) ||
         !doc.is<JsonObject>()) return false;
     while (input.p != input.end) {
         const char c = *input.p++;
@@ -98,102 +108,231 @@ bool parseCommand(JsonDocument& doc, size_t len) {
     return true;
 }
 
-// Arduino-ESP32 2.0.17's S3 sdkconfig disables MBEDTLS_HAVE_TIME_DATE.
-// Compare UTC calendar fields directly; 32-bit time_t cannot represent many
-// CA expiry dates. The TLS stack still verifies the chain and the hostname.
-bool validDates(const mbedtls_x509_crt* cert) {
-    const time_t now = time(nullptr);
-    struct tm utc;
-    if (!cert || now < 1704067200 || !gmtime_r(&now, &utc)) return false;
-    auto stamp = [](const mbedtls_x509_time& t) -> int64_t {
-        return (((((int64_t)t.year * 100 + t.mon) * 100 + t.day) * 100 + t.hour)
-                * 100 + t.min) * 100 + t.sec;
-    };
-    const mbedtls_x509_time current{utc.tm_year + 1900, utc.tm_mon + 1, utc.tm_mday,
-                                    utc.tm_hour, utc.tm_min, utc.tm_sec};
-    const int64_t value = stamp(current);
-    for (; cert; cert = cert->next) {
-        if (value < stamp(cert->valid_from) || value > stamp(cert->valid_to)) return false;
-    }
+bool validToken(const char* token) {
+    if (!token || strlen(token) != 64) return false;
+    for (const char* p = token; *p; ++p)
+        if (!isxdigit((unsigned char)*p)) return false;
     return true;
 }
 
-bool validCA(const char* ca, bool checkDates) {
-    mbedtls_x509_crt chain;
-    mbedtls_x509_crt_init(&chain);
-    bool ok = mbedtls_x509_crt_parse(&chain, (const unsigned char*)ca, strlen(ca) + 1) == 0 &&
-              (!checkDates || validDates(&chain));
-    mbedtls_x509_crt_free(&chain);
-    return ok;
-}
-
-bool validHost(const char* host) {
-    if (!host || !*host || strlen(host) > 253) return false;
-    for (const char* p = host; *p; ++p)
-        if (!isalnum((unsigned char)*p) && *p != '.' && *p != '-') return false;
-    return true;
+// A stored record may still carry networks added on the watch. A new USB
+// pair packet is only the management token: no SSID and no password.
+bool validIdentity(const JsonDocument& doc) {
+    return doc["type"] == "pair" && validToken(doc["token"]);
 }
 
 bool validPair(const JsonDocument& doc) {
-    const bool relay = doc["relayHost"].is<const char*>();
-    if (relay && (!validHost(doc["relayHost"]) || !doc["relayPort"].is<uint16_t>() ||
-                  doc["relayPort"].as<uint16_t>() == 0)) return false;
-    if (doc["type"] != "pair" || doc.size() != (relay ? 9 : 7) ||
-        !doc["port"].is<uint16_t>() || doc["port"].as<uint16_t>() == 0) return false;
-    const char* ssid = doc["ssid"];
-    const char* password = doc["password"];
-    const char* host = doc["host"];
-    const char* token = doc["token"];
-    const char* ca = doc["ca"];
-    if (!ssid || !*ssid || strlen(ssid) > 32 || !password || strlen(password) > 64 ||
-        !validHost(host) || !token || strlen(token) != 64 ||
-        !ca || strncmp(ca, "-----BEGIN CERTIFICATE-----", 27) != 0) return false;
-    for (const char* p = token; *p; ++p)
-        if (!isxdigit((unsigned char)*p)) return false;
-
-    return validCA(ca, false);  // USB provisioning may precede the first SNTP sync.
+    return doc.size() == 2 && validIdentity(doc);
 }
 
-void apply(JsonDocument* doc) {
+// The original pair blob is a one-entry list. Write the whole updated list
+// atomically with the identity, never a second key that might outlive a pair.
+bool readSaved(JsonDocument& doc) {
+    const size_t len = prefs.getBytes(kKey, line, sizeof(line));
+    return len && len <= sizeof(line) && parseCommand(doc, len, 3);
+}
+
+bool writeSaved(JsonDocument& doc, const Profiles& saved) {
+    if (!wifi_profiles::pack(doc, saved)) return false;
+    const size_t len = measureJson(doc);
+    return len && len <= sizeof(line) &&
+           serializeJson(doc, line, sizeof(line)) == len && prefs.putBytes(kKey, line, len) == len;
+}
+
+// The loop task is the sole writer. The network task copies one slot under
+// the same short lock. No flash writes, allocations or driver calls inside.
+void publish(const Profiles& saved, bool reset) {
+    portENTER_CRITICAL(&wifiMux);
+    const uint8_t current = radioIndex.load();
+    radioIndex.store(reset || !current ? 0 : saved.find(networks.entries[current-1].ssid));
+    networks = saved;
+    wifiCount.store(saved.count);
+    portEXIT_CRITICAL(&wifiMux);
+    if (!saved.count) pending.store(true);
+}
+
+// The display can edit profiles and trials can complete halfway through a
+// serial line. Preserve just that prefix instead of a second 6 KiB buffer.
+bool saveProfiles(const Profiles& saved, bool reset) {
+    std::unique_ptr<char[]> prefix;
+    if (serialUsed) {
+        prefix.reset(new (std::nothrow) char[serialUsed]);
+        if (!prefix) return false;
+        memcpy(prefix.get(), line, serialUsed);
+    }
+    JsonDocument config;
+    const bool ok = readSaved(config) && writeSaved(config, saved);
+    mbedtls_platform_zeroize(line, sizeof(line));
+    if (prefix) {
+        memcpy(line, prefix.get(), serialUsed);
+        mbedtls_platform_zeroize(prefix.get(), serialUsed);
+    }
+    if (ok) publish(saved, reset);
+    return ok;
+}
+
+bool wifiAvailable() {
+    return ready && configured && !pending.load() && !reconnectRequested.load() && !job.busy();
+}
+
+void finishRadioWork() {
+    switch (work.load()) {
+    case Work::Scanned: job.state = State::scanned; break;
+    case Work::ScanError: job.state = State::scanError; break;
+    case Work::Failed: job.state = State::failed; break;
+    case Work::SaveError: job.state = State::saveError; break;
+    case Work::Verified: {
+        Profiles saved = networks;
+        const uint8_t index = trial.stage(saved);
+        const bool ok = index && (trial.useSaved || saveProfiles(saved, false));
+        mbedtls_platform_zeroize(&saved, sizeof(saved));
+        if (!ok) {
+            work.store(Work::Rollback);
+            return;
+        }
+        radioIndex.store(index);
+        job.index = index;
+        job.state = State::joined;
+        break;
+    }
+    default: return;
+    }
+    mbedtls_platform_zeroize(&trial, sizeof(trial));
+    work.store(Work::None);
+}
+
+bool derive(const char* token, const char* context, uint8_t* key) {
+    return token && mbedtls_md_hmac(mbedtls_md_info_from_type(MBEDTLS_MD_SHA256),
+        reinterpret_cast<const uint8_t*>(token), 64,
+        reinterpret_cast<const uint8_t*>(context), strlen(context), key) == 0;
+}
+
+void apply(const JsonDocument& doc, const Profiles& saved) {
+    job.reset();
+    nearby = {};
     manualActive = false;
     reconnectRequested.store(false);
-    configured = !doc->isNull();
-    homeRequested = false;
-    mbedtls_platform_zeroize(homeKey, sizeof(homeKey));
-    homeReady = configured && mbedtls_md_hmac(mbedtls_md_info_from_type(MBEDTLS_MD_SHA256),
-        reinterpret_cast<const uint8_t*>((*doc)["token"].as<const char*>()), 64,
-        reinterpret_cast<const uint8_t*>(homeContext), sizeof(homeContext)-1, homeKey) == 0;
-    hasRelay = configured && (*doc)["relayHost"].is<const char*>();
-    if (!hasRelay && route.load() == 2) {
-        route.store(0);
-        if (prefs.isKey("route")) prefs.remove("route");
-    }
+    configured = !doc.isNull();
+    challenged = false;
+    mbedtls_platform_zeroize(requestKey, sizeof(requestKey));
+    mbedtls_platform_zeroize(replyKey, sizeof(replyKey));
+    const char* token = configured ? doc["token"].as<const char*>() : nullptr;
+    wifiReady = derive(token, "VibeRing/usb-wifi/request/v1", requestKey) &&
+                derive(token, "VibeRing/usb-wifi/reply/v1", replyKey);
     displayedSession = 0;
-    delete pending.exchange(doc);
-    revision.fetch_add(1);
+    publish(saved, true);
+    pending.store(true);
 }
 
-// First offline installation only. An encrypted bundle is bound to this
-// pairing and this single challenge; it can populate labels, never tasks.
-bool importHome(const char* encoded) {
-    if (!homeRequested) return false;
-    homeRequested = false;
-    if (!homeReady || !encoded || millis()-homeRequestedAt > 8000 || prefs.isKey("home")) return false;
-    uint8_t packet[528];
+// Request = client IV || ciphertext || tag, bound to the one-use device
+// challenge. The reply swaps IV/AAD and uses an independent key. Neither
+// direction relies on the other endpoint to supply a unique encryption IV.
+bool openWifi(JsonDocument& doc, uint8_t* client) {
+    if (!challenged) return false;
+    challenged = false;
+    const char* encoded = doc["bundle"];
+    if (!wifiReady || millis() - challengedAt >= 8000 || !encoded || doc.size() != 2)
+        return false;
+    uint8_t packet[512];
     size_t size = 0;
     if (mbedtls_base64_decode(packet, sizeof(packet), &size,
-          reinterpret_cast<const uint8_t*>(encoded), strlen(encoded)) || size <= 16) return false;
-    uint8_t plain[513] = {};
+            reinterpret_cast<const uint8_t*>(encoded), strlen(encoded)) || size <= 28) return false;
+    memcpy(client, packet, 12);
     mbedtls_gcm_context ctx;
     mbedtls_gcm_init(&ctx);
-    const bool valid = mbedtls_gcm_setkey(&ctx, MBEDTLS_CIPHER_ID_AES, homeKey, 256) == 0 &&
-        mbedtls_gcm_auth_decrypt(&ctx, size-16, homeNonce, sizeof(homeNonce),
-            reinterpret_cast<const uint8_t*>(homeContext), sizeof(homeContext)-1,
-            packet+size-16, 16, packet, plain) == 0;
+    const bool valid = mbedtls_gcm_setkey(&ctx, MBEDTLS_CIPHER_ID_AES, requestKey, 256) == 0 &&
+        mbedtls_gcm_auth_decrypt(&ctx, size-28, client, 12, challenge, 12, packet+size-16,
+                                 16, packet+12, reinterpret_cast<uint8_t*>(line)) == 0;
     mbedtls_gcm_free(&ctx);
-    const bool saved = valid && seedHome(reinterpret_cast<const char*>(plain));
-    mbedtls_platform_zeroize(plain, sizeof(plain));
-    return saved;
+    return valid && parseCommand(doc, size-28);
+}
+
+bool sendWifi(const JsonDocument& result, const uint8_t* client) {
+    const size_t len = measureJson(result);
+    if (!len || result.overflowed() || len > 1536 || serializeJson(result, line, sizeof(line)) != len)
+        return false;
+    // Reuse the serial scratch space for the encrypted result and base64.
+    auto* plain = reinterpret_cast<uint8_t*>(line);
+    auto* packet = plain + 1536;
+    mbedtls_gcm_context ctx;
+    mbedtls_gcm_init(&ctx);
+    const bool valid = mbedtls_gcm_setkey(&ctx, MBEDTLS_CIPHER_ID_AES, replyKey, 256) == 0 &&
+        mbedtls_gcm_crypt_and_tag(&ctx, MBEDTLS_GCM_ENCRYPT, len, challenge, 12,
+                                  client, 12, plain, packet, 16, packet+len) == 0;
+    mbedtls_gcm_free(&ctx);
+    size_t size;
+    auto* encoded = packet + len + 16;
+    if (!valid || mbedtls_base64_encode(encoded, sizeof(line)-(encoded-plain), &size,
+                                         packet, len+16)) return false;
+    Serial.printf("{\"type\":\"wifiResult\",\"bundle\":\"%s\"}\n",
+                  reinterpret_cast<const char*>(encoded));
+    return true;
+}
+
+bool wifiJobCommand(const JsonDocument& doc, JsonDocument& result) {
+    if (doc["action"] == "scan") {
+        if (doc.size() != 1 || !transportWifiScan()) return false;
+    } else if (doc["action"] == "join") {
+        // Passwords are entered on the watch. USB may only retry a saved network.
+        const JsonDocument& request = doc;
+        if (request.size() != 2 || !request["password"].isUnbound() || !request["ssid"].is<const char*>() ||
+            !transportWifiJoin(request["ssid"], nullptr)) return false;
+    } else if (doc.size() != 2 || !doc["job"].is<uint32_t>() || !job.accepts(doc["job"])) {
+        return false;
+    }
+    result["job"] = job.id;
+    result["state"] = job.label();
+    if (job.state == State::scanned) {
+        JsonArray list = result["networks"].to<JsonArray>();
+        for (uint8_t i = 0; i < nearby.count; ++i) {
+            const auto& ap = nearby.entries[i];
+            JsonArray row = list.add<JsonArray>();
+            row.add(ap.ssid);
+            row.add(ap.rssi);
+            row.add(ap.secure);
+            row.add(ap.supported);
+        }
+    } else if (job.state == State::joined) {
+        result["index"] = job.index;
+    }
+    return !result.overflowed();
+}
+
+bool wifiCommand(std::unique_ptr<JsonDocument>& doc) {
+    uint8_t client[12];
+    if (!openWifi(*doc, client)) return false;
+    JsonDocument result;
+    const char* action = (*doc)["action"];
+    if (!action) return false;
+    result["action"] = action;
+    if (!strcmp(action, "scan") || !strcmp(action, "join") || !strcmp(action, "poll"))
+        return wifiJobCommand(*doc, result) && sendWifi(result, client);
+    if (!strcmp(action, "unpair") && doc->size() == 1) {
+        if (job.busy() || zenava::bound() || !prefs.clear()) return false;
+        const bool sent = sendWifi(result, client);
+        doc->clear();
+        apply(*doc, {});
+        return sent;
+    }
+    if (!strcmp(action, "list") && doc->size() == 1) {
+        JsonArray names = result["names"].to<JsonArray>();
+        for (uint8_t i = 0; i < networks.count; ++i) names.add(networks.entries[i].ssid);
+    } else if ((doc->size() == 2 || doc->size() == 3) && (*doc)["index"].is<uint8_t>()) {
+        const uint8_t index = (*doc)["index"];
+        // A watch-side edit can renumber profiles between the PC's
+        // confirmation dialog and this request. Check both fields atomically.
+        // Legacy console commands intentionally address a slot only.
+        if (doc->size() == 3 && (!index || !(*doc)["ssid"].is<const char*>() ||
+            networks.find((*doc)["ssid"].as<const char*>()) != index)) return false;
+        if (!transportWifiManage(action, index)) return false;
+        result["index"] = index;
+    } else {
+        return false;
+    }
+    result["count"] = networks.count;
+    result["preferred"] = networks.preferred;
+    result["current"] = transportWifiIndex();
+    return sendWifi(result, client);
 }
 
 bool command(size_t len) {
@@ -207,10 +346,10 @@ bool command(size_t len) {
                       "\"messageWakes\":%u,\"messageBuzzes\":%u,"
                       "\"motorErrors\":%u,\"voiceSlots\":%u,\"previewSlots\":%u,"
                       "\"phase\":\"%s\",\"wl\":%d,\"reason\":%d,\"attempts\":%u,"
-                      "\"tls\":%d,\"snapshots\":%u,\"uptime\":%u,"
-                      "\"cachedSlots\":%u,\"relayCapable\":true,\"relayConfigured\":%s,\"route\":%u,\"link\":\"%s\"}\n",
+                      "\"snapshots\":%u,\"uptime\":%u,\"cachedSlots\":%u,"
+                      "\"wifiCapable\":true,\"wifiUi\":true,\"bound\":%s,\"link\":\"%s\"}\n",
                       VIBERING_VERSION, configured ? "true" : "false",
-                      configured && !pending.load() && WiFi.status() == WL_CONNECTED ? "true" : "false",
+                      transportWifi() ? "true" : "false",
                       transportOnline() ? "true" : "false",
                       display.asleep ? "true" : "false", unsigned(display.timeoutSeconds),
                       display.powerKeyGuard ? "true" : "false", unsigned(display.brightness),
@@ -219,203 +358,230 @@ bool command(size_t len) {
                       unsigned(display.messageBuzzes), unsigned(display.motorErrors),
                       unsigned(display.voiceSlots), unsigned(display.previewSlots),
                       phase.load(), int(WiFi.status()),
-                      disconnectReason.load(), unsigned(attempts.load()), tlsError.load(),
+                      disconnectReason.load(), unsigned(attempts.load()),
                       unsigned(snapshots.load()), unsigned(millis()/1000),
-                      unsigned(display.cachedSlots), hasRelay ? "true" : "false", unsigned(route.load()),
-                      !transportOnline() ? "offline" : viaRelay.load() ? "relay" : "lan");
+                      unsigned(display.cachedSlots), zenava::bound() ? "true" : "false",
+                      transportOnline() ? "zenava" : "offline");
     } else if (!ready) {
         return false;
-    } else if ((*doc)["type"] == "homeChallenge" && doc->size() == 1) {
-        if (!homeReady || transportOnline() || prefs.isKey("home")) return false;
-        esp_fill_random(homeNonce, sizeof(homeNonce));
-        homeRequested = true;
-        homeRequestedAt = millis();
-        Serial.print("{\"type\":\"homeChallenge\",\"nonce\":\"");
-        for (uint8_t b : homeNonce) Serial.printf("%02x", b);
+    } else if ((*doc)["type"] == "wifiChallenge" && doc->size() == 1) {
+        if (!wifiReady) return false;
+        esp_fill_random(challenge, sizeof(challenge));
+        challenged = true;
+        challengedAt = millis();
+        Serial.print("{\"type\":\"wifiChallenge\",\"nonce\":\"");
+        for (uint8_t b : challenge) Serial.printf("%02x", b);
         Serial.println("\"}");
-    } else if ((*doc)["type"] == "homeSeed" && doc->size() == 2) {
-        if (!importHome((*doc)["bundle"].as<const char*>())) return false;
-        Serial.printf("{\"type\":\"homeSaved\",\"cachedSlots\":%u}\n", unsigned(displayStatus().cachedSlots));
-    } else if ((*doc)["type"] == "unpair" && doc->size() == 1) {
+    } else if ((*doc)["type"] == "wifi") {
+        return wifiCommand(doc);
+    } else if (!configured && (*doc)["type"] == "unpair" && doc->size() == 1) {
         if (!prefs.clear()) return false;
-        forgetHome();
         doc->clear();
-        apply(doc.release());
+        apply(*doc, {});
         Serial.println("{\"type\":\"unpaired\"}");
     } else {
-        // A single committed blob prevents mixed credentials after a power loss.
-        if (!validPair(*doc) || !transportSaveHome("") || prefs.putBytes(kKey, line, len) != len)
-            return false;
-        forgetHome();
-        apply(doc.release());
+        // USB initialization installs the management key only. Wi-Fi names and
+        // passwords are entered later on the watch and are never accepted here.
+        if (configured || job.busy() || !validPair(*doc)) return false;
+        Profiles saved{};
+        if (!writeSaved(*doc, saved)) return false;
+        apply(*doc, saved);
         Serial.println("{\"type\":\"paired\"}");
     }
     return true;
 }
 
 void readSerial() {
-    static size_t used = 0;
     static bool overflow = false;
     for (unsigned i = 0; i < 512 && Serial.available(); ++i) {
         int c = Serial.read();
         if (c < 0) break;
         if (c == '\n') {
+            const size_t used = serialUsed;
+            serialUsed = 0;
             if (overflow || (used && !command(used))) Serial.println("{\"type\":\"error\"}");
-            memset(line, 0, used);
-            used = 0;
+            mbedtls_platform_zeroize(line, sizeof(line));
             overflow = false;
             break;
         }
-        if (used == sizeof(line) || c == 0) overflow = true;
-        else if (!overflow) line[used++] = static_cast<char>(c);
+        if (serialUsed == kLineSize || c == 0) overflow = true;
+        else if (!overflow) line[serialUsed++] = static_cast<char>(c);
     }
 }
 
-// WebSocketsClient::loop() creates its own TLS client with a 120 s handshake
-// timeout on Arduino-ESP32 2.x and may reconnect inside a poll. Use the 2.6/2.7
-// protected handshake and frame handlers, but open exactly one TLS session.
-class WatchSocket : public WebSocketsClient {
-public:
-    bool open(const JsonDocument& config, bool relay) {
-        phase.store("ca");
-        const char* host = config["host"];
-        const char* ca = config["ca"];
-        const uint16_t port = config[relay ? "relayPort" : "port"];
-        if (!validCA(ca, true)) return false;
-        beginSslWithCA(host, port, "/watch", ca, "");
-        setExtraHeaders("");
-        WiFiClientSecure* tls = new (std::nothrow) WiFiClientSecure;
-        if (!tls) return false;
-        tls->setCACert(ca);
-        tls->setHandshakeTimeout(4);  // seconds; connect timeout below is ms
-        // The relay is only a TCP destination. Always authenticate the paired
-        // Mac's original name and CA, even when the two addresses differ.
-        IPAddress address;
-        phase.store("dns");
-        if (!WiFi.hostByName(config[relay ? "relayHost" : "host"].as<const char*>(), address)) {
-            delete tls;
-            return false;
-        }
-        phase.store("tls");
-        tls->setTimeout(3);
-        if (!tls->connect(address, port, host, ca, nullptr, nullptr) || pending.load()) {
-            char detail[100]{};
-            tlsError.store(tls->lastError(detail, sizeof(detail)));
-            delete tls;
-            return false;
-        }
-        tlsError.store(0);
-        phase.store("certificate");
-        if (!validDates(tls->getPeerCertificate())) {
-            delete tls;
-            return false;
-        }
-        phase.store("upgrade");
-        _client.ssl = tls;
-        _client.tcp = tls;
-        connectedCb();  // library checks the HTTP 101 and Sec-WebSocket-Accept
-        return true;
+bool personal(wifi_auth_mode_t mode) {
+    return mode == WIFI_AUTH_WPA2_PSK || mode == WIFI_AUTH_WPA_WPA2_PSK ||
+           mode == WIFI_AUTH_WPA2_WPA3_PSK;
+}
+
+// Called by the network task both inside and outside the socket poll loop.
+// The scan can outlive a session; never restart it just because a socket closed.
+void scanStep() {
+    static wifi_radio::ScanSchedule scan{};
+    const uint32_t attempt = wifiAttempt.load();
+    const bool connected = WiFi.status() == WL_CONNECTED;
+    if (!scan.ready(millis(), attempt, connected, disconnectReason.load())) return;
+
+    // Work::Scan holds off the next reconnect. Let the current one finish;
+    // disconnecting and immediately rescanning can stall the radio instead.
+    const int count = scan.running ? WiFi.scanComplete()
+                                   : WiFi.scanNetworks(true, false, false, 300);
+    if (count == WIFI_SCAN_RUNNING) {
+        scan.running = true;
+        return;
     }
-
-    bool poll() {
-        if (!clientIsConnected(&_client)) return false;
-        handleClientData();
-        return _client.status != WSC_NOT_CONNECTED;
+    const bool rejected = !scan.running && count < 0;
+    if (scan.running && count < 0) esp_wifi_scan_stop();
+    for (int i = 0; i < count; ++i) {
+        const auto* ap = static_cast<const wifi_ap_record_t*>(WiFi.getScanInfoByIndex(i));
+        if (!ap) continue;
+        nearby.add(wifi_radio::recordName(ap->ssid), ap->rssi,
+                   ap->authmode != WIFI_AUTH_OPEN, personal(ap->authmode));
     }
-};
+    WiFi.scanDelete();
+    if (!nearby.count && scan.retry(millis(), attempt, connected, rejected)) return;
+    scan = {};
+    work.store(count < 0 ? Work::ScanError : Work::Scanned);
+}
 
-WatchSocket ws;
-
-void runSession(const JsonDocument& config, bool relay, uint32_t version) {
+bool runSession(bool& incompatible) {
     static uint32_t nextId = 0;
     if (++nextId == 0) ++nextId;
     const uint32_t id = nextId;
-    activeRevision.store(version);
-    viaRelay.store(relay);
-    bool failed = false, snapshot = false;
-    uint32_t started = 0;
-    String fragments;
-    auto expired = [&]() {
-        const uint32_t now = millis();
-        return reconnectRequested.load() || revision.load() != version ||
-               (!snapshot && now - started >= kTimeout)
-               || now - lastRx.load() >= kTimeout;
-    };
-    ws.onEvent([&](WStype_t type, uint8_t* payload, size_t size) {
-        if (type == WStype_DISCONNECTED || type == WStype_ERROR || pending.load() || expired()) {
-            failed = true;
-            session.store(0);
-            return;
-        }
-        if (type == WStype_CONNECTED) {
-            phase.store("hello");
-            char hello[128];
-            snprintf(hello, sizeof(hello), "{\"type\":\"hello\",\"pages\":true,\"token\":\"%s\"}",
-                     config["token"].as<const char*>());
-            if (!ws.sendTXT(hello)) failed = true;
-            else {
-                started = millis();
-                lastRx.store(started);
-                session.store(id);
-            }
-            return;
-        }
-        if (type == WStype_FRAGMENT_TEXT_START || type == WStype_FRAGMENT ||
-            type == WStype_FRAGMENT_FIN) {
-            if (type == WStype_FRAGMENT_TEXT_START) fragments = "";
-            if (fragments.length() + size > WEBSOCKETS_MAX_DATA_SIZE ||
-                (size && !fragments.concat((const char*)payload, size))) {
-                failed = true;
-                return;
-            }
-            if (type != WStype_FRAGMENT_FIN) return;
-            payload = (uint8_t*)fragments.c_str();
-            size = fragments.length();
-        } else if (type != WStype_TEXT) {
-            return;
-        }
-        JsonDocument filter, doc;
-        filter["type"] = true;
-        if (deserializeJson(doc, payload, size, DeserializationOption::Filter(filter)) ||
-            !doc["type"].is<const char*>()) return;
-        lastRx.store(millis());
-        if (doc["type"] == "ping") {
-            if (!ws.sendTXT("{\"type\":\"pong\"}")) failed = true;
-            return;
-        }
-        const bool isSnapshot = doc["type"] == "snapshot";
-        if (isSnapshot) {
-            snapshot = true;
-            phase.store("online");
-            snapshots.fetch_add(1);
-        }
-        // Reconnect for a fresh snapshot rather than silently losing a UI update.
-        if (!enqueue(incoming, id, isSnapshot, (const char*)payload, size)) failed = true;
-    });
+    phase.store("tls");
+    companion::Socket ws;
+    if (!ws.open() || pending.load() || zenava::interrupt()) return false;
+    phase.store("hello");
+    char hello[256];
+    const int size = snprintf(hello, sizeof(hello),
+        R"({"type":"hello","v":1,"token":"%s","caps":["status","preview","prompt","pcm","approval","answer"]})",
+        zenava::token());
+    const bool sent = size > 0 && size < int(sizeof(hello)) && ws.send(hello);
+    mbedtls_platform_zeroize(hello, sizeof(hello));
+    if (!sent) return false;
 
-    if (ws.open(config, relay)) {
-        started = millis();
-        lastRx.store(started);
-        while (!pending.load() && WiFi.status() == WL_CONNECTED && !expired() &&
-               ws.poll() && !failed && !pending.load() && !expired()) {
-            Frame* frame;
-            if (xQueueReceive(outgoing, &frame, 0) == pdTRUE) {
-                // Consume once, even if the write fails. Never retry a choose.
-                if (frame->id == id && snapshot) {
-                    failed = frame->audio ? !ws.sendBIN(frame->audio.get(), frame->length)
-                                          : !ws.sendTXT(frame->text);
-                }
-                delete frame;
-                if (failed) break;
-            }
-            vTaskDelay(1);
+    const uint32_t start = millis();
+    uint32_t lastPing = start;
+    bool welcomed = false, snapshot = false;
+    lastRx.store(start);
+    session.store(id);
+    auto valid = [&]() {
+        return !pending.load() && !reconnectRequested.load() && radioIndex.load() &&
+               work.load() != Work::Join && WiFi.status() == WL_CONNECTED &&
+               !zenava::interrupt() && rejectedSession.load() != id;
+    };
+    while (valid()) {
+        const uint32_t now = millis();
+        if ((!welcomed && now - start > 10000) || (!snapshot && now - start > 30000) ||
+            now - lastRx.load() >= companion::timeout) break;
+        if (now - lastPing >= companion::heartbeat) {
+            if (!ws.send(R"({"type":"ping"})")) break;
+            lastPing = now;
         }
+        if (work.load() == Work::Scan) scanStep();
+        String message;
+        if (!ws.poll(message) || !valid()) break;
+        if (!message.isEmpty()) {
+            JsonDocument filter, envelope;
+            filter["type"] = true;
+            filter["v"] = true;
+            if (deserializeJson(envelope, message, DeserializationOption::Filter(filter)) ||
+                !envelope["type"].is<const char*>()) break;
+            lastRx.store(millis());
+            const bool first = envelope["type"] == "welcome";
+            const bool update = envelope["type"] == "snapshot";
+            if (first) {
+                if (welcomed || !envelope["v"].is<int>() || envelope["v"].as<int>() != 1) break;
+                welcomed = true;
+                zenava::welcomed();
+                phase.store("sync");
+            } else if (update) {
+                if (!welcomed) break;
+                snapshot = true;
+                snapshots.fetch_add(1);
+                phase.store("online");
+            }
+            if (first || update || (snapshot && envelope["type"] == "ack")) {
+                Frame* frame = new (std::nothrow) Frame{id, update, std::move(message), nullptr, 0};
+                if (!frame || xQueueSend(incoming, &frame, 0) != pdTRUE) {
+                    delete frame;
+                    break;
+                }
+            }
+        }
+        Frame* next;
+        if (xQueueReceive(outgoing, &next, 0) == pdTRUE) {
+            std::unique_ptr<Frame> frame(next);
+            if (frame->id == id && snapshot && valid()) {
+                if (frame->audio ? !ws.send(2, frame->audio.get(), frame->length)
+                                 : !ws.send(frame->text.c_str())) break;
+            }
+        }
+        vTaskDelay(1);
     }
     session.store(0);
-    ws.onEvent(nullptr);
-    ws.disconnect();
     Frame* stale;
     while (xQueueReceive(outgoing, &stale, 0) == pdTRUE) delete stale;
+    // A new session always starts empty, including after a 4410 scope change.
+    if (ws.closeCode == 4401) zenava::unauthorized();
+    if (ws.closeCode == 4406) incompatible = true;
+    return snapshot;
+}
+
+void beginStation(const wifi_profiles::Network& target) {
+    phase.store("wifi");
+    wifiAttempt.store(millis());
+    disconnectReason.store(0);
+    attempts.fetch_add(1);
+    // Arduino silently uses OPEN when the password is empty, even with
+    // setMinSecurity(). Never do that for a legacy pair record.
+    if (strlen(target.password) < 8) return;
+    WiFi.mode(WIFI_STA);
+    WiFi.setAutoReconnect(false);
+    WiFi.setScanMethod(WIFI_ALL_CHANNEL_SCAN);
+    WiFi.setMinSecurity(WIFI_AUTH_WPA2_PSK);
+    WiFi.begin(target.ssid, target.password);
+}
+
+void joinWifi(bool preferred, uint8_t restore = 0) {
+    wifi_profiles::Network target{};
+    portENTER_CRITICAL(&wifiMux);
+    const uint8_t next = restore ? restore : networks.next(preferred ? 0 : radioIndex.load());
+    if (next) target = networks.entries[next - 1];
+    radioIndex.store(next);
+    portEXIT_CRITICAL(&wifiMux);
+    if (next) beginStation(target);
+    mbedtls_platform_zeroize(&target, sizeof(target));
+}
+
+void trialStep(Work step) {
+    static uint8_t previous;
+    static uint32_t before;
+    if (step == Work::Join) {
+        previous = radioIndex.exchange(0);
+        // Discard the driver's volatile config too. In particular, an old
+        // lease on the same SSID cannot validate a changed password.
+        if (WiFi.mode(WIFI_OFF)) {
+            before = ipEvents.load();
+            beginStation(trial.target);
+            work.store(Work::Testing);
+            return;
+        }
+    } else if (step == Work::Testing) {
+        wifi_ap_record_t ap{};
+        if (WiFi.status() == WL_CONNECTED && esp_wifi_sta_get_ap_info(&ap) == ESP_OK &&
+            trial.verified(wifi_radio::recordName(ap.ssid), personal(ap.authmode),
+                           uint32_t(WiFi.localIP()), ipEvents.load() != before)) {
+            work.store(Work::Verified);
+            return;
+        }
+        if (millis() - wifiAttempt.load() < connection::wifiInterval) return;
+    }
+    // Both a failed trial and an NVS failure restore the original slot,
+    // which may differ from the preferred network. Resume rotation normally.
+    WiFi.mode(WIFI_OFF);
+    joinWifi(true, previous);
+    work.store(step == Work::Rollback ? Work::SaveError : Work::Failed);
 }
 
 void networkTask(void*) {
@@ -426,71 +592,82 @@ void networkTask(void*) {
             disconnectReason.store(info.wifi_sta_disconnected.reason);
         } else if (event == ARDUINO_EVENT_WIFI_STA_GOT_IP) {
             disconnectReason.store(0);
+            ipEvents.fetch_add(1);
         }
     });
-    std::unique_ptr<JsonDocument> config;
-    bool clockStarted = false, tryRelay = false;
-    uint32_t version = 0;
+    bool clockStarted = false, incompatible = false;
+    wifi_profiles::Link link{};
+    companion::Backoff backoff{};
+    auto resetLink = [&]() {
+        retryDelay.store(0);
+        backoff = {};
+        link = {};
+    };
     for (;;) {
-        if (version != revision.load()) {
-            version = revision.load();
-            tryRelay = false;
-            wsAttempt.store(millis() - connection::linkInterval);
-        }
-        if (JsonDocument* update = pending.exchange(nullptr)) {
-            if (config) WiFi.disconnect(true, true);
-            config.reset(update);
-            if (config->isNull()) config.reset();
+        if (pending.exchange(false)) {
+            if (WiFi.getMode() & WIFI_MODE_STA) WiFi.disconnect(true, true);
+            radioIndex.store(0);
+            resetLink();
             phase.store("idle");
             attempts.store(0);
             disconnectReason.store(0);
-            tlsError.store(0);
-            wifiAttempt.store(millis() - connection::wifiInterval);
-            wsAttempt.store(millis() - connection::linkInterval);
             clockStarted = false;
+        }
+        const Work step = work.load();
+        if (step != Work::None) {
+            if (step == Work::Scan) {
+                scanStep();
+            } else if (step == Work::Join || step == Work::Testing || step == Work::Rollback) {
+                if (step == Work::Join) resetLink();
+                trialStep(step);
+            }
+            vTaskDelay(pdMS_TO_TICKS(50));
+            continue;
         }
         // Only this task touches the radio and socket. A healthy Wi-Fi link
         // stays up; an offline station gets a fresh attempt without erasing APs.
-        if (reconnectRequested.exchange(false) && config) {
-            tryRelay = false;
-            tlsError.store(0);
-            if (WiFi.status() != WL_CONNECTED) {
-                WiFi.disconnect(true, false);
-                wifiAttempt.store(millis() - connection::wifiInterval);
-            }
+        const bool manual = reconnectRequested.exchange(false);
+        if (manual) {
+            retryDelay.store(0);
+            backoff = {};
+            incompatible = false;
             if (time(nullptr) < 1704067200) clockStarted = false;
-            wsAttempt.store(millis() - connection::linkInterval);
         }
-        if (config) {
-            if (WiFi.status() != WL_CONNECTED) {
+        if (wifiCount.load()) {
+            const bool connected = WiFi.status() == WL_CONNECTED;
+            const bool lost = !connected && link.associated;
+            const bool needsCloud = time(nullptr) < 1704067200 || zenava::ready();
+            if (!radioIndex.load() ||
+                (connected && needsCloud && !incompatible && link.stalled(millis(), wifiCount.load())) ||
+                (!connected && (manual || lost || millis() - wifiAttempt.load() >= connection::wifiInterval))) {
+                if (WiFi.getMode() & WIFI_MODE_STA) WiFi.disconnect(false, false);
+                joinWifi(manual || (lost && link.hadSnapshot));
+                resetLink();
+            } else if (!connected) {
                 phase.store("wifi");
-                if (millis() - wifiAttempt.load() >= connection::wifiInterval) {
-                    wifiAttempt.store(millis());
-                    disconnectReason.store(0);
-                    attempts.fetch_add(1);
-                    WiFi.mode(WIFI_STA);
-                    WiFi.setAutoReconnect(false);
-                    WiFi.begin((*config)["ssid"].as<const char*>(),
-                               (*config)["password"].as<const char*>());
-                }
             } else {
-                if (time(nullptr) < 1704067200) phase.store("clock");
+                link.connected(millis());
                 if (!clockStarted) {
                     configTime(0, 0, "pool.ntp.org", "time.cloudflare.com", "time.google.com");
                     clockStarted = true;
                 }
-                // Never bypass certificate validity dates while waiting for SNTP.
-                if (time(nullptr) >= 1704067200 &&
-                    millis() - wsAttempt.load() >= connection::linkInterval) {
-                    const uint8_t mode = route.load();
-                    const bool relay = (*config)["relayHost"].is<const char*>() &&
-                                       (mode == 2 || (mode == 0 && tryRelay));
-                    runSession(*config, relay, version);
-                    // Stay on a healthy connection. On loss, try the other
-                    // path with a fresh TLS handshake and fresh request IDs.
-                    tryRelay = !relay;
-                    wsAttempt.store(millis());
-                    phase.store("retry");
+                if (time(nullptr) < 1704067200) phase.store("clock");
+                else {
+                    zenava::tick();
+                    if (!zenava::ready()) {
+                        phase.store("binding");
+                        resetLink();
+                    } else if (incompatible) {
+                        phase.store("version");
+                    } else if (!pending.load() && work.load() == Work::None &&
+                               millis() - wsAttempt.load() >= retryDelay.load()) {
+                        const bool snapshot = runSession(incompatible);
+                        link.sessionEnded(millis(), snapshot);
+                        if (snapshot) backoff = {};
+                        wsAttempt.store(millis());
+                        retryDelay.store(backoff.delayMs(esp_random()));
+                        phase.store("retry");
+                    }
                 }
             }
         }
@@ -503,28 +680,36 @@ void transportBegin() {
     Serial.setRxBufferSize(kLineSize + 128);
     Serial.begin(115200);
     incoming = xQueueCreate(6, sizeof(Frame*));
-    outgoing = xQueueCreate(4, sizeof(Frame*));
-    ready = incoming && outgoing && prefs.begin("watch-net", false) &&
-            xTaskCreate(networkTask, "watch-net", 12288, nullptr, 1, nullptr) == pdPASS;
-    if (!ready || !prefs.isKey(kKey)) return;
-    const uint8_t saved = prefs.getUChar("route", 0);
-    route.store(saved <= 2 ? saved : 0);
-    size_t len = prefs.getBytesLength(kKey);
-    std::unique_ptr<JsonDocument> doc(new (std::nothrow) JsonDocument);
-    if (doc && len && len <= sizeof(line) && prefs.getBytes(kKey, line, len) == len &&
-        parseCommand(*doc, len) && validPair(*doc)) apply(doc.release());
-    memset(line, 0, sizeof(line));
+    outgoing = xQueueCreate(12, sizeof(Frame*));
+    if (!incoming || !outgoing || !prefs.begin("watch-net", false)) return;
+    zenava::begin();
+    // Retire persisted screen labels and obsolete routing before displaying
+    // anything. Only network profiles and the USB management key may migrate.
+    for (const char* key : {"home", "route"}) if (prefs.isKey(key)) prefs.remove(key);
+    Profiles saved{};
+    JsonDocument doc;
+    if (prefs.isKey(kKey) && readSaved(doc) && wifi_profiles::unpack(doc, saved)) {
+        const bool legacy = wifi_profiles::stripEndpoint(doc);
+        if (validIdentity(doc) && (!legacy || writeSaved(doc, saved))) apply(doc, saved);
+    }
+    ready = xTaskCreate(networkTask, "watch-net", 24576, nullptr, 1, nullptr) == pdPASS;
+    mbedtls_platform_zeroize(line, sizeof(line));
 }
 
 void transportLoop() {
+    finishRadioWork();
     readSerial();
     Frame* frame;
     for (int i = 0; ready && i < 3 && xQueueReceive(incoming, &frame, 0) == pdTRUE; ++i) {
         const uint32_t received = lastRx.load();
-        if (!pending.load() && !reconnectRequested.load() && activeRevision.load() == revision.load() &&
-            frame->id == session.load() && millis() - received < kTimeout) {
+        if (job.state != State::joining && radioIndex.load() && !pending.load() &&
+            !reconnectRequested.load() && rejectedSession.load() != session.load() &&
+            frame->id == session.load() && millis() - received < companion::timeout) {
             if (frame->snapshot) displayedSession = frame->id;
-            onBridgeMessage(frame->text);
+            if (!onCompanionMessage(frame->text)) {
+                displayedSession = 0;
+                rejectedSession.store(frame->id);
+            }
         }
         delete frame;
     }
@@ -532,30 +717,72 @@ void transportLoop() {
 
 bool transportOnline() {
     const uint32_t received = lastRx.load();
-    return displayedSession && !pending.load() && activeRevision.load() == revision.load() &&
+    return displayedSession && radioIndex.load() && !pending.load() && rejectedSession.load() != session.load() &&
            displayedSession == session.load() &&
-           millis() - received < kTimeout && WiFi.status() == WL_CONNECTED;
+           millis() - received < companion::timeout && WiFi.status() == WL_CONNECTED;
 }
 
 bool transportConfigured() {
     return configured;
 }
 
-String transportHome() {
-    return ready && configured && prefs.isKey("home") ? prefs.getString("home", "") : String();
-}
-
-bool transportSaveHome(const String& names) {
-    if (!ready) return false;
-    if (names.isEmpty()) return !prefs.isKey("home") || prefs.remove("home");
-    return configured && names.length() <= 512 && prefs.putString("home", names) == names.length();
-}
-
-bool transportHasRelay() { return hasRelay; }
-uint8_t transportRoute() { return route.load(); }
-bool transportViaRelay() { return transportOnline() && viaRelay.load(); }
-bool transportWifi() { return configured && !pending.load() && WiFi.status() == WL_CONNECTED; }
+bool transportWifi() { return configured && !pending.load() && radioIndex.load() && WiFi.status() == WL_CONNECTED; }
+uint8_t transportWifiCount() { return wifiCount.load(); }
+uint8_t transportWifiIndex() { return transportWifi() ? radioIndex.load() : 0; }
 int transportReason() { return disconnectReason.load(); }
+
+void transportWifiView(WifiView& out) {
+    out = {};
+    out.state = job.label();
+    out.job = job.id;
+    out.saved = networks.count;
+    out.preferred = networks.preferred;
+    out.current = transportWifiIndex();
+    for (uint8_t i = 0; i < out.saved; ++i) {
+        const char* name = networks.entries[i].ssid;
+        if (wifi_radio::validName(name)) {
+            strcpy(out.names[i], name);
+            strcpy(out.secrets[i], networks.entries[i].password);
+        }
+    }
+    if (job.state == State::scanning) return;  // radio owns the list
+    out.count = nearby.count;
+    for (uint8_t i = 0; i < out.count; ++i) {
+        out.nearby[i] = nearby.entries[i];
+        out.nearby[i].saved = networks.find(out.nearby[i].ssid);
+    }
+}
+
+uint32_t transportWifiScan() {
+    if (!wifiAvailable()) return 0;
+    nearby = {};
+    job.start(State::scanning);
+    work.store(Work::Scan);
+    return job.id;
+}
+
+uint32_t transportWifiJoin(const char* ssid, const char* password) {
+    if (!wifiAvailable()) return 0;
+    job.start(trial.prepare(networks, nearby, ssid, password));
+    if (job.state == State::joining) {
+        displayedSession = 0;
+        work.store(Work::Join);
+    }
+    return job.id;
+}
+
+bool transportWifiManage(const char* action, uint8_t index) {
+    if (!action || !wifiAvailable()) return false;
+    Profiles saved = networks;
+    const bool prefer = !strcmp(action, "prefer");
+    const bool edited = prefer ? saved.prefer(index) : !strcmp(action, "remove") && saved.remove(index);
+    // Change the retry order immediately when offline, but don't tear down
+    // a healthy connection solely because its priority changed.
+    const bool ok = edited && saveProfiles(saved, prefer && !transportWifi());
+    mbedtls_platform_zeroize(&saved, sizeof(saved));
+    if (ok) job.reset();  // a previous joined index may no longer be valid
+    return ok;
+}
 
 bool transportReconnecting() {
     if (reconnectRequested.load()) return true;
@@ -564,7 +791,7 @@ bool transportReconnecting() {
 }
 
 bool transportReconnect() {
-    if (!ready || !configured || pending.load() || transportReconnecting()) return false;
+    if (!wifiAvailable() || transportReconnecting()) return false;
     displayedSession = 0;
     manualAt = millis();
     manualActive = true;
@@ -576,28 +803,19 @@ connection::Status transportStatus() {
     const bool wifi = transportWifi();
     const uint32_t last = wifi ? wsAttempt.load() : wifiAttempt.load();
     const unsigned seconds = connection::remaining(millis(), last,
-        wifi ? connection::linkInterval : connection::wifiInterval);
+        wifi ? retryDelay.load() : connection::wifiInterval);
     return connection::describe(configured, transportReconnecting(), wifi, transportOnline(),
-                                viaRelay.load(), phase.load(), transportReason(), seconds);
-}
-
-bool transportSetRoute(uint8_t mode) {
-    if (!ready || mode > 2 || (mode == 2 && !hasRelay)) return false;
-    if (route.load() == mode) return true;
-    if (prefs.putUChar("route", mode) != 1) return false;
-    displayedSession = 0;
-    route.store(mode);
-    revision.fetch_add(1);
-    return true;
+                                zenava::bound(), phase.load(), transportReason(), seconds);
 }
 
 bool transportSend(const String& text) {
-    return transportOnline() && text.length() && text.length() <= WEBSOCKETS_MAX_DATA_SIZE &&
+    return transportOnline() && text.length() && text.length() <= companion::maxUp &&
            enqueue(outgoing, displayedSession, false, text.c_str(), text.length());
 }
 
 bool transportAudio(const uint8_t* data, size_t length) {
-    if (!transportOnline() || !data || !length || length > 1024 || !uxQueueSpacesAvailable(outgoing))
+    if (!transportOnline() || !data || length != companion::pcmBytes ||
+        !companion::canQueuePcm(uxQueueSpacesAvailable(outgoing)))
         return false;
     Frame* frame = new (std::nothrow) Frame{displayedSession, false, String(), nullptr, length};
     if (!frame) return false;

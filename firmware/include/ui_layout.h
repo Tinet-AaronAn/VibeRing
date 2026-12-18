@@ -39,7 +39,7 @@ inline Box menuRow(int rows, int i) {
 constexpr Box hubBack = {0, 54, 116, 46, 23};
 constexpr Box hubVersion = {0, 150, 152, 40, 18};
 constexpr Box connectionControls[] = {
-  {-106, -4, 98, 56, 22}, {0, -4, 98, 56, 22}, {106, -4, 98, 56, 22},
-  {0, 70, 242, 60, 28}
+  {0, -4, 288, 56, 22},
+  {-79, 68, 150, 56, 22}, {79, 68, 150, 56, 22}
 };
 }  // namespace dial

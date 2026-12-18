@@ -29,26 +29,7 @@ struct Watch {
 }  // namespace
 
 int main() {
-    for (auto status : {"done", "error", "idle"}) {
-        assert(settings::voiceCopyAllowed(status, true));
-        assert(!settings::voiceCopyAllowed(status, false));
-    }
-    for (auto status : {"active", "waiting", "", "unknown"})
-        assert(!settings::voiceCopyAllowed(status, true));
-    for (auto status : {"active", "done", "error", "idle"}) {
-        assert(settings::voiceDirectAllowed(status, true, false));
-        assert(!settings::voiceDirectAllowed(status, true, true));
-        assert(!settings::voiceDirectAllowed(status, false, false));
-    }
-    for (auto status : {"waiting", "unknown", ""})
-        assert(!settings::voiceDirectAllowed(status, true, false));
-    using settings::VoiceMode;
-    for (auto status : {"done", "idle", "error"}) {
-        assert(settings::voiceMode(status, false, false, false, true) == VoiceMode::Direct);
-        assert(settings::voiceMode(status, true, true, false, false) == VoiceMode::Preview);
-        assert(settings::voiceMode(status, true, false, false, true) == VoiceMode::None);
-        assert(settings::voiceMode(status, false, true, false, false) == VoiceMode::None);
-        assert(settings::voiceMode(status, false, false, true, false) == VoiceMode::Copy);
+    {
         Watch ended;
         ended.sample(1, Released);
         ended.sample(1, B);
@@ -62,7 +43,6 @@ int main() {
         ended.sample(100, B);
         ended.sample(50, B, Event::Record);
     }
-    assert(settings::voiceMode("waiting", false, false, false, true) == VoiceMode::None);
     Watch voice;
     voice.canRecord = true;
     voice.sample(1, Released);
@@ -105,17 +85,6 @@ int main() {
         assert(settings::scroll(offset, count, Event::Newer) == offset);
         assert(!settings::atBottom(settings::scroll(offset, count, Event::Older), count));
     }
-    using settings::approvalPick;
-    assert(approvalPick(true, 2, "授权", "拒绝") == 0);
-    assert(approvalPick(true, 2, "拒绝", "授权") == 1);
-    assert(approvalPick(true, 2, "Run", "Skip") == 0);
-    assert(approvalPick(true, 2, "Run · 运行一次", "Skip · 跳过") == 0);
-    assert(approvalPick(false, 2, "Run", "Skip") == -1);
-    assert(approvalPick(false, 2, "授权", "拒绝") == -1);
-    assert(approvalPick(true, 2, "CSV 文件", "Excel 文件") == -1);
-    assert(approvalPick(true, 2, "永久授权", "拒绝") == -1);
-    assert(approvalPick(true, 3, "授权", "拒绝") == -1);
-
     // Opening with B cannot confirm, even if held longer than holdMs.
     Watch approval;
     approval.sample(1, Released);
@@ -123,8 +92,13 @@ int main() {
     approval.hold(B, 1000);
     approval.sample(1, Released, Event::ClickB);
     approval.keys.drain();
-    approval.selected = approvalPick(true, 2, "授权", "拒绝") >= 0;
     approval.sample(1, Released);
+    approval.sample(1, B);
+    approval.hold(B, 1000);
+    approval.sample(1, Released, Event::ClickB);
+    approval.sample(1, A);
+    approval.sample(1, Released, Event::ClickA);
+    approval.selected = true;
     approval.sample(1, B);
     approval.hold(B, 799);
     approval.sample(1, Released);
@@ -133,27 +107,15 @@ int main() {
     approval.sample(1, B, Event::Confirm);
     approval.hold(B, 1000);
     approval.sample(1, Released);
+    approval.sample(1, B);
+    approval.hold(B, 799);
+    approval.keys.changeView();  // New request, disconnect or turn change.
+    approval.selected = false;
+    approval.hold(B, 1000);
+    assert(!approval.keys.confirming());
+    approval.sample(1, Released);
 
     using settings::Screen;
-    settings::Messages messages;
-    assert(!messages.receive(23, true));       // initial sync with old replies
-    assert(!messages.receive(23, false));      // page switch or status change
-    assert(messages.receive(24, false));
-    assert(!messages.receive(24, false));
-    assert(!messages.receive(27, true));       // reconnect
-    assert(!messages.receive(UINT32_MAX, true));
-    assert(messages.receive(0, false));       // wrap
-    assert(!messages.receive(3, true, 42));   // different Bridge process
-    assert(!messages.receive(3, true, 42));   // reconnect, no missed activity
-    assert(messages.receive(4, true, 42));    // message during disconnection
-    assert(!messages.receive(4, false, 42));
-    assert(!messages.receive(0, true, 43));   // service restart
-    assert(messages.receive(0, false, 43, 1)); // all messages enabled by default
-    assert(!messages.receive(0, false, 43, 1));
-    assert(!messages.receive(0, false, 43, 2, false));
-    assert(!messages.receive(0, false, 43, 2, true)); // don't replay filtered events
-    assert(messages.receive(1, false, 43, 2, false));
-    assert(messages.receive(1, true, 43, 3, true));
     Screen dimmed;
     assert(dimmed.update(16000, 30000, false, true) == Screen::None);
     assert(dimmed.activeAt == 16000 && !dimmed.asleep);
@@ -167,6 +129,11 @@ int main() {
     for (unsigned elapsed = 0; elapsed < 1000; ++elapsed)
         assert(pulse.running(received + elapsed, true) == (elapsed < 800));
     assert(settings::Pulse::level >= 220);
+    settings::Pulse request;
+    request.start(received, true, settings::defaultBuzzTime, true);
+    for (unsigned elapsed = 0; elapsed < 1000; ++elapsed)
+        assert(request.running(received + elapsed, true) ==
+               (elapsed < 400 || (elapsed >= 520 && elapsed < 920)));
     for (int i = 0; i < settings::buzzChoices; ++i) {
         settings::Pulse custom;
         const auto ms = settings::buzzTimes[i];
@@ -352,7 +319,9 @@ int main() {
     w.sample(1, B, Event::Confirm);
     w.awaiting = true;
     w.sample(1, Released);
-    w.hold(Both, 1200);
+    w.sample(1, Both, Event::Cancel);
+    w.hold(Both, 799);
+    w.sample(1, Both, Event::Toggle);
     w.awaiting = false;
     w.hold(Both, 1000);
     w.sample(1, Released);
@@ -398,8 +367,8 @@ int main() {
     for (int i = 0; i < settings::Sections; ++i) {
         assert(menu.section == i);
         menu.enter();
-        assert(menu.row == 0 && menu.rows() >= 1 && menu.rows() <= 4);
-        if (i == settings::Connection) assert(menu.rows() == settings::reconnectRow + 1);
+        assert(menu.row == 0 && menu.rows() >= 1 && menu.rows() <= 5);
+        if (i == settings::Connection) assert(menu.rows() == settings::wifiRow + 1);
         if (i == settings::Display) assert(menu.rows() == 4);
         if (i == settings::Alerts) assert(menu.rows() == 4);
         for (int j = 0; j < menu.rows(); ++j) {
@@ -414,22 +383,21 @@ int main() {
     assert(menu.section == settings::Connection);
     menu.back();
     assert(!menu.open);
-    assert(settings::routeAllowed(0, false) && settings::routeAllowed(1, false));
-    assert(!settings::routeAllowed(2, false) && settings::routeAllowed(2, true));
-    assert(!settings::routeAllowed(3, true));
+    static_assert(settings::pairingRow == 0 && settings::reconnectRow == 1 &&
+                  settings::wifiRow == 2, "Only binding, reconnect, and Wi-Fi actions");
 
     using namespace connection;
     const uint32_t start = UINT32_MAX - 500;
     assert(remaining(start, start, wifiInterval) == 12);
     assert(remaining(start+11999, start, wifiInterval) == 1);
     assert(remaining(start+12000, start, wifiInterval) == 0);
-    assert(remaining(start+1500, start, linkInterval) == 0);
     auto failed = describe(true, false, false, false, false, "wifi", 201, 7);
     assert(!strcmp(failed.title, "未找到热点") && failed.retrySeconds == 7);
     assert(!strcmp(describe(true, false, false, false, false, "wifi", 0, 12).title, "Wi-Fi 连接中"));
     assert(!strcmp(describe(true, true, false, false, false, "wifi", 201, 7).title, "正在重连"));
-    assert(!strcmp(describe(false, false, false, false, false, "idle", 0, 0).title, "未配对"));
-    assert(!strcmp(describe(true, false, true, false, true, "tls", 0, 0).title, "中继连接中"));
-    assert(!strcmp(describe(true, false, true, true, true, "online", 0, 0).title, "中继在线"));
-    assert(describe(true, false, true, false, false, "retry", 0, 2).retrySeconds == 2);
+    assert(!strcmp(describe(false, false, false, false, false, "idle", 0, 0).title, "未初始化"));
+    assert(!strcmp(describe(true, false, true, false, false, "idle", 0, 0).title, "未绑定"));
+    assert(!strcmp(describe(true, false, true, false, true, "sync", 0, 0).title, "同步中"));
+    assert(!strcmp(describe(true, false, true, true, true, "online", 0, 0).title, "Zenava 在线"));
+    assert(describe(true, false, true, false, true, "retry", 0, 2).retrySeconds == 2);
 }

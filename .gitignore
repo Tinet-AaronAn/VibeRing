@@ -10,5 +10,4 @@ __pycache__/
 *.pem
 *.bin
 *.elf
-vibering-relay.tar.gz
 .env

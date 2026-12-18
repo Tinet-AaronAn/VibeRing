@@ -10,77 +10,29 @@ constexpr uint32_t offTimes[] = {15000, 30000, 60000, 300000, 0};
 constexpr uint8_t defaultOffTime = 1;
 constexpr int offChoices = sizeof(offTimes) / sizeof(offTimes[0]);
 
-inline bool voiceCopyAllowed(const char* status, bool advertised) {
-    return advertised && status && (!strcmp(status, "done") || !strcmp(status, "error") ||
-                                     !strcmp(status, "idle"));
-}
-
-inline bool voiceDirectAllowed(const char* status, bool advertised, bool copy) {
-    return advertised && !copy && status &&
-        (!strcmp(status, "active") || voiceCopyAllowed(status, true));
-}
-
-enum class VoiceMode { None, Follow, Copy, Direct, Preview };
-inline VoiceMode voiceMode(const char* status, bool archived, bool preview, bool copy, bool direct) {
-    if (archived || preview)
-        return archived && !copy && !direct && voiceCopyAllowed(status, preview)
-               ? VoiceMode::Preview : VoiceMode::None;
-    if (direct) return voiceDirectAllowed(status, true, copy) ? VoiceMode::Direct : VoiceMode::None;
-    if (copy) return voiceCopyAllowed(status, true) ? VoiceMode::Copy : VoiceMode::None;
-    return status && !strcmp(status, "active") ? VoiceMode::Follow : VoiceMode::None;
-}
-
-// Only a known pair on an approval card may start with a selection.
-// Never assume the first option means "allow".
-inline int approvalPick(bool approval, int count, const char* first, const char* second) {
-    if (!approval || count != 2 || !first || !second) return -1;
-    static const char* const pairs[][2] = {
-        {"授权", "拒绝"}, {"允许", "拒绝"}, {"Run", "Skip"},
-        {"Run · 运行一次", "Skip · 跳过"}
-    };
-    for (const auto& pair : pairs) {
-        if (!strcmp(first, pair[0]) && !strcmp(second, pair[1])) return 0;
-        if (!strcmp(first, pair[1]) && !strcmp(second, pair[0])) return 1;
-    }
-    return -1;
-}
-
-struct Messages {
-    uint32_t last = 0, epoch = 0, lastActivity = 0;
-    bool synced = false;
-
-    // An initial snapshot is history, not a burst of unread notifications.
-    bool receive(uint32_t seq, bool initial, uint32_t run = 0,
-                 uint32_t activity = 0, bool all = true) {
-        const bool changed = seq != last || (all && activity != lastActivity);
-        const bool fresh = synced && changed && epoch == run && (!initial || run != 0);
-        last = seq;
-        lastActivity = activity;
-        epoch = run;
-        synced = true;
-        return fresh;
-    }
-};
-
 constexpr uint16_t buzzTimes[] = {300, 500, 800, 1200, 1500};
 constexpr uint8_t defaultBuzzTime = 2;
 constexpr int buzzChoices = sizeof(buzzTimes) / sizeof(buzzTimes[0]);
 struct Pulse {
     static constexpr uint8_t level = 230;
+    static constexpr uint32_t gapMs = 120;
     uint16_t duration = 0;
     uint32_t since = 0;
-    bool active = false;
-    void start(uint32_t now, bool enabled, uint8_t choice = defaultBuzzTime) {
+    bool active = false, twice = false;
+    void start(uint32_t now, bool enabled, uint8_t choice = defaultBuzzTime, bool repeat = false) {
         // Never extend an in-flight pulse into a continuous buzz during tool bursts.
         if (duration && enabled && now - since < duration + 150u) return;
-        duration = buzzTimes[choice < buzzChoices ? choice : defaultBuzzTime];
+        twice = repeat;
+        duration = buzzTimes[choice < buzzChoices ? choice : defaultBuzzTime] + (twice ? gapMs : 0);
         since = now;
         active = enabled;
     }
     bool running(uint32_t now, bool enabled) {
         if (!enabled || now - since >= duration) active = false;
         if (!enabled || now - since >= duration + 150u) duration = 0;
-        return active;
+        if (!active || !twice) return active;
+        const uint32_t midpoint = (duration - gapMs) / 2;
+        return now - since < midpoint || now - since >= midpoint + gapMs;
     }
 };
 
@@ -185,10 +137,6 @@ public:
         const uint32_t delta = now - last;
         const bool gap = delta > 180;
         last = now;
-        if (awaiting) {
-            block();
-            return Event::None;
-        }
         if (!a && !b) chordArmed = true;
         // Settings has priority even during wake, incidental screen contact,
         // redraws and the release guard after a task change. A long frame
@@ -212,6 +160,10 @@ public:
             if ((a || b) && now - lastBoth <= 80) return Event::None;
             state = (!a && !b && !touch) ? Idle : Wait;
             return Event::Cancel;
+        }
+        if (awaiting) {
+            drain();
+            return Event::None;
         }
         if (state == Wait) {
             if (!a && !b && !touch) state = Idle;
@@ -287,13 +239,15 @@ public:
 };
 
 enum Section { Connection, Display, Alerts, Privacy, Diagnostics, Sections };
-constexpr int reconnectRow = 3;
+constexpr int pairingRow = 0;
+constexpr int reconnectRow = 1;
+constexpr int wifiRow = 2;
 struct Menu {
     bool open = false, inside = false;
     int section = Connection, row = 0;
 
     int rows() const {
-        if (section == Connection) return reconnectRow + 1;
+        if (section == Connection) return wifiRow + 1;
         if (section == Display || section == Alerts) return 4;
         return section == Privacy ? 1 : 3;
     }
@@ -308,7 +262,4 @@ struct Menu {
     }
 };
 
-inline bool routeAllowed(int mode, bool hasRelay) {
-    return mode == 0 || mode == 1 || (mode == 2 && hasRelay);
-}
 }  // namespace settings

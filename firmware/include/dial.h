@@ -48,9 +48,10 @@ struct Face {
   void box(Box b, uint16_t fill, uint16_t edge);
   void backButton(Box b);
   void menuRing(int selected);
-  void connectionPage(connection::Status status, int route, int focus, bool hasRelay,
-                      bool canReconnect, bool online, const char* error = nullptr);
-  void choice(Box b, const char* option, bool picked);
+  void connectionPage(connection::Status status, int focus, bool configured, bool bound,
+                      bool confirming, const char* code, const char* auth, const char* error = nullptr,
+                      const char* network = nullptr);
+  void choice(Box b, const char* option, bool picked, const char* description = nullptr);
   void indexes();
   void track(int index, uint16_t color, float weight, float reveal, int level);
   void wave(uint16_t color, uint32_t now);
@@ -59,7 +60,7 @@ struct Face {
   void overview(const Slot* slots, int focus, const char* name, const char* status,
                 const char* connection, int count, uint16_t color, Battery battery,
                 int page = 0, int pages = 1);
-  void detail(int focus, bool demo, const Slot& slot, const char* activity, bool awaiting);
+  void detail(int focus, const Slot& slot, const char* activity, bool awaiting);
   void history(const char* heading, const char* status, uint16_t color,
                const ReplyLines& lines, int offset, const char* hint, const char* empty);
 };

@@ -11,15 +11,15 @@
 
 namespace voice {
 namespace {
-constexpr uint32_t rate = 16000, limitMs = 15000;
-constexpr size_t block = rate / 50, capacity = rate * limitMs / 1000;
+constexpr size_t capacity = frameSamples * maxFrames;
 constexpr size_t bytes = capacity * sizeof(int16_t);
-static_assert(capacity % block == 0, "Use complete capture blocks");
+static_assert(frameBytes == 640 && maxFrames == 1500, "Companion v1 PCM format");
 
 enum class Phase { Idle, Recording, Ready, Erasing };
 std::atomic<Phase> phase{Phase::Idle};
 std::atomic<size_t> filled{0};
 std::atomic<bool> closed{false};
+std::atomic<bool> failed{false};
 int16_t* pcm = nullptr;
 size_t retained = 0;  // Loop-owned snapshot; a late completion cannot extend it.
 uint32_t started = 0;
@@ -34,18 +34,20 @@ void released(void*, void* data, size_t length) {
   if (!recording()) return;
   const size_t next = (static_cast<int16_t*>(data) - pcm) + length;
   filled.store(next);
-  if (next == capacity || !M5.Mic.record(pcm + next, block, rate, false)) {
-    xTaskNotify(worker, stopSignal, eSetBits);
+  if (next < capacity) {
+    if (M5.Mic.record(pcm + next, frameSamples, sampleRate, false)) return;
+    if (recording()) failed.store(true);  // Never submit a truncated stream.
   }
+  xTaskNotify(worker, stopSignal, eSetBits);
 }
 
 void capture() {
   // The StopWatch's ES8311 post-start hook sleeps during cold start. Keep
   // that, the I2S shutdown join and the PSRAM wipe off the UI task.
-  M5.Mic.setSampleRate(rate);
+  M5.Mic.setSampleRate(sampleRate);
   M5.Mic.setBufferReleaseCallback(nullptr, released);
   if (M5.Mic.begin() && recording() && elapsedMs() < limitMs &&
-      M5.Mic.record(pcm, block, rate, false)) {
+      M5.Mic.record(pcm, frameSamples, sampleRate, false)) {
     const uint32_t elapsed = elapsedMs();
     if (elapsed < limitMs) {
       // Also stop on time if the loop stalls or I2S stops delivering blocks.
@@ -87,6 +89,7 @@ bool begin() {
   }
   filled.store(0);
   closed.store(false);
+  failed.store(false);
   started = millis();
   phase.store(Phase::Recording);
   xTaskNotify(worker, startSignal, eSetBits);
@@ -94,12 +97,12 @@ bool begin() {
 }
 
 void poll() {
-  if (recording() && (closed.load() || filled.load() == capacity || elapsedMs() >= limitMs)) stop();
+  if (recording() && (failed.load() || closed.load() || filled.load() == capacity || elapsedMs() >= limitMs)) stop();
 }
 
 void stop() {
   if (!recording()) return;
-  retained = filled.load();
+  retained = failed.load() ? 0 : filled.load();
   phase.store(retained ? Phase::Ready : Phase::Erasing);
   xTaskNotify(worker, stopSignal, eSetBits);
 }
@@ -114,4 +117,16 @@ bool recording() { return phase.load() == Phase::Recording; }
 bool ready() { return phase.load() == Phase::Ready; }
 const int16_t* data() { return ready() ? pcm : nullptr; }
 size_t samples() { return recording() ? filled.load() : ready() ? retained : 0; }
+
+bool readFrame(size_t index, uint8_t (&out)[frameBytes]) {
+  if (index >= maxFrames) return false;
+  const size_t start = index * frameSamples, count = samples();
+  if (start >= count || (count - start < frameSamples && !ready())) return false;
+  for (size_t i = 0; i < frameSamples; ++i) {
+    const uint16_t value = start + i < count ? uint16_t(pcm[start + i]) : 0;
+    out[2*i] = uint8_t(value);
+    out[2*i+1] = uint8_t(value >> 8);
+  }
+  return true;
+}
 }  // namespace voice
