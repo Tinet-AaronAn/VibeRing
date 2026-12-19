@@ -85,17 +85,42 @@ int main() {
         assert(settings::scroll(offset, count, Event::Newer) == offset);
         assert(!settings::atBottom(settings::scroll(offset, count, Event::Older), count));
     }
-    // Opening with B cannot confirm, even if held longer than holdMs.
+    // The release sample itself may cross the threshold, including at wrap.
+    for (int duration : {599, 600, 610}) {
+        Watch key;
+        key.sample(1, Released);
+        key.sample(1, A);
+        key.hold(A, 550);
+        key.sample(duration-550, Released, duration < 600 ? Event::ClickA : Event::LongA);
+        key.sample(1, Released);
+    }
+    for (int duration : {799, 800, 1010}) {
+        Watch key;
+        key.sample(1, Released);
+        key.sample(1, B);
+        key.hold(B, duration-10);
+        key.sample(10, Released, duration < 800 ? Event::ClickB : Event::None);
+        key.sample(1, B);
+        key.sample(50, Released, Event::ClickB);
+    }
+    Watch missedRecord;
+    missedRecord.canRecord = true;
+    missedRecord.sample(1, Released);
+    missedRecord.sample(1, B);
+    missedRecord.hold(B, 440);
+    missedRecord.sample(10, Released); // Too late for a click, no longer down to record.
+
+    // A long B on a normal row must not open or activate anything on release.
     Watch approval;
     approval.sample(1, Released);
     approval.sample(1, B);
     approval.hold(B, 1000);
-    approval.sample(1, Released, Event::ClickB);
+    approval.sample(1, Released);
     approval.keys.drain();
     approval.sample(1, Released);
     approval.sample(1, B);
     approval.hold(B, 1000);
-    approval.sample(1, Released, Event::ClickB);
+    approval.sample(1, Released);
     approval.sample(1, A);
     approval.sample(1, Released, Event::ClickA);
     approval.selected = true;
@@ -361,6 +386,29 @@ int main() {
     w.sample(1, B);
     w.sample(810, B, Event::Cancel);
     w.sample(1, Released);
+
+    // Entering System focuses the OTA row. A must still cycle all four rows;
+    // a held A returns once, without advancing the hub on release.
+    settings::Menu systemMenu;
+    systemMenu.open = true;
+    systemMenu.section = settings::Diagnostics;
+    systemMenu.enter();
+    settings::Keys systemKeys;
+    uint32_t systemTime = 0;
+    auto pressA = [&](bool pressed) {
+        systemTime += 100;
+        systemMenu.navigate(systemKeys.poll(systemTime, pressed, false, false, false, false));
+    };
+    pressA(false);
+    for (int row : {1, 2, 3, 0}) {
+        pressA(true);
+        pressA(false);
+        assert(systemMenu.onSystem() && systemMenu.row == row);
+        assert(systemMenu.onUpdate() == (row == settings::updateRow));
+    }
+    for (int i = 0; i < 7; ++i) pressA(true);
+    pressA(false);
+    assert(systemMenu.open && !systemMenu.inside && systemMenu.section == settings::Diagnostics);
 
     settings::Menu menu;
     menu.open = true;

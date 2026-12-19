@@ -124,6 +124,7 @@ struct Keyboard {
 void open();
 void close();
 bool active();
+bool confirmingDelete();
 bool tick(uint32_t now);
 void input(settings::Event event, int x, int y, uint32_t now);
 void draw(dial::Face& face);

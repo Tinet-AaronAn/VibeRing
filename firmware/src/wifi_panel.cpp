@@ -12,6 +12,8 @@ Keyboard password;
 WifiView view{};
 bool savedTab = false;
 int focus = 0;
+enum Tab { Network = -1, Nearby, Saved, Refresh };
+int tabFocus = Network;
 char target[33] = {};
 uint32_t job = 0, lastPoll = 0;
 const char* message = nullptr;
@@ -23,6 +25,15 @@ bool state(const char* name) {
 }
 
 int count() { return savedTab ? view.saved : view.count; }
+
+bool scanning() { return !savedTab && state("scanning"); }
+
+// Keep the row index for pagination while visiting the tabs. An empty or
+// scanning list must not leave the hardware keys pointing at a hidden row.
+int selectedTab() {
+    if (tabFocus != Network || (count() && !scanning())) return tabFocus;
+    return savedTab ? Saved : Nearby;
+}
 
 uint8_t savedSlot(const char* name) {
     for (int i = 0; i < view.saved; ++i)
@@ -36,6 +47,7 @@ void showList(bool saved) {
     message = nullptr;
     savedTab = saved;
     focus = 0;
+    tabFocus = Network;
     transportWifiView(view);
 }
 
@@ -53,6 +65,25 @@ void scan() {
         return;
     }
     transportWifiView(view);
+}
+
+void selectTab(int tab) {
+    if (tab == Refresh) {
+        if (!scanning()) scan();
+    } else showList(tab == Saved);
+}
+
+void nextItem() {
+    const int tab = selectedTab();
+    if (tab == Network) {
+        if (focus + 1 < count()) ++focus;
+        else tabFocus = Nearby;
+    } else if (tab < Refresh) {
+        tabFocus = tab + 1;
+    } else {
+        focus = 0;
+        tabFocus = Network;
+    }
 }
 
 void connectTo(bool stored) {
@@ -95,7 +126,7 @@ void goBack() {
     if (page == Page::List) close();
     else if (page == Page::Delete) {
         page = Page::Options;
-        focus = 0;
+        focus = 3;  // Stay on Delete, never arm a connection on the next B.
     } else showList(savedTab);
 }
 
@@ -113,20 +144,21 @@ void networkName(Face& face, const char* name, int y, int width) {
 }
 
 void drawList(Face& face) {
-    const bool scanning = !savedTab && state("scanning");
+    const bool busy = scanning();
+    const int tab = selectedTab();
     char heading[48];
     snprintf(heading, sizeof(heading), "Wi-Fi  ·  %d / %d", focus/pageSize+1,
              count() ? (count()+pageSize-1)/pageSize : 1);
     face.text(heading, 0, -184, cyan, 210);
-    button(face, tabs[0], "附近", !savedTab);
-    button(face, tabs[1], "已保存", savedTab);
-    button(face, tabs[2], scanning ? "扫描中" : "刷新", false, scanning ? muted : cyan);
+    button(face, tabs[Nearby], "附近", tab == Nearby, savedTab ? muted : cyan);
+    button(face, tabs[Saved], "已保存", tab == Saved, savedTab ? cyan : muted);
+    button(face, tabs[Refresh], busy ? "扫描中" : "刷新", tab == Refresh, busy ? muted : white);
     const int first = focus/pageSize*pageSize;
-    if (scanning || !count()) {
-        face.text(scanning ? "正在扫描 2.4 GHz" : state("scanError") ? "扫描失败"
+    if (busy || !count()) {
+        face.text(busy ? "正在扫描 2.4 GHz" : state("scanError") ? "扫描失败"
                   : savedTab ? "还没有保存的网络" : "未发现网络",
                   0, -13, white, 320);
-        face.text(scanning ? "可以切换到已保存列表"
+        face.text(busy ? "可以切换到已保存列表"
                   : savedTab ? "在附近列表里选择，密码会完整显示" : "开启热点后，点刷新重试",
                   0, 27, muted, 320, 17);
     } else for (int i = first; i < count() && i < first+pageSize; ++i) {
@@ -135,7 +167,8 @@ void drawList(Face& face) {
         const char* name = savedTab ? view.names[i] : ap.ssid;
         const uint8_t index = savedSlot(name);
         const bool connected = index && view.current == index;
-        face.box(b, i == focus ? 0x0947 : panel, i == focus ? cyan : 0x2948);
+        const bool selected = tab == Network && i == focus;
+        face.box(b, selected ? 0x0947 : panel, selected ? cyan : 0x2948);
         networkName(face, name, b.y-11, 317);
         char info[96];
         const char* tag = connected ? "已连接" : index ? "已保存" : "";
@@ -149,8 +182,8 @@ void drawList(Face& face) {
         }
         face.text(info, 0, b.y+15, connected ? green : !savedTab && !ap.supported ? orange : muted, 310, 17);
     }
-    if (first && !scanning) button(face, prev, "上页", false, cyan, 17);
-    if (first+pageSize < count() && !scanning) button(face, next, "下页", false, cyan, 17);
+    if (first && !busy) button(face, prev, "上页", false, cyan, 17);
+    if (first+pageSize < count() && !busy) button(face, next, "下页", false, cyan, 17);
     face.backButton(listBack);
 }
 
@@ -210,6 +243,7 @@ void close() {
 }
 
 bool active() { return page != Page::Closed; }
+bool confirmingDelete() { return page == Page::Delete && focus == 0; }
 
 bool tick(uint32_t now) {
     if (!active()) return false;
@@ -247,26 +281,22 @@ void input(settings::Event event, int x, int y, uint32_t) {
         if (result == Keyboard::Result::Join) return connectTo(false);
     } else if (page == Page::List) {
         if (tap && listBack.contains(x,y)) return goBack();
-        if (tap && tabs[0].contains(x,y)) return showList(false);
-        if (tap && tabs[1].contains(x,y)) return showList(true);
-        if (tap && tabs[2].contains(x,y)) return scan();
-        if (!savedTab && state("scanning")) return;
-        if (!count()) {
-            if (b) scan();
-            return;
-        }
+        if (a) return nextItem();
+        if (b && selectedTab() != Network) return selectTab(selectedTab());
+        if (tap) for (int i = Nearby; i <= Refresh; ++i)
+            if (tabs[i].contains(x,y)) return selectTab(i);
+        if (scanning() || !count()) return;
         const int first = focus/pageSize*pageSize;
-        if (a) focus = (focus+1)%count();
         if (b) return choose(focus);
         if (tap) for (int i = 0; i < pageSize; ++i)
             if (rows[i].contains(x,y)) return choose(first+i);
         if (event == Event::Newer || event == Event::NextPage || (tap && next.contains(x,y))) {
-            if (first+pageSize < count()) focus = first+pageSize;
+            if (first+pageSize < count()) { focus = first+pageSize; tabFocus = Network; }
         } else if (event == Event::Older || event == Event::PrevPage || (tap && prev.contains(x,y))) {
-            if (first) focus = first-pageSize;
+            if (first) { focus = first-pageSize; tabFocus = Network; }
         }
     } else if (page == Page::Joining) {
-        if (a || (tap && joiningBack.contains(x,y))) goBack();
+        if (b || (tap && joiningBack.contains(x,y))) goBack();
     } else if (tap && back.contains(x,y)) goBack();
     else if (page == Page::Options) {
         if (a) focus = (focus+1)%4;
@@ -276,11 +306,14 @@ void input(settings::Event event, int x, int y, uint32_t) {
             if (i == 1) return edit();
             if (i == 2) return manage(false);
             page = Page::Delete;
+            focus = 0;
             return;
         }
     } else if (page == Page::Delete) {
-        if (tap && actions[2].contains(x,y)) manage(true);
-        else if (a || b) goBack();
+        if (a) focus = 1 - focus;
+        else if ((event == Event::Confirm && confirmingDelete()) ||
+                 (tap && actions[2].contains(x,y))) manage(true);
+        else if (b && !confirmingDelete()) goBack();
     } else if (a || b) goBack();
 }
 
@@ -301,12 +334,13 @@ void draw(dial::Face& face) {
     } else if (page == Page::Delete) {
         networkName(face, target, -104, 310);
         face.text("删除后需重新输入密码", 0, -42, white, 310);
-        button(face, actions[2], "确认删除", false, red);
+        button(face, actions[2], "长按 B 确认删除", confirmingDelete(), red);
+        return face.backButton(back, !confirmingDelete());
     } else if (page == Page::Joining) {
         networkName(face, target, -85, 320);
         face.text("正在连接…", 0, -15, cyan, 305);
         face.text("返回后继续试连，成功才保存", 0, 35, muted, 280, 17);
-        return face.backButton(joiningBack);
+        return face.backButton(joiningBack, true);
     } else {
         face.text("Wi-Fi", 0, -88, cyan, 190, 38);
         face.text(message, 0, -15, good ? green : orange, 364);

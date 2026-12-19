@@ -146,11 +146,15 @@ bool active() { return phase != Idle; }
 bool reviewing() { return phase == Review; }
 bool canSend() { return reviewing() && atEnd() && !tooLong; }
 bool directPending() { return phase == Sending || phase == Checking; }
+const char* resultMessage() { return phase == Result ? message : nullptr; }
 
 void cancel() {
+  if (directPending()) return;
   if (streamOpen()) send("audio.cancel");
   reset();
 }
+
+void leaveSession() { reset(); }
 
 void start(const String& selectedTask, const String& selectedTurn) {
   if (active() || !validKey(selectedTask) || !validKey(selectedTurn)) return;

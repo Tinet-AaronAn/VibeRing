@@ -13,7 +13,9 @@ bool reviewing();
 bool canSend();
 void start(const String& task, const String& turn);
 bool directPending();
-void cancel();
+const char* resultMessage();
+void cancel();       // Local input cannot retract an already submitted prompt.
+void leaveSession(); // Discard state when the original session is gone.
 void confirm();
 void scroll(settings::Event event);
 bool poll(bool held);

@@ -160,10 +160,12 @@ void finish(const char* message) {
 }
 
 void invalidate() {
+  const bool uncertain = receipt.pending() || dictation::directPending();
+  dictation::leaveSession();
   session = {};
   yesterday.reset();
   newRequest = wakeForMessage = false;
-  finish(receipt.pending() ? "请到工作台核对" : "");
+  finish(uncertain ? "请到工作台核对" : "");
 }
 
 // An actionable line must have no bidi controls, missing glyphs or truncation.
@@ -493,7 +495,8 @@ void drawSystem() {
   if (menuError) label(menuError, 0, -107, orange);
   else if (update.installing()) label("更新中，请勿关机", 0, -107, orange);
   else if (offer) face.text((String("新版本 v") + update.version).c_str(), 0, -107, green, 316, 17);
-  else label("v" VIBERING_VERSION "  ·  A 返回  B 检查", 0, -107, muted);
+  else face.text(menu.onUpdate() ? "v" VIBERING_VERSION "  A 切换  长按 A 返回  B 检查" :
+                                   "v" VIBERING_VERSION "  A 切换  长按 A 返回", 0, -107, muted, 316, 17);
   const char* names[] = {offer ? "安装更新" : update.installing() ? "正在更新" : "检查更新",
                          "Wi-Fi", "原因码", "链路"};
   const String values[] = {updateLabel(update), transportWifi() ? "已连接" : "未连接",
@@ -695,14 +698,14 @@ void tap(int x, int y) {
 
 void updateFirmware(bool confirmed) {
   if (!transportWifi()) menuError = "请先连接 Wi-Fi";
-  else if (receipt.pending()) menuError = "请等待回执";
+  else if (receipt.pending() || dictation::directPending()) menuError = "请等待回执";
   else if (confirmed) ota::requestInstall();
   else ota::requestCheck();
 }
 
 void activateRow() {
-  if (menu.onUpdate()) {
-    updateFirmware(false);
+  if (menu.onSystem()) {
+    if (menu.onUpdate()) updateFirmware(false);
   } else if (menu.section == settings::Alerts && menu.row == 3) {
     testPulse.start(millis(), true, values[BuzzTime]);
   } else if (menu.section == settings::Connection) {
@@ -751,8 +754,6 @@ void menuInput(settings::Event event, int x, int y) {
     return;
   }
   if (menu.onUpdate() && event == Event::Confirm) updateFirmware(true);
-  else if (event == Event::LongA || (menu.onUpdate() && event == Event::ClickA)) menu.back();
-  else if (event == Event::ClickA) menu.next();
   else if (event == Event::ClickB) {
     if (menu.inside) activateRow();
     else enterSection();
@@ -777,8 +778,6 @@ void menuInput(settings::Event event, int x, int y) {
         activateRow();
         break;
       }
-    } else if (menu.section == settings::Diagnostics) {
-      if (dial::menuRow(menu.rows(), settings::updateRow).contains(x, y)) updateFirmware(false);
     } else if (abs(x) <= 150) {
       for (int i = 0; i < menu.rows(); ++i) {
         if (!dial::menuRow(menu.rows(), i).contains(x, y)) continue;
@@ -787,7 +786,7 @@ void menuInput(settings::Event event, int x, int y) {
         break;
       }
     }
-  }
+  } else menu.navigate(event);
   if (!menu.open) moveTo(indexOf(focus), false);
 }
 
@@ -817,7 +816,8 @@ void pollPower(uint32_t now, bool otherInput) {
   powerPressed = valid && (status & 1);
   const bool wasHolding = powerKey.holding();
   const bool wasArmed = powerKey.armed();
-  const bool blocked = screen.asleep || otherInput || receipt.pending() || ota::status().installing();
+  const bool blocked = screen.asleep || otherInput || receipt.pending() ||
+                       dictation::directPending() || ota::status().installing();
   if (powerKey.poll(now, valid, powerPressed, blocked)) {
     M5.Power.setVibration(0);
     M5.Power.M5pm1.powerOff();
@@ -847,7 +847,7 @@ void input(uint32_t now) {
   }
   const bool notify = wakeForMessage;
   wakeForMessage = false;
-  const bool updating = menu.onUpdate() && ota::status().installing();
+  const bool updating = menu.onSystem() && ota::status().installing();
   const auto change = screen.update(now, offMs(), interaction || updating, notify || showDaily);
   if (change == settings::Screen::Sleep) {
     dictation::cancel();
@@ -884,15 +884,16 @@ void input(uint32_t now) {
     dirty = true;
     return;
   }
-  if (dictation::active() && a && b) {
+  const bool waitingPrompt = dictation::directPending();
+  if (!waitingPrompt && dictation::active() && a && b) {
     dictation::cancel();
     keys.drain();
     dirty = true;
   }
-  if (dictation::active()) {
+  if (!waitingPrompt && dictation::active()) {
     // An authorization error disables the next recording immediately. Leave
     // its result visible until the voice module expires it.
-    if (!historyOpen() || a || (touched && !dictation::reviewing())) {
+    if (!historyOpen() || (!dictation::resultMessage() && (a || (touched && !dictation::reviewing())))) {
       dictation::cancel();
       keys.drain();
       dirty = true;
@@ -906,8 +907,9 @@ void input(uint32_t now) {
   }
   const bool confirming = keys.confirming(), recordingHold = keys.recordingHold(), center = keys.centerHold();
   const bool install = menu.onUpdate() && ota::status().state == ota::State::Available;
-  const Event event = keys.poll(now, a, b, touched, !menu.open && receipt.pending(),
-                                (pick >= 0 && ready()) || dictation::canSend() || revokeConfirm || install,
+  const Event event = keys.poll(now, a, b, touched, !menu.open && (receipt.pending() || waitingPrompt),
+                                (pick >= 0 && ready()) || dictation::canSend() || revokeConfirm || install ||
+                                wifi_panel::confirmingDelete(),
                                 touch.x-cx, touch.y-cy, canDictate() && !dictation::active(),
                                 !menu.open && !detail);
   dirty |= confirming != keys.confirming() || recordingHold != keys.recordingHold() ||
@@ -1105,6 +1107,15 @@ void loop() {
       keys.drain();
       dirty = true;
     }
+  }
+  // A sent prompt belongs to the connection, not the current page. Keep
+  // querying its original ID even while keys are held or settings are open.
+  if (dictation::directPending()) dirty |= dictation::poll(false);
+  if (dictation::resultMessage() && !historyOpen()) {
+    notice = dictation::resultMessage();
+    noticeAt = millis();
+    dictation::cancel();
+    dirty = true;
   }
   const auto action = receipt.poll(now);
   if (action == companion::Receipt::Uncertain ||

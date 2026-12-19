@@ -167,7 +167,71 @@ int main() {
     advance(3, submit);
     assert(joins == 2);
     confirm();
-    confirm();
     assert(joins == 3 && lastName == "iPhone" && lastPassword == "QQQQQQQ ");
+    advance(1, {0, 98, 152, 52, 24}); // A stays on the single Back control.
+    confirm();
+    advance(0, rows[0]);
+    assert(joins == 3 && !strcmp(radio.state, "joining"));
+    close();
+
+    // The radio can be scanning, empty, or have more rows than fit one page.
+    open();
+    advance(0, tabs[0]);
+    advance(1, tabs[1]);
+    confirm();
+    advance(0, rows[0]);
+    advance(2, tabs[0]);
+    confirm();
+    advance(0, tabs[0]);
+    radio.state = "scanned";
+    assert(tick(12000));
+    advance(0, rows[0]);
+    advance(3, rows[0]); // fourth network, second page
+    advance(1, tabs[0]);
+    advance(1, tabs[1]);
+    advance(1, tabs[2]);
+    const unsigned beforeScan = radio.job;
+    confirm();
+    assert(radio.job == beforeScan+1 && !strcmp(radio.state, "scanning"));
+    radio.count = 0;
+    radio.state = "scanned";
+    assert(tick(13000));
+    advance(0, tabs[0]);
+    advance(1, tabs[1]);
+    confirm();
+    advance(1, rows[1]);
+    confirm();
+    advance(3, actions[3]);
+    confirm();
+    assert(confirmingDelete());
+    advance(0, actions[2]);
+    confirm(); // A short B never removes a network or dismisses the prompt.
+    assert(confirmingDelete() && writes == 2);
+    advance(1, back);
+    assert(!confirmingDelete());
+    confirm();
+    advance(0, actions[3]);
+    confirm();
+    input(Event::LongA, 0, 0, 14000);
+    advance(0, actions[3]);
+    assert(!confirmingDelete() && joins == 3 && writes == 2);
+    confirm();
+    settings::Keys keys;
+    uint32_t now = 14000;
+    auto holdB = [&](bool down, unsigned delta) {
+        now += delta;
+        const auto event = keys.poll(now, false, down, false, false, confirmingDelete());
+        if (event != Event::None) input(event, 0, 0, now);
+    };
+    holdB(false, 1);
+    holdB(true, 1);
+    for (int i = 0; i < 7; ++i) holdB(true, 100);
+    holdB(false, 99);
+    assert(confirmingDelete() && writes == 2);
+    holdB(true, 1);
+    for (int i = 0; i < 10; ++i) holdB(true, 100);
+    holdB(false, 1);
+    assert(!confirmingDelete() && writes == 3 && slot == 2 && operation == "remove");
+    assert(joins == 3);
     close();
 }

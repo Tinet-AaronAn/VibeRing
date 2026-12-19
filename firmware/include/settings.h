@@ -5,6 +5,7 @@
 
 namespace settings {
 constexpr uint32_t holdMs = 800;
+constexpr uint32_t longAMs = 600;
 constexpr uint32_t recordMs = 450;
 constexpr uint32_t offTimes[] = {15000, 30000, 60000, 300000, 0};
 constexpr uint8_t defaultOffTime = 1;
@@ -170,6 +171,12 @@ public:
             if (!a && !b && !touch) state = Idle;
             return Event::None;
         }
+        // A release can be the first sample past the threshold. Unlike a
+        // confirmation, returning never requires the key to still be down.
+        if (state == A && !b && !touch && now - since >= longAMs && (!gap || !a)) {
+            state = a ? Wait : Idle;
+            return Event::LongA;
+        }
         if ((gap && state != Idle && !(recordingHold() && b && canRecord) &&
              !(centerHold() && touch && overview)) ||
             (touch && state != Idle && state != Touching) ||
@@ -223,10 +230,8 @@ public:
             const State released = state;
             state = Idle;
             if (released == A) return Event::ClickA;
-            if (released == B) return Event::ClickB;
-        } else if (state == A && now - since >= 600) {
-            drain();
-            return Event::LongA;
+            if (released == B && now - since < (recordingKey ? recordMs : holdMs))
+                return Event::ClickB;
         } else if (recordingHold() || confirming()) {
             held += gap ? 100 : delta;
             if (held >= (recordingHold() ? recordMs : holdMs)) {
@@ -253,7 +258,8 @@ struct Menu {
         return section == Privacy || section == Yesterday ? 1 : 4;
     }
     bool onDaily() const { return open && inside && section == Yesterday; }
-    bool onUpdate() const { return open && inside && section == Diagnostics && row == updateRow; }
+    bool onSystem() const { return open && inside && section == Diagnostics; }
+    bool onUpdate() const { return onSystem() && row == updateRow; }
     void next() {
         if (inside) row = (row + 1) % rows();
         else section = (section + 1) % Sections;
@@ -262,6 +268,10 @@ struct Menu {
     void back() {
         if (inside) inside = false;
         else open = false;
+    }
+    void navigate(Event event) {
+        if (event == Event::ClickA) next();
+        else if (event == Event::LongA) back();
     }
 };
 

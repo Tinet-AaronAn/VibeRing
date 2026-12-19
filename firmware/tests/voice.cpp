@@ -247,7 +247,12 @@ void protocol() {
     assert(!canSend());
     sample(true, Event::None);
     // Holding before reaching the end cannot send, even one line from it.
-    if (i == 37) for (int j = 0; j < 10; ++j) sample(true, Event::None);
+    if (i == 37) {
+      for (int j = 0; j < 10; ++j) sample(true, Event::None);
+      sample(false, Event::None);
+      assert(screen().first == 36 && !canSend() && messages.size() == 2);
+      sample(true, Event::None);
+    }
     sample(false, Event::ClickB);
     const auto face = screen();
     assert(face.first == i && face.count == 42);
@@ -271,11 +276,15 @@ void protocol() {
   assert(prompt != streamId && messages[2]["type"] == "prompt");
   assert(messages[2]["text"] == original && messages[2]["task"] == "s-1" && messages[2]["turn"] == "T_2");
   assert(!receive(streamId, "accepted", ""));
+  cancel();  // A after sending cannot retract the prompt or erase its ID.
+  assert(directPending() && messages.size() == 3);
   now += 3999; poll(false);
   assert(messages.size() == 3);
   ++now; poll(false);
   assert(messages.size() == 4 && messages[3].size() == 2);
   assert(messages[3]["type"] == "result" && messages[3]["id"] == prompt);
+  cancel();
+  assert(directPending() && messages.size() == 4);
   assert(receive(prompt, "unknown", "") && !directPending());
   now += 8000; poll(false);
   assert(messages.size() == 4 && !active());
@@ -285,9 +294,29 @@ void protocol() {
   assert(canSend() && screen().body == "a\"b\"\\c");
   confirm();
   assert(messages[2]["text"] == "a\r\n\"b\"\\c");
+  cancel();
   assert(receive(messages[2]["id"].as<String>(), "queued", ""));
+  assert(!strcmp(resultMessage(), "已排队"));
   now += 4000; poll(false);
   assert(messages.size() == 3 && !active());
+
+  dictate();
+  assert(receive(streamId, "draft", "late ack"));
+  confirm();
+  const String late = messages[2]["id"].as<String>();
+  cancel();
+  now += 4000; poll(false);
+  cancel();
+  assert(messages.size() == 4 && messages[3]["id"] == late);
+  assert(receive(late, "accepted", "") && !strcmp(resultMessage(), "已受理"));
+  assert(!receive(late, "accepted", ""));
+  dictate();
+  assert(receive(streamId, "draft", "offline"));
+  confirm();
+  leaveSession();
+  now += 4000; poll(false);
+  assert(!active() && messages.size() == 3);
+  assert(!receive(messages[2]["id"].as<String>(), "accepted", ""));
 
   dictate();
   assert(receive(streamId, "draft", "timeout"));
