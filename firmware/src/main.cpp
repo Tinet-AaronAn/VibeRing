@@ -33,8 +33,8 @@ using dial::green;
 using dial::red;
 using companion::Task;
 dial::Face face;
-constexpr int labelX[] = {0, 130, 82, -82, -130};
-constexpr int labelY[] = {-144, -43, 112, 112, -43};
+daily::Summary yesterday;
+uint32_t dailyOpenedAt = 0;
 const auto& small = fonts::efontCN_16;
 const auto& large = fonts::efontCN_24;
 auto& lcd = M5.Display;
@@ -71,6 +71,7 @@ void loadOptions() {
     values[Hidden] = 1;
     return;
   }
+  if (uiPrefs.isKey("dailyShown")) yesterday.shown = uiPrefs.getUInt("dailyShown", 0);
   for (int i = 0; i < Options; ++i) {
     if (!uiPrefs.isKey(optionKeys[i])) continue;
     const auto value = uiPrefs.getUChar(optionKeys[i], 255);
@@ -160,6 +161,7 @@ void finish(const char* message) {
 
 void invalidate() {
   session = {};
+  yesterday.reset();
   newRequest = wakeForMessage = false;
   finish(receipt.pending() ? "请到工作台核对" : "");
 }
@@ -265,6 +267,10 @@ void submit() {
 }
 
 void receiveAck(JsonObjectConst root) {
+  if (companion::dailyAck(yesterday, root, millis())) {
+    dirty = true;
+    return;
+  }
   const auto id = companion::field(root["id"]), code = companion::field(root["code"]);
   if (!companion::identifier(id) || code.empty()) return;
   if (!receipt.matches(id)) {
@@ -421,7 +427,6 @@ void orbit(uint32_t now, bool animate) {
   }
 }
 
-constexpr const char* sections[] = {"连接", "显示", "提醒", "隐私", "系统"};
 constexpr const char* options[] = {"亮度", "闲置降亮", "自动熄屏", "动效", "震动总开关", "隐藏任务内容",
                                    "所有消息", "震动时长"};
 const char* menuError = nullptr;
@@ -458,6 +463,7 @@ String summary() {
     case settings::Display: return "亮度 " + optionValue(Brightness);
     case settings::Alerts: return "震动 " + optionValue(Vibration);
     case settings::Privacy: return values[Hidden] ? "已隐藏 · 只读" : "完整显示";
+    case settings::Yesterday: return "昨日统计";
     default: return "更新与诊断";
   }
 }
@@ -502,20 +508,37 @@ void drawSystem() {
   face.backButton(dial::menuBack);
 }
 
+void pollDaily(uint32_t now) {
+  const auto previous = yesterday.state;
+  const auto day = yesterday.day;
+  yesterday.tick(time(nullptr), now, available());
+  if (values[Hidden]) yesterday.reset();
+  if (yesterday.shouldFetch(menu.onDaily() && !screen.asleep, available() && session.caps.dailyStats, values[Hidden]) &&
+      !receipt.pending() && !dictation::active() && !ota::pending()) {
+    char request[160];
+    yesterday.start(now, esp_random(), request);
+    if (!transportSend(request)) yesterday.fail(millis());
+  }
+  if (menu.onDaily() && (day != yesterday.day || previous != yesterday.state)) dirty = true;
+}
+
+const char* dailyMessage() {
+  if (values[Hidden]) return "隐私模式已隐藏统计";
+  if (!available()) return "请先连接 Zenava";
+  if (!session.caps.dailyStats) return "工作台暂未提供统计";
+  if (!yesterday.date[0]) return "等待校时";
+  if (yesterday.state == daily::State::Denied) return "统计不可用，请核对授权";
+  if (yesterday.state == daily::State::Failed) return "获取失败，按 B 重试";
+  return "正在获取昨日统计";
+}
+
 void drawMenu() {
   if (wifi_panel::active()) return wifi_panel::draw(face);
-  face.menuRing(menu.section);
   if (!menu.inside) {
-    for (int i = 0; i < settings::Sections; ++i)
-      label(sections[i], labelX[i], labelY[i], i == menu.section ? cyan : white, large);
-    surface->fillCircle(cx, cy, 91, panel);
-    label("设置", 0, -52, cyan, large);
-    label(summary(), 0, -15, white);
-    label("A 切换  B 进入", 0, 13, muted);
-    face.backButton(dial::hubBack);
-    face.text("VibeRing v" VIBERING_VERSION, 0, dial::hubVersion.y, muted, dial::hubVersion.w, 17);
+    face.settingsHub(menu.section, summary().c_str(), "VibeRing v" VIBERING_VERSION);
     return;
   }
+  face.menuRing(menu.section);
   if (menu.section == settings::Connection) {
     WifiView wifi{};
     transportWifiView(wifi);
@@ -529,7 +552,8 @@ void drawMenu() {
     return;
   }
   if (menu.section == settings::Diagnostics) return drawSystem();
-  label(sections[menu.section], 0, -150, cyan, large);
+  label(menu.section == settings::Display ? "显示" : menu.section == settings::Alerts ? "提醒" : "隐私",
+        0, -150, cyan, large);
   if (menuError) label(menuError, 0, -107, orange);
   else if (menu.section == settings::Privacy) label("隐藏后仅可在工作台处理", 0, -107, muted);
   else label("A 切换  B 修改", 0, -107, muted);
@@ -573,8 +597,11 @@ void render(uint32_t now) {
       ambient = detail ? (color == blue || color == orange) : color != dial::vacant;
     }
   } else ambient = false;
-  const bool moving = buffered && !menu.open && values[Animation] &&
-                      (fast || ambient || receipt.pending());
+  const bool dailyPage = menu.onDaily();
+  const bool hasReport = dailyPage && yesterday.state == daily::State::Ready && available() && !values[Hidden];
+  const bool moving = buffered && values[Animation] &&
+                      (dailyPage ? hasReport && now-screen.activeAt < idleMs() :
+                       !menu.open && (fast || ambient || receipt.pending()));
   const uint32_t interval = fast || (!detail && ambient) ? 40 : 66;
   if (!dirty && moving == wasMoving &&
       ((!moving && !holding) || now-lastFrame < interval)) return;
@@ -595,7 +622,16 @@ void render(uint32_t now) {
     dirty = false;
     return;
   }
-  if (dirty) {
+  if (dailyPage) {
+    const auto* report = hasReport ? &yesterday.report : nullptr;
+    if (dirty) {
+      face.x = cx;
+      face.y = cy;
+      surface->fillScreen(0);
+      face.dailyPage(yesterday.date, report, dailyMessage());
+    } else surface->fillArc(cx, cy, 231, 205, 0, 360, 0);
+    face.dailyRing(report, now-dailyOpenedAt, moving);
+  } else if (dirty) {
     face.x = cx;
     face.y = cy;
     surface->fillScreen(0);
@@ -626,6 +662,7 @@ void render(uint32_t now) {
   }
   if (buffered) frame.pushSprite(&lcd, 0, 0);
   else lcd.endWrite();
+  if (hasReport && yesterday.markShown()) uiPrefs.putUInt("dailyShown", yesterday.shown);
   dirty = false;
 }
 
@@ -688,6 +725,7 @@ void activateRow() {
 
 void enterSection() {
   menu.enter();
+  if (menu.onDaily()) dailyOpenedAt = millis();
   if (menu.section == settings::Connection && zenava::bound()) menu.row = settings::reconnectRow;
 }
 
@@ -695,6 +733,14 @@ void menuInput(settings::Event event, int x, int y) {
   using settings::Event;
   menuError = nullptr;
   dirty = true;
+  if (menu.onDaily()) {
+    if (event == Event::ClickA || event == Event::LongA ||
+        (event == Event::Tap && dial::dailyBack.contains(x, y))) {
+      menu = {};
+      moveTo(indexOf(focus), false);
+    } else if (event == Event::ClickB && yesterday.state == daily::State::Failed) yesterday.reset();
+    return;
+  }
   if (wifi_panel::active()) return wifi_panel::input(event, x, y, millis());
   if (revokeConfirm) {
     revokeConfirm = false;
@@ -712,7 +758,10 @@ void menuInput(settings::Event event, int x, int y) {
     else enterSection();
   } else if (event == Event::Tap) {
     if (!menu.inside) {
-      if (dial::hubVersion.contains(x, y)) {
+      if (dial::hubDaily.contains(x, y)) {
+        menu.section = settings::Yesterday;
+        enterSection();
+      } else if (dial::hubVersion.contains(x, y)) {
         menu.section = settings::Diagnostics;
         enterSection();
       } else if (x*x+y*y > 91*91) {
@@ -783,10 +832,23 @@ void input(uint32_t now) {
   const bool touched = M5.Touch.getCount() && touch.isPressed();
   pollPower(now, a || b || touched);
   const bool interaction = a || b || touched || powerPressed || M5.BtnPWR.wasClicked();
+  const bool idle = screen.asleep || (!menu.open && !detail && keys.idle());
+  const bool showDaily = yesterday.shouldShow(idle && !interaction && !wakeForMessage &&
+      !receipt.pending() && !dictation::active() && notice.isEmpty() && !values[Hidden] &&
+      available() && !ota::pending());
+  if (showDaily) {
+    // A sleeping panel can still have a detail or settings page underneath.
+    if (detail) moveTo(indexOf(focus), false);
+    menu.open = true;
+    menu.section = settings::Yesterday;
+    enterSection();
+    keys.drain();
+    dirty = true;
+  }
   const bool notify = wakeForMessage;
   wakeForMessage = false;
   const bool updating = menu.onUpdate() && ota::status().installing();
-  const auto change = screen.update(now, offMs(), interaction || updating, notify);
+  const auto change = screen.update(now, offMs(), interaction || updating, notify || showDaily);
   if (change == settings::Screen::Sleep) {
     dictation::cancel();
     wifi_panel::close();
@@ -845,7 +907,7 @@ void input(uint32_t now) {
   const bool confirming = keys.confirming(), recordingHold = keys.recordingHold(), center = keys.centerHold();
   const bool install = menu.onUpdate() && ota::status().state == ota::State::Available;
   const Event event = keys.poll(now, a, b, touched, !menu.open && receipt.pending(),
-                                (pick >= 0 && ready()) || dictation::reviewing() || revokeConfirm || install,
+                                (pick >= 0 && ready()) || dictation::canSend() || revokeConfirm || install,
                                 touch.x-cx, touch.y-cy, canDictate() && !dictation::active(),
                                 !menu.open && !detail);
   dirty |= confirming != keys.confirming() || recordingHold != keys.recordingHold() ||
@@ -872,9 +934,8 @@ void input(uint32_t now) {
   if (!available() || receipt.pending()) return;
   if (dictation::reviewing()) {
     if (event == Event::Confirm && canDictate()) dictation::confirm();
-    else if (event == Event::Newer || event == Event::NextPage) dictation::scroll(1);
-    else if (event == Event::Older || event == Event::PrevPage) dictation::scroll(-1);
     else if (event == Event::Tap && dial::historyBack.contains(keys.touchX, keys.touchY)) dictation::cancel();
+    else dictation::scroll(event);
     dirty = true;
   } else if (event == Event::Record && canDictate()) {
     dictation::start(current().id.c_str(), current().turn.c_str());
@@ -1054,6 +1115,7 @@ void loop() {
     notice = "";
     dirty = true;
   }
+  pollDaily(now);
   input(now);
   if (wifi_panel::tick(millis())) {
     keys.changeView();

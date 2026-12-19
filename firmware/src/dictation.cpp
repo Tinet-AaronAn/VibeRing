@@ -17,8 +17,8 @@ Phase phase = Idle;
 String task, turn, id, draft;
 const char* message = "";
 uint32_t since, lastDraw, lastFrame;
-size_t sent, page, targetRows;
-constexpr size_t rows = 5;
+size_t sent;
+int offset;
 std::vector<std::string> lines;
 bool tooLong;
 
@@ -129,26 +129,22 @@ bool wrap(const char* text, size_t& units) {
 void review(const String& text) {
   if (!text.length()) return finish("未识别到文字");
   if (text.length() > 3 * 500) return finish("草稿过长，请缩短重录");
-  char target[160];
-  snprintf(target, sizeof(target), "会话 %s\n轮次 %s", task.c_str(), turn.c_str());
   size_t units = 0;
-  if (!wrap(target, units)) return finish("无法显示目标");
-  targetRows = lines.size();
-  units = 0;
   if (strlen(text.c_str()) != text.length() || !wrap(text.c_str(), units))
     return finish("草稿无法完整显示，未发送");
   tooLong = units > 500;
   draft = text;
   if (draft.length() != text.length()) return finish("内存不足，未发送");
-  page = 0;
+  offset = 0;
   enter(Review);
 }
 
-bool lastPage() { return (page + 1) * rows >= lines.size(); }
+bool atEnd() { return offset + settings::historyRows >= int(lines.size()); }
 }  // namespace
 
 bool active() { return phase != Idle; }
 bool reviewing() { return phase == Review; }
+bool canSend() { return reviewing() && atEnd() && !tooLong; }
 bool directPending() { return phase == Sending || phase == Checking; }
 
 void cancel() {
@@ -168,14 +164,15 @@ void start(const String& selectedTask, const String& selectedTurn) {
   enter(Starting);
 }
 
-void scroll(int delta) {
+void scroll(settings::Event event) {
   if (!reviewing()) return;
-  if (delta > 0 && !lastPage()) ++page;
-  if (delta < 0 && page > 0) --page;
+  if (event == settings::Event::NextPage) offset += settings::historyRows;
+  if (event == settings::Event::PrevPage) offset -= settings::historyRows;
+  offset = settings::scroll(offset, lines.size(), event);
 }
 
 void confirm() {
-  if (!reviewing() || !lastPage() || tooLong) return;
+  if (!canSend()) return;
   if (!newId('p') || !send("prompt")) return finish("未发送");
   draft = "";
   lines.clear();
@@ -262,19 +259,17 @@ bool receive(const String& key, const String& code, const String& text) {
 
 void draw(dial::Face& face, const char* title) {
   using namespace dial;
-  face.text(title, 0, -146, cyan, 206);
   if (reviewing()) {
-    char heading[56];
-    snprintf(heading, sizeof(heading), "核对会话和草稿  %u/%u", unsigned(page+1),
-             unsigned((lines.size()+rows-1)/rows));
-    face.text(heading, 0, -106, muted, 300, 17);
-    for (size_t i = 0; i < rows && page*rows+i < lines.size(); ++i) {
-      const size_t index = page*rows+i;
-      face.text(lines[index].c_str(), 0, -68+int(i)*30, index < targetRows ? cyan : white, 302);
-    }
-    face.text(!lastPage() ? "翻页核对完整草稿" : tooLong ? "草稿过长，请缩短重录" :
-              "按住 B 确认发送", 0, 96, orange, 288);
-  } else if ((phase == Starting || phase == Streaming) && voice::recording()) {
+    const int count = lines.size();
+    const int visible = count < settings::historyRows ? count : settings::historyRows;
+    for (int i = 0; i < visible; ++i)
+      face.text(lines[offset+i].c_str(), 0, (2*i-visible+1)*16, white, 302);
+    face.scrollbar(offset, count, 0, muted);
+    if (tooLong && atEnd()) face.text("草稿过长，请缩短重录", 0, 116, orange, 288);
+    return;
+  }
+  face.text(title, 0, -146, cyan, 206);
+  if ((phase == Starting || phase == Streaming) && voice::recording()) {
     face.text("正在录音", 0, -50, red, 240, 38);
     char timer[32];
     snprintf(timer, sizeof(timer), "%.1f / 30 秒", double(voice::samples())/voice::sampleRate);
@@ -286,6 +281,6 @@ void draw(dial::Face& face, const char* title) {
                         phase == Checking ? "查询回执" : message;
     face.text(label, 0, -10, white, 310);
   }
-  if (streamOpen() || reviewing()) face.text("按 A 取消", 0, 137, muted, 200, 17);
+  if (streamOpen()) face.text("按 A 取消", 0, 137, muted, 200, 17);
 }
 }  // namespace dictation

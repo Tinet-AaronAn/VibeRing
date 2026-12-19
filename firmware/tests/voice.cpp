@@ -132,9 +132,12 @@ struct {
 namespace dial {
 enum { cyan, white, muted, orange, red };
 struct Face {
-  String target, body;
-  void text(const char* text, int, int y, int color, int, int = 24) {
-    if (y >= -68 && y <= 52) (color == cyan ? target : body) += text;
+  String body;
+  int first = 0, count = 0;
+  void text(const char* text, int, int, int, int, int = 24) { body += text; }
+  void scrollbar(int start, int total, int, int) {
+    first = start;
+    count = total;
   }
 };
 }
@@ -204,6 +207,7 @@ void dictate() {
 
 void protocol() {
   using namespace dictation;
+  using settings::Event;
   start("", "t");
   start("bad id", "t");
   start("s", String(65, 't'));
@@ -211,26 +215,57 @@ void protocol() {
   now = UINT32_MAX - 400;
   dictate();
   String original;
-  for (int i = 0; i < 500; ++i) original += "测";
+  for (int i = 0; i < 500; ++i) original += (i / 12) % 2 ? "试" : "测";
   assert(receive(streamId, "draft", original) && reviewing());
   assert(!receive(streamId, "draft", "different"));
   confirm();
-  assert(messages.size() == 2);
-  dial::Face face;
-  scroll(-1);
-  draw(face, "title");
-  assert(face.target == "会话 s-1轮次 T_2");
-  scroll(1);
-  scroll(-1);
-  dial::Face again;
-  draw(again, "title");
-  assert(again.body == face.body);
-  for (int i = 1; i < 9; ++i) {
-    scroll(1);
-    draw(face, "title");
+  assert(!canSend() && messages.size() == 2);
+  auto screen = [] {
+    dial::Face face;
+    draw(face, "01 会话标题");
+    return face;
+  };
+  // Five 12-character lines, with no title, identifiers or controls.
+  const size_t rowBytes = 12 * strlen("测");
+  scroll(Event::Older);
+  assert(screen().body == original.substr(0, 5*rowBytes));
+  scroll(Event::NextPage);
+  assert(screen().first == 5);
+  scroll(Event::PrevPage);
+  assert(screen().first == 0);
+
+  settings::Keys keys;
+  auto sample = [&](bool b, Event expected) {
+    now += 100;
+    const auto event = keys.poll(now, false, b, false, false, canSend());
+    assert(event == expected);
+    if (event == Event::Confirm) confirm();
+    else scroll(event);
+  };
+  sample(false, Event::None);
+  for (int i = 1; i <= 37; ++i) {
+    assert(!canSend());
+    sample(true, Event::None);
+    // Holding before reaching the end cannot send, even one line from it.
+    if (i == 37) for (int j = 0; j < 10; ++j) sample(true, Event::None);
+    sample(false, Event::ClickB);
+    const auto face = screen();
+    assert(face.first == i && face.count == 42);
+    assert(face.body == original.substr(i*rowBytes, 5*rowBytes));
   }
-  assert(face.body == original && messages.size() == 2);
-  confirm(); confirm();
+  assert(canSend() && messages.size() == 2);
+  scroll(Event::Older);
+  confirm();
+  assert(!canSend() && messages.size() == 2);
+  scroll(Event::Newer);
+  sample(true, Event::None);
+  sample(false, Event::None);
+  assert(canSend() && messages.size() == 2);
+  sample(true, Event::None);
+  for (int i = 0; i < 7; ++i) sample(true, Event::None);
+  assert(messages.size() == 2);
+  sample(true, Event::Confirm);
+  confirm();
   assert(messages.size() == 3 && messages[2].size() == 5 && directPending());
   const String prompt = messages[2]["id"].as<String>();
   assert(prompt != streamId && messages[2]["type"] == "prompt");
@@ -247,6 +282,7 @@ void protocol() {
 
   dictate();
   assert(receive(streamId, "draft", "a\r\n\"b\"\\c"));
+  assert(canSend() && screen().body == "a\"b\"\\c");
   confirm();
   assert(messages[2]["text"] == "a\r\n\"b\"\\c");
   assert(receive(messages[2]["id"].as<String>(), "queued", ""));
@@ -270,7 +306,8 @@ void protocol() {
 
   dictate();
   assert(receive(streamId, "draft", String(501, 'x')));
-  for (int i = 0; i < 10; ++i) scroll(1);
+  for (int i = 0; i < 10; ++i) scroll(Event::NextPage);
+  assert(!canSend() && screen().body.find("草稿过长") != String::npos);
   confirm();
   assert(messages.size() == 2);
   cancel();

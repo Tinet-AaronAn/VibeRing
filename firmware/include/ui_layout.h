@@ -37,7 +37,9 @@ inline Box menuRow(int rows, int i) {
   return {0, rows == 1 ? 16 : -46 + 64*i, 300, 54, 20};
 }
 constexpr Box hubBack = {0, 54, 116, 46, 23};
-constexpr Box hubVersion = {0, 150, 152, 40, 18};
+constexpr Box hubDaily = {0, 114, 126, 44, 22};
+constexpr Box hubVersion = {0, 159, 148, 40, 18};
+constexpr Box dailyBack = {0, 178, 126, 44, 22};
 constexpr Box connectionControls[] = {
   {0, -4, 288, 56, 22},
   {-79, 68, 150, 56, 22}, {79, 68, 150, 56, 22}

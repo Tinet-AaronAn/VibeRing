@@ -5,6 +5,7 @@
 #include <cstring>
 #include <string>
 #include <vector>
+#include "daily.h"
 
 // The wire model is independent of the LCD, Arduino String and the network task.
 namespace companion {
@@ -24,7 +25,7 @@ inline bool identifier(const std::string& s) {
 
 struct Caps {
   bool status = false, preview = false, prompt = false, pcm = false;
-  bool approval = false, answer = false;
+  bool approval = false, answer = false, dailyStats = false;
 
   bool negotiate(JsonObjectConst root) {
     *this = {};
@@ -40,9 +41,30 @@ struct Caps {
       else if (cap == "approval") approval = true;
       else if (cap == "answer") answer = true;
     }
+    // Optional server advertisement; legacy v1 hello and OAuth scopes stay unchanged.
+    dailyStats = root["dailyStats"].is<bool>() && root["dailyStats"].as<bool>();
     return status && (!pcm || prompt);
   }
 };
+
+inline bool dailyAck(daily::Summary& summary, JsonObjectConst root, uint32_t now) {
+  if (summary.state != daily::State::Loading || field(root["id"]) != summary.id) return false;
+  const auto code = field(root["code"]);
+  if (code == "forbidden" || code == "unsupported") {
+    summary.state = daily::State::Denied;
+  } else if (code == "ok" && field(root["date"]) == summary.date &&
+             field(root["tz"]) == "Asia/Shanghai" &&
+             root["activeTasks"].is<uint32_t>() && root["interactions"].is<uint32_t>() &&
+             root["completedTasks"].is<uint32_t>() && root["interventions"].is<uint32_t>() &&
+             root["totalTokens"].is<uint64_t>() &&
+             root["completedTasks"].as<uint32_t>() <= root["activeTasks"].as<uint32_t>()) {
+    summary.report = {root["activeTasks"].as<uint32_t>(), root["interactions"].as<uint32_t>(),
+                      root["completedTasks"].as<uint32_t>(), root["interventions"].as<uint32_t>(),
+                      root["totalTokens"].as<uint64_t>()};
+    summary.state = daily::State::Ready;
+  } else summary.fail(now);
+  return true;
+}
 
 struct Card {
   std::string request, item, heading, body, extra;

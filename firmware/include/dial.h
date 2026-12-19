@@ -4,6 +4,7 @@
 #include <string>
 #include <vector>
 #include "connection.h"
+#include "daily.h"
 #include "motion.h"
 #include "ui_layout.h"
 
@@ -57,6 +58,9 @@ struct Face {
   void box(Box b, uint16_t fill, uint16_t edge);
   void backButton(Box b, bool selected = false);
   void menuRing(int selected);
+  void settingsHub(int selected, const char* summary, const char* version);
+  void dailyPage(const char* date, const daily::Report* report, const char* message);
+  void dailyRing(const daily::Report* report, uint32_t elapsed, bool animate);
   void connectionPage(connection::Status status, int focus, bool configured, bool bound,
                       bool confirming, const char* code, const char* auth, const char* error = nullptr,
                       const char* network = nullptr);
@@ -71,6 +75,7 @@ struct Face {
                 int wifiBars, int count, uint16_t color, Battery battery,
                 int page = 0, int pages = 1);
   void detail(int focus, const Slot& slot, const char* activity, bool awaiting);
+  void scrollbar(int first, int count, int dy, uint16_t color);
   void history(const char* heading, const char* status, uint16_t color,
                const ReplyLines& lines, int offset, const char* hint, const char* empty);
 };

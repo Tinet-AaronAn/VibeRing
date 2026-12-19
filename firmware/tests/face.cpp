@@ -24,6 +24,7 @@ int main(int argc, char** argv) {
   Face face;
   face.init(frame, small.data(), normal.data(), heading.data());
   assert(face.title.loaded && face.body.loaded && face.caption.loaded);
+  const daily::Report sample{24, 186, 18, 7, 12840000};
   char clipped[40];
   face.slotName(clipped, "任务详情与语音", 72);
   assert(std::string(clipped) == "任务详情");
@@ -50,6 +51,19 @@ int main(int argc, char** argv) {
   }
   if (argc == 2 && std::string(argv[1]) == "test") {
     auto pixel = [&](int dx, int dy) { return frame.readPixel(face.x+dx, face.y+dy); };
+    frame.fillScreen(0);
+    face.dailyPage("2026-12-18", &sample, nullptr);
+    face.dailyRing(&sample, 0, true);
+    const auto unlit = pixel(0, -218);
+    face.dailyRing(&sample, 1000, false);
+    assert(pixel(0, -218) != unlit && pixel(218, 0) != unlit);
+    assert(pixel(0, 218) != unlit && pixel(-218, 0) == unlit);
+    for (int dx = -233; dx < 233; ++dx)
+      for (int dy = -233; dy < 233; ++dy)
+        if (dx*dx + dy*dy > 230*230 && pixel(dx, dy)) {
+          fprintf(stderr, "Daily pixel beyond dial: (%d,%d) = 0x%04x\n", dx, dy, pixel(dx, dy));
+          return 1;
+        }
     frame.fillScreen(0);
     face.track(0, blue, 1, 0, 255);
     assert(!pixel(0, -215));
@@ -113,6 +127,20 @@ int main(int argc, char** argv) {
     out.write(reinterpret_cast<char*>(bytes.data()), bytes.size());
     assert(out.good());
   };
+  if (argc == 2 && std::string(argv[1]) == "daily") {
+    frame.fillScreen(0);
+    face.settingsHub(settings::Connection, "Zenava 在线", "VibeRing v2.0.4");
+    save("daily-settings");
+    frame.fillScreen(0);
+    face.dailyPage("2026-12-18", &sample, nullptr);
+    face.dailyRing(&sample, 1050, true);
+    save("daily-report");
+    frame.fillScreen(0);
+    face.dailyPage("2026-12-18", nullptr, "工作台暂未提供统计");
+    face.dailyRing(nullptr, 0, false);
+    save("daily-unavailable");
+    return 0;
+  }
   if (argc == 2 && std::string(argv[1]) == "connection") {
     for (int i = 0; i < 3; ++i) {
       frame.fillScreen(0);

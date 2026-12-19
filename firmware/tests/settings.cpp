@@ -366,7 +366,9 @@ int main() {
     menu.open = true;
     for (int i = 0; i < settings::Sections; ++i) {
         assert(menu.section == i);
+        assert(!menu.onDaily());
         menu.enter();
+        assert(menu.onDaily() == (i == settings::Yesterday));
         assert(menu.row == 0 && menu.rows() >= 1 && menu.rows() <= 5);
         if (i == settings::Connection) assert(menu.rows() == settings::wifiRow + 1);
         if (i == settings::Display) assert(menu.rows() == 4);

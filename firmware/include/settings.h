@@ -120,6 +120,7 @@ class Keys {
 
 public:
     int touchX = 0, touchY = 0;
+    bool idle() const { return state == Idle; }
     bool confirming() const { return state == Confirming; }
     bool chording() const { return state == Chord; }
     bool centerHold() const { return state == Touching && center && !moved; }
@@ -238,7 +239,7 @@ public:
     }
 };
 
-enum Section { Connection, Display, Alerts, Privacy, Diagnostics, Sections };
+enum Section { Connection, Display, Alerts, Privacy, Diagnostics, Yesterday, Sections };
 constexpr int pairingRow = 0;
 constexpr int reconnectRow = 1;
 constexpr int wifiRow = 2;
@@ -249,8 +250,9 @@ struct Menu {
 
     int rows() const {
         if (section == Connection) return wifiRow + 1;
-        return section == Privacy ? 1 : 4;
+        return section == Privacy || section == Yesterday ? 1 : 4;
     }
+    bool onDaily() const { return open && inside && section == Yesterday; }
     bool onUpdate() const { return open && inside && section == Diagnostics && row == updateRow; }
     void next() {
         if (inside) row = (row + 1) % rows();

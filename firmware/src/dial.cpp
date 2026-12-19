@@ -82,6 +82,89 @@ void Face::menuRing(int selected) {
   }
 }
 
+void Face::settingsHub(int selected, const char* summary, const char* version) {
+  static_assert(settings::Yesterday == motion::count, "Five sectors plus one shortcut");
+  constexpr int dx[] = {0, 130, 105, -105, -130};
+  constexpr int dy[] = {-144, -43, 105, 105, -43};
+  constexpr const char* labels[] = {"连接", "显示", "提醒", "隐私", "系统"};
+  menuRing(selected);
+  for (int i = 0; i < motion::count; ++i)
+    text(labels[i], dx[i], dy[i], i == selected ? cyan : white, 72);
+  g->fillCircle(x, y, 91, panel);
+  text("设置", 0, -52, cyan, 100);
+  text(summary, 0, -15, white, 174, 17);
+  text("A 切换  B 进入", 0, 13, muted, 170, 17);
+  backButton(hubBack);
+  const bool focused = selected == settings::Yesterday;
+  box(hubDaily, focused ? cyan : 0x0947, focused ? white : 0x2391);
+  text("昨日统计", 0, hubDaily.y, focused ? panel : cyan, 112);
+  text(version, 0, hubVersion.y, muted, hubVersion.w, 17);
+}
+
+static int completion(const daily::Report& r) {
+  return r.active ? int((uint64_t(r.completed)*100 + r.active/2) / r.active) : 0;
+}
+
+// One tick per percentage point. Keep the animation outside r=204 so that
+// the numbers need painting only once, including on a dimmed display.
+void Face::dailyRing(const daily::Report* report, uint32_t elapsed, bool animate) {
+  const int total = report ? completion(*report) : 0;
+  const int lit = animate ? lroundf(total * motion::ease(elapsed, 820)) : total;
+  const float head = animate ? (elapsed % 4200) / 42.f : -1.f;
+  for (int i = 0; i < 100; ++i) {
+    const float a = (3.6f*i - 90.f)*rad;
+    const float u = cosf(a), v = sinf(a);
+    const bool major = !(i%5);
+    const int inner = major ? 211 : 214;
+    uint16_t ink = major ? 0x39ec : 0x1926;
+    if (i < lit) {
+      ink = i < 50 ? blend(0x9aff, cyan, i*255/50) : blend(cyan, green, (i-50)*255/49);
+      if (head >= i && head-i < 9) ink = blend(ink, white, int(240*(1-(head-i)/9)));
+    }
+    g->drawWideLine(x+lroundf(inner*u), y+lroundf(inner*v),
+                    x+lroundf(223*u), y+lroundf(223*v), major ? 5.f : 3.f, ink);
+  }
+}
+
+void Face::dailyPage(const char* date, const daily::Report* r, const char* message) {
+  text("昨日统计", 0, -167, white, 170);
+  text(date, 0, -137, muted, 180, 17);
+  for (int side : {-1, 1}) {
+    for (int i = 0; i < 3; ++i) {
+      const int xx = x+side*(65+9*i);
+      g->drawWideLine(xx-3, y-162, xx+3, y-172, 3, blend(0, cyan, 240-70*i));
+    }
+  }
+  if (r) {
+    char value[32];
+    daily::millions(value, r->tokens);
+    text(value, 0, -98, cyan, 310, 38);
+    text("Token 消耗", 0, -67, muted, 160, 17);
+    for (int i = -155; i <= 155; ++i) {
+      const int light = 255 - abs(i)*255/155;
+      g->drawPixel(x+i, y-44, blend(0, cyan, light));
+      g->drawPixel(x+i, y+113, blend(0, green, light));
+    }
+    g->drawFastVLine(x, y-22, 116, 0x21aa);
+    auto metric = [&](int dx, int dy, uint32_t count, const char* label, uint16_t ink) {
+      snprintf(value, sizeof(value), "%u", unsigned(count));
+      text(value, dx, dy, ink, 152, 38);
+      text(label, dx, dy+30, white, 140, 17);
+    };
+    metric(-88, -15, r->active, "活跃任务", blue);
+    metric(88, -15, r->completed, "完成任务", green);
+    metric(-88, 57, r->interactions, "交互次数", 0xba7f);
+    metric(88, 57, r->interventions, "人工介入", orange);
+    snprintf(value, sizeof(value), "任务完成率  %d%%", completion(*r));
+    text(r->active ? value : "昨日无活跃任务", 0, 134, r->active ? green : muted, 240, 17);
+  } else {
+    wave(blue, 1200);
+    text(message, 0, 14, white, 342);
+  }
+  box(dailyBack, 0x0947, 0x2391);
+  text("A 返回", 0, dailyBack.y, cyan, 104, 17);
+}
+
 void Face::connectionPage(connection::Status status, int focus, bool configured, bool bound,
                           bool confirming, const char* code, const char* auth, const char* error,
                           const char* network) {
@@ -389,6 +472,15 @@ ReplyLines wrapReply(const char* text) {
   return lines;
 }
 
+void Face::scrollbar(int first, int count, int dy, uint16_t color) {
+  if (count <= settings::historyRows) return;
+  const int height = std::max(4, 124*settings::historyRows/count);
+  const int start = y+dy-62;
+  const int top = start + (124-height)*first/(count-settings::historyRows);
+  g->fillRoundRect(x+151, start, 4, 124, 2, 0x31e8);
+  g->fillRoundRect(x+151, top, 4, height, 2, settings::atBottom(first, count) ? cyan : color);
+}
+
 void Face::history(const char* heading, const char* status, uint16_t color,
                    const ReplyLines& lines, int offset, const char* hint, const char* empty) {
   text(heading, 0, -152, white, 196);
@@ -406,12 +498,7 @@ void Face::history(const char* heading, const char* status, uint16_t color,
     g->drawString(line.c_str(), x-146+g->textWidth(line.c_str(), &font)/2,
                   y-11+(2*i-settings::historyRows+1)*15, &font);
   }
-  if (count > settings::historyRows) {
-    const int height = 124*settings::historyRows/count;
-    const int top = y-73 + (124-height)*first/(count-settings::historyRows);
-    g->fillRoundRect(x+151, y-73, 4, 124, 2, 0x31e8);
-    g->fillRoundRect(x+151, top, 4, height, 2, bottom ? cyan : color);
-  }
+  scrollbar(first, count, -11, color);
   text(hint, 0, 94, bottom ? cyan : muted, 292, 17);
   backButton(historyBack);
 }

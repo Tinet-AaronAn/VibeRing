@@ -18,6 +18,9 @@ int main() {
       if (hits) assert(r2 < 192*192);
       if (pending.contains(x, y)) assert(hits == 0);
       if (hubBack.contains(x, y)) assert(r2 < 91*91);
+      if (hubDaily.contains(x, y))
+        assert(r2 > 91*91 && r2 < 192*192 && !hubVersion.contains(x, y) && !hubBack.contains(x, y));
+      if (dailyBack.contains(x, y)) assert(r2 < 206*206 && y > 148);
       if (hubVersion.contains(x, y)) assert(r2 > 91*91 && r2 < 192*192 && y > 125);
       if (menuBack.contains(x, y)) assert(y > 109 && r2 < 192*192);
       if (historyBack.contains(x, y)) assert(y > 109 && r2 < 192*192);
