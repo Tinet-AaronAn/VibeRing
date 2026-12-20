@@ -2,6 +2,8 @@
 
 目标是 M5Stack StopWatch（ESP32-S3、16 MB Flash、8 MB OPI PSRAM、466 × 466 圆屏）。固件直接连接 Zenava Harness。当前信任域名和根证书分别见 `include/zenava_auth_logic.h` 和 `include/zenava_ca.h`。变更部署时需要核对受信任的工作台域名和完整证书链后重新构建。不要用关闭验证的方式排查校时或证书问题。
 
+原厂新表请先看[首次烧录指南](../docs/first-flash.md)，使用已发布的首刷包，无需自行编译。已装 VibeRing 的手表优先使用 OTA。
+
 ## 构建
 
 在项目根目录安装 `uv` 后运行：
@@ -12,6 +14,18 @@ make test
 ```
 
 `make firmware` 只构建，不连接串口。PlatformIO 下载的工具链和依赖在 `firmware/.pio/`。应用镜像为 `firmware/.pio/build/m5stack-stopwatch/firmware.bin`，不是合并镜像。主机测试需要 C++11；`pkg-config` 能找到 `mbedcrypto` 时会测试绑定记录的加解密与跨版本兼容性，能找到 SDL2 时会运行真实绘制代码的内存交互测试。界面字库随仓库分发，普通构建不需要重建。
+
+## GitHub Actions 打包与发布
+
+[VibeRing firmware](../.github/workflows/firmware.yml) 在分支推送或手动运行时编译、运行 `make test` 并保存 `vibering-stopwatch` 构建产物 14 天，不创建正式版。**仅推送匹配 `pyproject.toml` 的 `vX.Y.Z` 标签才创建 GitHub Release**。标签不匹配、应用版本错误、镜像校验失败、分区布局不符或 OTA 文件超过 6 MiB 都会阻止发布。
+
+1. 准备正式版时修改 `pyproject.toml` 的 `project.version`（不带 `v`），运行 `uv lock` 同步 `uv.lock`，提交并推送，确认分支构建和真机验收通过。已经发过的版本不要复用；只有更高版本才能触发 OTA。
+2. 在验收过的提交上打标签并推送。例：项目版本为 `2.0.5` 时，执行 `git tag -a v2.0.5 -m "VibeRing v2.0.5"`，再执行 `git push origin v2.0.5`。不要重推或移动已发布的标签。
+3. 从 [Releases](https://github.com/Tinet-AaronAn/VibeRing/releases) 下载附件并核对 `SHA256SUMS`。`*-factory.zip` 包含从 `0x0` 写入的合并镜像、包内校验文件和首刷说明；`*-ota.bin` 是未经修改的 PlatformIO 应用镜像，供 Harness 分发。
+
+`ota.json` 记录应用的 `version`、`file`、`size`（字节）和 `sha256`，**不是手表可直接使用的清单**。Harness 需托管 `*-ota.bin`，在 [latest 接口](../docs/harness-integration-spec.md#固件-ota-更新)提供对应的同源 `url`、版本、大小与摘要，不可跳转 GitHub。GitHub Actions 不会向 Harness 上传或启用 OTA。发布到 Harness 前务必核对环境；手表开机联网后可能自动升级。
+
+本地复现：在仓库根目录依次运行 `make firmware`、`make test`、`uv run --locked python firmware/tools/package_release.py`。输出在 `firmware/.build/release/`；可加 `--tag vX.Y.Z` 模拟标签校验。该流程不连接手表。
 
 ## 已安装固件：优先从表上更新
 

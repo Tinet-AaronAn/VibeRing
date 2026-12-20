@@ -15,7 +15,7 @@
 
 先确认账号有伴随设备权限，**手表所连的网络能访问[开发工作台](https://zenava-harness-dev.hs-sh.tinetcloud.com)**。如果服务仅对公司内网开放，手机热点即使有互联网也可能无法同步。
 
-1. **准备手表。** 裸机先[安装固件](firmware/README.md)。新表在可信电脑上[初始化 USB 管理密钥](docs/desktop-install.md)，已初始化的设备跳过此步。
+1. **准备手表。** 原厂新表按[首次烧录指南](docs/first-flash.md)下载最新首刷包。已能进入 VibeRing 的手表无需重刷，只在提示时用可信电脑[初始化 USB 管理密钥](docs/desktop-install.md)。
 2. **连接 Wi-Fi。** 同时按住 A+B 约 0.8 秒，进入「连接 → Wi-Fi 管理」。选中加密网络，在表上输入密码。短按 A 移动选框，短按 B 执行，或直接触屏。密码会完整显示。
 3. **绑定账号。** 在「连接」页申请配对码。在工作台「设置 → Zenava → 伴随设备 → 添加设备」输入短码，核对账号和授权范围后确认。已显示「已绑定」时无需再申请。
 4. **查看会话。** 连接页显示「Zenava 在线」后返回首页。最多显示 10 个近期主会话，每页 5 个。若显示「等待新会话」，在工作台主会话中开始一轮任务。
@@ -23,6 +23,8 @@
 > 首页底部「已连接」只表示 Wi-Fi 可用。中央若显示「工作台访问受限」，先换到可访问工作台的网络，再点「立即重连」。[对照截图排查](docs/wifi.md#连接故障排查)
 
 ## 固件更新（OTA）
+
+新表的 `*-factory.zip` 来自 [GitHub Releases](https://github.com/Tinet-AaronAn/VibeRing/releases/latest)，首刷会覆盖配置。已安装的手表从 Zenava Harness 获取 OTA；GitHub 发布不代表 Harness 已上架。
 
 **手动更新：** 进入「设置 → 系统」，或点设置首页底部的版本号。短按 A 切换行，长按 A 返回。选中首行后短按 B 检查，发现新版后核对版本号，长按 B 约 0.8 秒安装。检查期间会话可能短暂断开。
 
@@ -41,4 +43,4 @@
 
 ## 开发与验收
 
-[固件构建与刷写](firmware/README.md) · [运行架构与模块边界](docs/INTERNAL_README.md) · [界面与按键设计](docs/interaction-design.md) · [协议与验收清单](docs/harness-integration-spec.md)
+[固件构建与发布](firmware/README.md) · [运行架构与模块边界](docs/INTERNAL_README.md) · [界面与按键设计](docs/interaction-design.md) · [协议与验收清单](docs/harness-integration-spec.md)

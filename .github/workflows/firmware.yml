@@ -1,0 +1,66 @@
+name: VibeRing firmware
+
+on:
+  workflow_dispatch:
+  push:
+    branches: ['**']
+    tags: ['v*']
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      UV_PYTHON: '3.12'
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v7
+        with:
+          python-version: '3.12'
+      - name: Install build tools
+        run: python -m pip install uv==0.11.21
+      - name: Build StopWatch firmware
+        run: make firmware
+      - name: Run host tests
+        run: make test
+      - name: Package factory and OTA images
+        run: |
+          args=()
+          if [[ "$GITHUB_REF_TYPE" == tag ]]; then
+            args+=(--tag "$GITHUB_REF_NAME")
+          fi
+          python firmware/tools/package_release.py "${args[@]}"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: vibering-stopwatch
+          path: firmware/.build/release/
+          if-no-files-found: error
+          retention-days: 14
+
+  release:
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: vibering-stopwatch
+          path: release
+      - name: Publish verified images to GitHub Releases
+        working-directory: release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          sha256sum --check SHA256SUMS
+          gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --verify-tag \
+            --title "VibeRing $GITHUB_REF_NAME · M5Stack StopWatch" \
+            --notes "新表下载 **factory.zip** 结尾的首刷包。首刷会覆盖设备配置，已使用的手表请走 OTA。[烧录指南]($GITHUB_SERVER_URL/$GITHUB_REPOSITORY/blob/$GITHUB_REF_NAME/docs/first-flash.md)。**ota.bin** 结尾的文件仅供 Harness 发布，GitHub 发布不会自动更新手表。" \
+            "VibeRing-$GITHUB_REF_NAME-factory.zip" "VibeRing-$GITHUB_REF_NAME-ota.bin" ota.json SHA256SUMS

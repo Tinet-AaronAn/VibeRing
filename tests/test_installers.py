@@ -16,7 +16,9 @@ MAC = ROOT / "macos/install.sh"
 class InstallerTests(unittest.TestCase):
     def test_only_usb_dependencies_and_entry_points(self):
         project = tomllib.loads((ROOT / "pyproject.toml").read_text())["project"]
-        self.assertEqual(project["version"], "2.0.4")
+        lock = tomllib.loads((ROOT / "uv.lock").read_text(encoding="utf-8"))
+        locked = next(p for p in lock["package"] if p["name"] == project["name"])
+        self.assertEqual(project["version"], locked["version"])
         self.assertEqual(project["dependencies"], ["cryptography>=45,<49", "pyserial==3.5"])
         for script, launcher, port in ((MAC, "WiFi.command", "/dev/cu.usbmodem101"),
                                        (WINDOWS, "WiFi.cmd", "COM3")):
