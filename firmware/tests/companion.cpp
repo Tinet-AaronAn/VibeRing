@@ -139,6 +139,16 @@ int main() {
   assert(model.tasks[0].title == "文档" && model.tasks[0].activity.at(1) == "b");
   assert(model.tasks[0].reply == "done" && model.tasks[0].voice(model.caps));
   assert(!model.tasks[3].voice(model.caps) && !model.tasks[5].card.valid());
+  const Task& baseline = model.tasks[0];
+  auto update = baseline;
+  update.activity = {"read file", "run test"};
+  assert(!update.wakesForUpdate(baseline, true) && !update.wakesForUpdate(baseline, false));
+  update.state = "idle";
+  assert(update.wakesForUpdate(baseline, true) && !update.wakesForUpdate(baseline, false));
+  update.reply = "new result";
+  assert(update.wakesForUpdate(baseline, false));
+  update.state = "waiting";
+  assert(!update.wakesForUpdate(baseline, true));
   const Task approval = model.tasks[1], question = model.tasks[2];
   assert(question.sameAction(model.tasks[2]));
   auto changed = approval;

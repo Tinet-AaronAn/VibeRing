@@ -167,7 +167,6 @@ void updateHistory(bool keepPlace = false) {
     append("会话 " + t.id);
     append("轮次 " + t.turn);
   }
-  for (const auto& line : t.activity) append("· " + line);
   if (!t.reply.empty() || !t.previousReply.empty()) {
     replyStart = history.size();
     history.emplace_back(t.reply.empty() ? "此前回复" : "最新回复");
@@ -356,10 +355,7 @@ bool snapshot(JsonObjectConst root) {
       sound::play(cue);
       wakeForMessage = true;
     }
-    if (prior && !t.waiting() &&
-        ((!t.reply.empty() && prior->reply != t.reply) ||
-         (values[AllMessages] && (prior->state != t.state || prior->activity != t.activity))))
-      wakeForMessage = true;
+    if (prior && t.wakesForUpdate(*prior, values[AllMessages])) wakeForMessage = true;
   }
   // Empty sync frames are not evidence of a missed event. Coalesce the
   // first populated frame; never route catch-up alerts through the motor.
@@ -374,8 +370,7 @@ bool snapshot(JsonObjectConst root) {
   }
   const bool sameReply = same && old.reply == next.tasks[index].reply &&
                          old.previousReply == next.tasks[index].previousReply;
-  const bool changedText = same && (!sameReply || old.label() != next.tasks[index].label() ||
-                                    old.activity != next.tasks[index].activity);
+  const bool changedText = same && (!sameReply || old.label() != next.tasks[index].label());
   const bool refocus = !detail && !menu.open && !receipt.pending() && !dictation::active() &&
       (first || (incoming && keys.idle() && (screen.asleep || millis()-screen.activeAt > 6000)));
   // A pending prompt may already have advanced the turn. Keep only its
@@ -544,8 +539,6 @@ void overview() {
   else {
     face.slotName(shortName, ring[focus].name, 196);
     title = *shortName && strcmp(shortName, "会话") ? shortName : generic.c_str();
-    if (!pending && !task.activity.empty() && fits(task.activity.back(), 116))
-      subtitle = task.activity.back().c_str();
   }
   if (!notice.isEmpty()) status = notice.c_str();
   else if (receipt.pending()) status = "等待回执";
@@ -581,7 +574,7 @@ void details() {
                   history.size() > settings::historyRows ? "B 滚动" : "";
     if (canDictate()) hint += hint.isEmpty() ? "按住 B 说话" : " · 按住 B 说话";
     face.history(title.c_str(), st.label, st.color, history, historyOffset, hint.c_str(),
-                 session.caps.preview ? "暂无活动" : "未授权预览");
+                 session.caps.preview ? "暂无回复" : "未授权预览");
   } else if (ready()) {
     const auto& c = task.card;
     if (c.approval) return face.approvalPage(index, review, c.labels.data(), pick);
@@ -1212,7 +1205,18 @@ void input(uint32_t now) {
     return;
   }
   if (menu.open) return menuAction(event, keys.touchX, keys.touchY);
-  if (!available() || receipt.pending()) return;
+  if (receipt.pending()) return;
+  if (!detail && (event == Event::NextPage || event == Event::PrevPage)) {
+    // Page navigation is read-only, including when showing cached names offline.
+    const int pages = deck.pages();
+    if (pages > 1) {
+      const int delta = event == Event::NextPage ? 1 : -1;
+      moveTo(((page + pages + delta) % pages) * pageSize, false);
+      sound::play(Cue::Page);
+    }
+    return;
+  }
+  if (!available()) return;
   if (ready() && form.active()) {
     if (event == Event::Confirm) return submit();
     if (event == Event::Record && voiceAnswer() && voiceAvailable()) {
@@ -1255,15 +1259,8 @@ void input(uint32_t now) {
     historyOffset = next;
     dirty = true;
   } else if (event == Event::Tap) tap(keys.touchX, keys.touchY);
-  else if (event == Event::NextPage || event == Event::PrevPage) {
-    const int pages = deck.pages();
-    if (!detail && pages > 1) {
-      const int delta = event == Event::NextPage ? 1 : -1;
-      moveTo(((page + pages + delta) % pages) * pageSize, false);
-    }
-  } else if (event == Event::LongA && detail) {
-    if (pick >= 0) { pick = -1; dirty = true; }
-    else moveTo(indexOf(focus), false);
+  else if (event == Event::LongA && detail) {
+    moveTo(indexOf(focus), false);  // Leave without submitting, even with a selection.
   } else if (event == Event::ClickA) {
     if (!detail && deck.size()) moveTo((indexOf(focus)+1) % deck.size(), false);
     else if (!ready()) moveTo(indexOf(focus), false);

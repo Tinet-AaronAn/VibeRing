@@ -51,11 +51,11 @@ static void shrinkAndReconnect() {
   for (const char* text : {"private-request", "private-reply", "private-activity", "first-turn"})
     assert(bytes.find(text) == std::string::npos);
   deck.disconnect();
-  check(deck, "abcde");
+  check(deck, "abcdef");
   assert(!deck.expire(0));
   Deck reboot;
   assert(reboot.restore(saved));
-  check(reboot, "abcde");
+  check(reboot, "abcdef");
   for (int i = 0; i < reboot.size(); ++i) {
     assert(reboot.at(i)->live == -1);
     assert(reboot.at(i)->name == one.tasks[0].title);
@@ -75,60 +75,50 @@ static void shrinkAndReconnect() {
 }
 
 static void deadlines() {
-  Projection empty, full;
-  for (char id : std::string("abcdefg")) full.tasks.push_back(task({id}));
-  full.tasks[5].state = "error";
-  full.tasks[6].state = "stopped";
   Deck deck;
-  deck.merge(empty, full, start, label);
-  const auto saved = deck.cache();
-  auto late = full;
-  late.tasks[5].reply = "迟到的回复";
-  std::reverse(late.tasks.begin(), late.tasks.end());
-  deck.merge(full, late, start + lifetime - 1, label);
-  check(deck, "abcdefg");
-  assert(deck.positionOfLive(0) == 6);
-  assert(!deck.expire(start - 1));
+  Projection old, full, empty;
+  old.tasks = {task("a", "error"), task("b", "stopped")};
+  deck.merge(empty, old, start, label);
+  for (char id : std::string("cdefghijkl")) full.tasks.push_back(task({id}));
+  deck.merge(old, full, start + 1, label);
+  old.tasks[0].reply = "late reply";
+  deck.merge(full, old, start + lifetime - 1, label);
+  check(deck, "abcdefghijkl");
   assert(deck.expire(start + lifetime));
-  check(deck, "abcde");
-  assert(deck.pages() == 1 && deck.positionOfLive(0) == -1);
-  assert(deck.positionOfLive(6) == 0);
-  deck.merge(late, empty, start + lifetime + 1, label);
-  deck.merge(empty, full, start + lifetime + 2, label);
-  check(deck, "abcde");
+  check(deck, "cdefghijkl");
+  deck.merge(old, old, start + lifetime + 10, label);
+  check(deck, "cdefghijkl");
   Deck reboot;
-  assert(reboot.restore(saved));
-  reboot.merge(empty, full, start + lifetime, label);
-  check(reboot, "abcde");
-  auto resumed = full;
-  resumed.tasks[5].turn = "new-turn";
-  resumed.tasks[5].state = "running";
-  reboot.merge(full, resumed, start + 5000, label);
-  check(reboot, "abcdf");
-  assert(reboot.positionOfLive(5) == 4);
+  assert(reboot.restore(deck.cache()));
+  check(reboot, "cdefghijkl");
+  auto resumed = old;
+  resumed.tasks[0].turn = "next";
+  resumed.tasks[0].state = "running";
+  reboot.merge(empty, resumed, start + 86400, label);
+  check(reboot, "acdefghijk");
 }
 
 static void recentIsNotPosition() {
   Deck deck;
   Projection empty, frame;
   uint32_t now = start;
-  for (char id : std::string("abcdefg")) {
+  for (char id : std::string("abcdefghijkl")) {
     frame.tasks = {task({id})};
     deck.merge(empty, frame, now++, label);
   }
   frame.tasks = {task("a", "error")};
   frame.tasks[0].turn = "new";
   deck.merge(empty, frame, now, label);
-  check(deck, "abcdefg");
+  check(deck, "abcdefghijkl");
   assert(!deck.expire(start + lifetime));
   assert(deck.expire(start + lifetime + 1));
-  check(deck, "acdefg");
+  check(deck, "acdefghijkl");
   assert(deck.expire(start + lifetime + 2));
-  check(deck, "adefg");
+  check(deck, "adefghijkl");
   assert(!deck.expire(start + 86400));
   Deck reboot;
   assert(reboot.restore(deck.cache()));
-  check(reboot, "adefg");
+  check(reboot, "adefghijkl");
 }
 
 static void activeAndPrivacy() {
@@ -141,7 +131,7 @@ static void activeAndPrivacy() {
   full.tasks[8].state = "idle";
   deck.merge(empty, full, start, label);
   deck.merge(full, empty, start + 86400, label);
-  check(deck, "abcdefgh");
+  check(deck, "abcdefghi");
   assert(deck.positionOfLive(0) == -1);
   deck.liveOnly(full);
   assert(deck.size() == 9 && deck.positionOfLive(6) == 6);
@@ -173,17 +163,15 @@ static void beyondFive() {
   deck.merge(full, one, start+1, label);
   Deck reboot;
   assert(reboot.restore(deck.cache()));
-  check(reboot, "abcde");  // offline home
+  check(reboot, "abcdefgh");  // offline home
   reboot.merge(empty, one, start+lifetime-1, label);
-  check(reboot, "abcdefgh");
   assert(reboot.at(5)->live < 0 && reboot.at(6)->live < 0);
-  assert(reboot.expire(start+lifetime));
-  check(reboot, "abcdefg");
+  assert(!reboot.expire(start+lifetime));
   reboot.merge(one, full, start+86400, label);
-  check(reboot, "abcdefg");
+  check(reboot, "abcdefgh");
   assert(reboot.positionOfLive(6) == 6);
   reboot.disconnect();
-  check(reboot, "abcde");  // reloading #6 is not new activity
+  check(reboot, "abcdefgh");
 
   LegacyCache old{};
   old.stamps[0] = {key("a"), key("first-turn"), 0, 1};
@@ -241,14 +229,39 @@ static void pendingAndReconnect() {
   deck.merge({}, {}, start+3, label);
   assert(!deck.missed(t, true));
   t.activity = {"tool"};
+  assert(!deck.missed(t, true) && !deck.missed(t, false));
+  t.state = "running";
   assert(deck.missed(t, true) && !deck.missed(t, false));
+  t.state = "done";
   t.reply = "new result";
   assert(deck.missed(t, false));
   Deck reboot;
   assert(reboot.restore(deck.cache()) && !reboot.missed(t, true));
 }
 
+static void appendAfterOldFirstPage() {
+  Deck deck;
+  Projection before, after;
+  std::string ids;
+  for (char id : std::string("abcdefghij")) {
+    ids += id;
+    after.tasks = {task({id})}; // Even a snapshot with only the newest task.
+    deck.merge(before, after, start + ids.size() * (lifetime + 1), label);
+    check(deck, ids);
+    assert(deck.pages() == (ids.size() <= 5 ? 1 : 2));
+    before = after;
+  }
+  Deck reboot;
+  assert(reboot.restore(deck.cache()));
+  check(reboot, ids);
+  assert(reboot.pages() == 2 && reboot.at(5)->live == -1);
+  LegacyCache invalid{};
+  invalid.stamps[0] = {key("x"), key("turn"), start, 6};
+  assert(!reboot.restore(invalid));
+}
+
 int main() {
+  appendAfterOldFirstPage();
   shrinkAndReconnect();
   deadlines();
   recentIsNotPosition();

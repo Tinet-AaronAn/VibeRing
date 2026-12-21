@@ -104,6 +104,10 @@ struct Task {
   }
 
   bool waiting() const { return state == "waiting"; }
+  // Pending cards have their own notifications. Tool activity is not a message.
+  bool wakesForUpdate(const Task& prior, bool all) const {
+    return !waiting() && ((!reply.empty() && prior.reply != reply) || (all && prior.state != state));
+  }
   bool voice(const Caps& caps) const {
     return caps.prompt && caps.pcm && (state == "running" || state == "idle" ||
                                       state == "error" || state == "done");

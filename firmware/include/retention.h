@@ -4,7 +4,8 @@
 #include <algorithm>
 
 namespace retention {
-constexpr int keep = companion::pageSize;
+constexpr int keep = companion::maxTasks;
+constexpr int legacyNames = 5;  // Fixed on-flash layout.
 constexpr uint32_t lifetime = 30 * 60;
 constexpr uint32_t firstClock = 1704067200;
 
@@ -18,14 +19,14 @@ inline uint64_t key(const std::string& text) {
 
 struct Stamp {
   uint64_t id, turn;
-  uint32_t ended, rank;  // 1 = most recent, 0 = outside the protected five
+  uint32_t ended, rank;  // 1 = most recent, 0 = outside the protected ten
 };
 
 // The original 560-byte blob stored only five names. Migrate in place on
 // the next successful write, without ever reviving a timestamp as a task.
 struct LegacyCache {
-  Stamp stamps[keep + companion::maxTasks];
-  char names[keep][40];
+  Stamp stamps[legacyNames + companion::maxTasks];
+  char names[legacyNames][40];
 };
 struct Record {
   Stamp stamp;
@@ -39,24 +40,18 @@ using Cache = std::vector<Record>;
 // Volatile baseline for a returning session. No message contents, requests
 // or notification state are restored after a power cycle.
 struct Observation {
-  uint64_t state = 0, reply = 0, activity = 0;
+  uint64_t state = 0, reply = 0;
 
-  static uint64_t activityKey(const companion::Task& task) {
-    uint64_t value = 0;
-    for (const auto& line : task.activity) value = value * 31 + key(line);
-    return value;
-  }
   void observe(const companion::Task& task) {
     state = key(task.state);
     reply = key(task.reply);
-    activity = activityKey(task);
   }
   bool changed(const companion::Task& task, bool newTurn, bool all) const {
     if (!state || task.waiting()) return false;
     const bool transition = newTurn || state != key(task.state);
     return (transition && (task.state == "done" || task.state == "error")) ||
            (!task.reply.empty() && reply != key(task.reply)) ||
-           (all && (transition || activity != activityKey(task)));
+           (all && transition);
   }
 };
 
@@ -116,7 +111,7 @@ class Deck {
 
  public:
   int size() const { return int(visible.size()); }
-  int pages() const { return (size() + keep - 1) / keep; }
+  int pages() const { return (size() + companion::pageSize - 1) / companion::pageSize; }
   const Row* at(int index) const {
     return index >= 0 && index < size() ? &rows[visible[index]] : nullptr;
   }
@@ -144,7 +139,7 @@ class Deck {
       if (pos < 0) continue;
       const auto it = std::find(arrivals.begin(), arrivals.end(), task.card.request);
       const size_t order = it == arrivals.end() ? 0 : size_t(it - arrivals.begin()) + 1;
-      const size_t rank = order + (pos / keep == page ? 0 : arrivals.size() + 1);
+      const size_t rank = order + (pos / companion::pageSize == page ? 0 : arrivals.size() + 1);
       if (rank < score) { best = pos; score = rank; }
     }
     return best;
@@ -263,7 +258,7 @@ class Deck {
     Cache records;
     for (const auto& s : saved.stamps) {
       if (!s.id) break;
-      if (s.rank > keep) return false;
+      if (s.rank > legacyNames) return false;
       Record record{s, {}};
       if (s.rank) memcpy(record.name, saved.names[s.rank-1], sizeof(record.name));
       else record.stamp.rank = retired;

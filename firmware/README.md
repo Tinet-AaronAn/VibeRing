@@ -1,4 +1,6 @@
-# VibeRing v2.0.4 固件
+# VibeRing v2.0.7 固件
+
+每次交付新的固件改动（包括本地真机测试）都要先递增版本号，默认升补丁位，同步 `pyproject.toml` 和 `uv.lock` 后重新构建。刷写后通过 USB 回读 `version`，确认与本次构建一致。
 
 目标是 M5Stack StopWatch（ESP32-S3、16 MB Flash、8 MB OPI PSRAM、466 × 466 圆屏）。固件直接连接 Zenava Harness。当前信任域名和根证书分别见 `include/zenava_auth_logic.h` 和 `include/zenava_ca.h`。变更部署时需要核对受信任的工作台域名和完整证书链后重新构建。不要用关闭验证的方式排查校时或证书问题。
 
