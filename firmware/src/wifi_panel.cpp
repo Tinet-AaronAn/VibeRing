@@ -1,10 +1,12 @@
 #include "wifi_panel.h"
 #include "dial.h"
 #include "transport.h"
+#include "sound.h"
 
 namespace wifi_panel {
 namespace {
 using settings::Event;
+using sound::Cue;
 using namespace dial;
 enum class Page { Closed, List, Options, Delete, Password, Joining, Notice };
 Page page = Page::Closed;
@@ -52,6 +54,7 @@ void showList(bool saved) {
 }
 
 void notice(const char* text, bool success = false) {
+    if (!success) sound::play(Cue::Blocked);
     password.clear();
     message = text;
     good = success;
@@ -68,6 +71,7 @@ void scan() {
 }
 
 void selectTab(int tab) {
+    sound::play(Cue::Page);
     if (tab == Refresh) {
         if (!scanning()) scan();
     } else showList(tab == Saved);
@@ -90,11 +94,13 @@ void connectTo(bool stored) {
     job = transportWifiJoin(target, stored ? nullptr : password.text);
     password.clear();
     if (!job) return notice("无法试连，请检查列表");
+    sound::play(Cue::Enter);
     page = Page::Joining;
 }
 
 void edit() {
     if (!savedSlot(target) && view.saved >= 6) return notice("已满，请先删除一个网络");
+    sound::play(Cue::Enter);
     password.clear();
     page = Page::Password;
 }
@@ -106,6 +112,7 @@ void choose(int index) {
     strcpy(target, savedTab ? view.names[index] : view.nearby[index].ssid);
     if (!*target) return notice("此网络名称无法在表上显示");
     if (!savedSlot(target)) return edit();
+    sound::play(Cue::Enter);
     page = Page::Options;
     focus = 0;
 }
@@ -119,10 +126,12 @@ void manage(bool remove) {
     if (!transportWifiManage(remove ? "remove" : "prefer", index))
         return notice("修改失败，请稍后再试");
     savedTab = true;
+    sound::play(Cue::Lock);
     notice(remove ? "已删除网络" : "已设为首选", true);
 }
 
 void goBack() {
+    sound::play(Cue::Back);
     if (page == Page::List) close();
     else if (page == Page::Delete) {
         page = Page::Options;
@@ -273,12 +282,18 @@ bool tick(uint32_t now) {
 void input(settings::Event event, int x, int y, uint32_t) {
     const bool tap = event == Event::Tap, a = event == Event::ClickA, b = event == Event::ClickB;
     if (event == Event::LongA) return goBack();
+    if (a) sound::play(Cue::Step);
     if (page == Page::Password) {
         if (a) return password.nextKey();
         if (!tap && !b) return;
+        const auto length = password.length;
+        const bool upper = password.upper, symbols = password.symbols;
         const auto result = tap ? password.tap(x,y) : password.commit();
         if (result == Keyboard::Result::Return) return goBack();
         if (result == Keyboard::Result::Join) return connectTo(false);
+        if (length != password.length) sound::play(length < password.length ? Cue::Key : Cue::Erase);
+        else if (upper != password.upper || symbols != password.symbols) sound::play(Cue::Page);
+        else if (b || submit.contains(x,y) || tools[3].contains(x,y)) sound::play(Cue::Blocked);
     } else if (page == Page::List) {
         if (tap && listBack.contains(x,y)) return goBack();
         if (a) return nextItem();
@@ -291,9 +306,9 @@ void input(settings::Event event, int x, int y, uint32_t) {
         if (tap) for (int i = 0; i < pageSize; ++i)
             if (rows[i].contains(x,y)) return choose(first+i);
         if (event == Event::Newer || event == Event::NextPage || (tap && next.contains(x,y))) {
-            if (first+pageSize < count()) { focus = first+pageSize; tabFocus = Network; }
+            if (first+pageSize < count()) { focus = first+pageSize; tabFocus = Network; sound::play(Cue::Page); }
         } else if (event == Event::Older || event == Event::PrevPage || (tap && prev.contains(x,y))) {
-            if (first) { focus = first-pageSize; tabFocus = Network; }
+            if (first) { focus = first-pageSize; tabFocus = Network; sound::play(Cue::Page); }
         }
     } else if (page == Page::Joining) {
         if (b || (tap && joiningBack.contains(x,y))) goBack();
@@ -305,6 +320,7 @@ void input(settings::Event event, int x, int y, uint32_t) {
             if (i == 0) return connectTo(true);
             if (i == 1) return edit();
             if (i == 2) return manage(false);
+            sound::play(Cue::Enter);
             page = Page::Delete;
             focus = 0;
             return;

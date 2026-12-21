@@ -24,7 +24,11 @@ int16_t* pcm = nullptr;
 size_t retained = 0;  // Loop-owned snapshot; a late completion cannot extend it.
 uint32_t started = 0;
 TaskHandle_t worker = nullptr;
-constexpr uint32_t startSignal = 1, stopSignal = 2;
+constexpr uint32_t startSignal = 1, stopSignal = 2, outputSignal = 4;
+// Latest cue only. A stop and a playback request may wake the same timed
+// capture wait, so consume the mailbox even if the notification was merged.
+std::atomic<uint32_t> playback{0};
+uint8_t startVolume = 0;
 
 uint32_t elapsedMs() { return millis() - started; }
 
@@ -44,6 +48,8 @@ void released(void*, void* data, size_t length) {
 void capture() {
   // The StopWatch's ES8311 post-start hook sleeps during cold start. Keep
   // that, the I2S shutdown join and the PSRAM wipe off the UI task.
+  sound::beforeMic(startVolume);
+  if (!recording()) return sound::shutdown();
   M5.Mic.setSampleRate(sampleRate);
   M5.Mic.setBufferReleaseCallback(nullptr, released);
   if (M5.Mic.begin() && recording() && elapsedMs() < limitMs &&
@@ -56,16 +62,21 @@ void capture() {
   }
   M5.Mic.end();  // Joins the capture task before we detach or free anything.
   M5.Mic.setBufferReleaseCallback(nullptr, nullptr);
-  // Mic.end() powers down the analog path but leaves the shared audio rail on.
-  M5.getIOExpander(0).digitalWrite(m5::M5IOE1_Class::gpio3, false);
+  sound::afterMic();
+  if (!startVolume) sound::shutdown();
   closed.store(true);
 }
 
 void run(void*) {
   for (;;) {
     uint32_t signals = 0;
-    xTaskNotifyWait(0, UINT32_MAX, &signals, portMAX_DELAY);
+    // Allow the three-second opening phrase to drain before powering down.
+    xTaskNotifyWait(0, UINT32_MAX, &signals, sound::powered() ? pdMS_TO_TICKS(3200) : portMAX_DELAY);
+    if (!signals) sound::shutdown();
     if ((signals & startSignal) && recording() && elapsedMs() < limitMs) capture();
+    const auto command = playback.exchange(0);
+    if (command && !recording())
+      sound::output(sound::Cue(command & 255), uint8_t(command >> 8));
     if (phase.load() == Phase::Erasing) {
       // Include any partially written block, not just the published prefix.
       mbedtls_platform_zeroize(pcm, bytes);
@@ -75,14 +86,26 @@ void run(void*) {
     }
   }
 }
+
+bool ensureWorker() {
+  return worker || xTaskCreate(run, "audio", 4096, nullptr, 2, &worker) == pdPASS;
+}
 }  // namespace
 
-bool begin() {
+bool output(sound::Cue cue, uint8_t volume) {
+  // Never wake the timed microphone wait for a UI sound.
+  if (recording() || (cue == sound::Cue::Silent && !worker) || !ensureWorker()) return false;
+  playback.store(0x10000u | (uint32_t(volume) << 8) | uint8_t(cue));
+  xTaskNotify(worker, outputSignal, eSetBits);
+  return true;
+}
+
+bool begin(uint8_t cueVolume) {
   if (phase.load() != Phase::Idle || M5.getBoard() != m5::board_t::board_M5StopWatch ||
       !M5.Mic.isEnabled() || M5.Mic.isRunning()) return false;
   pcm = static_cast<int16_t*>(heap_caps_malloc(bytes, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
   if (!pcm) return false;
-  if (!worker && xTaskCreate(run, "voice", 4096, nullptr, 2, &worker) != pdPASS) {
+  if (!ensureWorker()) {
     heap_caps_free(pcm);
     pcm = nullptr;
     return false;
@@ -90,6 +113,8 @@ bool begin() {
   filled.store(0);
   closed.store(false);
   failed.store(false);
+  playback.store(0);
+  startVolume = cueVolume;
   started = millis();
   phase.store(Phase::Recording);
   xTaskNotify(worker, startSignal, eSetBits);

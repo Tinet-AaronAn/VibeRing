@@ -14,6 +14,11 @@ constexpr int offChoices = sizeof(offTimes) / sizeof(offTimes[0]);
 constexpr uint16_t buzzTimes[] = {300, 500, 800, 1200, 1500};
 constexpr uint8_t defaultBuzzTime = 2;
 constexpr int buzzChoices = sizeof(buzzTimes) / sizeof(buzzTimes[0]);
+// Keep the two existing NVS fields while presenting one cyclic choice.
+inline int nextBuzz(bool enabled, uint8_t time) {
+    if (!enabled) return 0;
+    return time + 1 < buzzChoices ? time + 1 : -1;
+}
 struct Pulse {
     static constexpr uint8_t level = 230;
     static constexpr uint32_t gapMs = 120;
@@ -135,7 +140,8 @@ public:
     void block() { state = Wait; chordArmed = false; }
 
     Event poll(uint32_t now, bool a, bool b, bool touch, bool awaiting, bool canConfirm,
-               int x = 0, int y = 0, bool canRecord = false, bool overview = false) {
+               int x = 0, int y = 0, bool canRecord = false, bool overview = false,
+               bool preview = false) {
         const uint32_t delta = now - last;
         const bool gap = delta > 180;
         last = now;
@@ -230,6 +236,7 @@ public:
             const State released = state;
             state = Idle;
             if (released == A) return Event::ClickA;
+            if (released == Confirming && preview && now - since < holdMs) return Event::ClickB;
             if (released == B && now - since < (recordingKey ? recordMs : holdMs))
                 return Event::ClickB;
         } else if (recordingHold() || confirming()) {
@@ -258,6 +265,7 @@ struct Menu {
         return section == Privacy || section == Yesterday ? 1 : 4;
     }
     bool onDaily() const { return open && inside && section == Yesterday; }
+    bool onPreview() const { return open && inside && section == Alerts && row == 3; }
     bool onSystem() const { return open && inside && section == Diagnostics; }
     bool onUpdate() const { return onSystem() && row == updateRow; }
     void next() {

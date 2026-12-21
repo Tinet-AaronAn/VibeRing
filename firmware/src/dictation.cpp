@@ -12,6 +12,7 @@
 
 namespace dictation {
 namespace {
+using sound::Cue;
 enum Phase { Idle, Starting, Streaming, Recognizing, Review, Sending, Checking, Result };
 Phase phase = Idle;
 String task, turn, id, draft;
@@ -69,8 +70,9 @@ void reset() {
   enter(Idle);
 }
 
-void finish(const char* status) {
+void finish(const char* status, Cue cue = Cue::Failed) {
   reset();
+  sound::play(cue);
   message = status;
   enter(Result);
 }
@@ -137,6 +139,7 @@ void review(const String& text) {
   if (draft.length() != text.length()) return finish("内存不足，未发送");
   offset = 0;
   enter(Review);
+  sound::play(Cue::Draft);
 }
 
 bool atEnd() { return offset + settings::historyRows >= int(lines.size()); }
@@ -160,7 +163,7 @@ void start(const String& selectedTask, const String& selectedTurn) {
   if (active() || !validKey(selectedTask) || !validKey(selectedTurn)) return;
   task = selectedTask;
   turn = selectedTurn;
-  if (task != selectedTask || turn != selectedTurn || !newId('a') || !voice::begin())
+  if (task != selectedTask || turn != selectedTurn || !newId('a') || !voice::begin(sound::recordVolume()))
     return finish("麦克风不可用");
   if (!send("audio.start")) return finish("连接不可用");
   sent = 0;
@@ -170,14 +173,17 @@ void start(const String& selectedTask, const String& selectedTurn) {
 
 void scroll(settings::Event event) {
   if (!reviewing()) return;
+  const int old = offset;
   if (event == settings::Event::NextPage) offset += settings::historyRows;
   if (event == settings::Event::PrevPage) offset -= settings::historyRows;
   offset = settings::scroll(offset, lines.size(), event);
+  if (offset != old) sound::play(offset > old && atEnd() ? Cue::Bottom : Cue::Scroll);
 }
 
 void confirm() {
   if (!canSend()) return;
   if (!newId('p') || !send("prompt")) return finish("未发送");
+  sound::play(Cue::Lock);
   draft = "";
   lines.clear();
   enter(Sending);
@@ -186,8 +192,10 @@ void confirm() {
 bool poll(bool held) {
   const uint32_t now = millis(), elapsed = now-since;
   if (phase == Starting || phase == Streaming) {
+    const bool recording = voice::recording();
     voice::poll();
     if (!held) voice::stop();
+    if (recording && voice::ready()) sound::play(Cue::Stop);
     if (!voice::recording() && !voice::ready()) {
       abortStream("未录到完整音频");
       return true;
@@ -246,7 +254,7 @@ bool receive(const String& key, const String& code, const String& text) {
   } else if (code == "draft" && phase == Recognizing) {
     review(text);
   } else if (directPending() && (code == "accepted" || code == "queued")) {
-    finish(code == "queued" ? "已排队" : "已受理");
+    finish(code == "queued" ? "已排队" : "已受理", Cue::Accepted);
   } else if (code == "stale") {
     transportSend("{\"type\":\"sync\"}");
     finish("会话已更新，请重新选择");
@@ -274,7 +282,7 @@ void draw(dial::Face& face, const char* title) {
   }
   face.text(title, 0, -146, cyan, 206);
   if ((phase == Starting || phase == Streaming) && voice::recording()) {
-    face.text("正在录音", 0, -50, red, 240, 38);
+    face.text(voice::samples() ? "正在录音" : "准备录音", 0, -50, red, 240, 38);
     char timer[32];
     snprintf(timer, sizeof(timer), "%.1f / 30 秒", double(voice::samples())/voice::sampleRate);
     face.text(timer, 0, 4, white, 220);

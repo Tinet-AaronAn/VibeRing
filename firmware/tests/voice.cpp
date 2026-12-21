@@ -1,6 +1,7 @@
 // Host-only: -Ifirmware/include; add the ArduinoJson/src include path for
 // Companion protocol tests using the same serializer as the device.
 #include "voice.h"
+#include "sound_pcm.h"
 #include <algorithm>
 #include <cassert>
 #include <cstring>
@@ -11,8 +12,24 @@ uint32_t millis() { return now; }
 
 constexpr int MALLOC_CAP_SPIRAM = 1, MALLOC_CAP_8BIT = 2;
 int16_t ram[480000];
+int16_t effects[65536];
+int16_t musicBuffer[48000];
+bool musicAllocated = false;
+size_t used = 0;
 bool allocated = false, outOfMemory = false;
 void* heap_caps_malloc(size_t bytes, int flags) {
+  if (bytes < sizeof ram) {
+    if (outOfMemory) return nullptr;
+    if (bytes == sizeof musicBuffer) {
+      assert(!musicAllocated);
+      musicAllocated = true;
+      return musicBuffer;
+    }
+    const size_t offset = used;
+    used += bytes / sizeof(int16_t);
+    assert(used <= sizeof(effects)/sizeof(*effects));
+    return effects + offset;
+  }
   assert(!allocated && bytes == sizeof ram && flags == 3);
   if (outOfMemory) return nullptr;
   allocated = true;
@@ -23,6 +40,11 @@ void mbedtls_platform_zeroize(void* ptr, size_t bytes) {
   std::memset(ptr, 0, bytes);
 }
 void heap_caps_free(void* ptr) {
+  if (ptr == musicBuffer) {
+    assert(musicAllocated);
+    musicAllocated = false;
+    return;
+  }
   assert(allocated && ptr == ram);
   for (int16_t sample : ram) assert(sample == 0);
   allocated = false;
@@ -35,6 +57,7 @@ TaskHandle_t task = nullptr;
 constexpr int pdPASS = 1, eSetBits = 0;
 constexpr uint32_t portMAX_DELAY = UINT32_MAX;
 uint32_t pdMS_TO_TICKS(uint32_t ms) { return ms; }
+void vTaskDelay(uint32_t ms) { now += ms; }
 uint32_t pending = 0;
 void (*duringCapture)() = nullptr;
 struct Parked {};
@@ -47,7 +70,12 @@ void xTaskNotify(TaskHandle_t target, uint32_t bits, int) {
   pending |= bits;
 }
 void xTaskNotifyWait(uint32_t, uint32_t, uint32_t* bits, uint32_t timeout) {
-  if (timeout == portMAX_DELAY) {
+  if (bits) {
+    if (!pending && timeout == 3200) {
+      now += timeout;
+      *bits = 0;
+      return;
+    }
     if (!pending) throw Parked{};
     *bits = pending;
   } else {
@@ -68,6 +96,24 @@ struct M5IOE1_Class { enum { gpio3 = 2 }; };
 }
 struct {
   m5::board_t getBoard() { return m5::board_t::board_M5StopWatch; }
+  struct {
+    bool running = false, fail = false;
+    size_t played = 0, length = 0;
+    uint8_t volume = 0;
+    bool isEnabled() { return true; }
+    bool isRunning() { return running; }
+    void setVolume(uint8_t v) { volume = v; }
+    bool playRaw(const int16_t* data, size_t n, unsigned rate, bool stereo, int repeats,
+                 int channel, bool replace) {
+      assert(data && rate == 16000 && !stereo && repeats == 1 && channel == 0 && replace);
+      running = true;
+      if (fail) return false;
+      ++played;
+      length = n;
+      return true;
+    }
+    void end() { running = false; }
+  } Speaker;
   struct {
     int shutdowns = 0;
     void digitalWrite(int pin, bool value) {
@@ -112,6 +158,7 @@ struct {
 
 #define VOICE_HOST_TEST
 #include "../src/voice.cpp"
+#include "../src/sound.cpp"
 
 #if __has_include(<ArduinoJson.h>)
 #include <ArduinoJson.h>
@@ -488,6 +535,90 @@ int main() {
   };
   drain();
   assert(!allocated);
+
+  // The same worker stops the PA before Mic.begin, never interrupts its
+  // timed wait for an effect, and can play the stop cue after Mic.end.
+  using sound::Cue;
+  voice::output(Cue::Step, 80);
+  assert(begin(140));
+  duringCapture = [] {
+    assert(!M5.Speaker.running && M5.Speaker.played == 1 && M5.Speaker.volume == 140);
+    assert(M5.Speaker.length == sound::phrase(Cue::Record).samples());
+    voice::output(Cue::Waiting, 150);
+    assert(!pending);
+    M5.Mic.complete();
+    stop();
+    voice::output(Cue::Stop, 140);
+    clear();
+  };
+  drain();
+  assert(!allocated && !M5.Mic.running && !M5.Speaker.running && !sound::powered());
+  assert(M5.Speaker.played == 2 && M5.Speaker.length == sound::phrase(Cue::Stop).samples());
+  M5.Speaker.fail = true;
+  voice::output(Cue::Step, 80);
+  drain();
+  assert(!sound::powered() && !M5.Speaker.running);
+  M5.Speaker.fail = false;
+
+  auto expect = [](uint32_t at, bool wifi, bool online, Cue cue) {
+    const auto before = M5.Speaker.played;
+    sound::tick(at, wifi, online, false);
+    drain();
+    assert(M5.Speaker.played == before + (cue != Cue::Silent));
+    if (cue != Cue::Silent) assert(M5.Speaker.length == sound::phrase(cue).samples());
+  };
+  sound::configure(sound::Full, sound::defaultVolume);
+  sound::play(Cue::Boot);
+  expect(UINT32_MAX - 2700, false, false, Cue::Boot);
+  assert(!musicAllocated && M5.Speaker.volume == 255 && sound::recordVolume() == 255);
+  expect(100, true, true, Cue::Silent);
+  expect(299, true, true, Cue::Silent); // connections wait through the final chord
+  expect(501, true, true, Cue::Wifi);
+  expect(801, true, true, Cue::Online);
+  expect(1200, false, false, Cue::Silent);
+  expect(1500, true, true, Cue::Silent);  // short reconnect
+  sound::play(Cue::Reply);
+  sound::play(Cue::Waiting);
+  sound::play(Cue::Done);
+  expect(1600, true, true, Cue::Waiting);
+  sound::play(Cue::Reply);
+  expect(2100, true, true, Cue::Reply);
+  sound::play(Cue::Reply);
+  expect(2500, true, true, Cue::Silent);
+  const uint8_t expectedVolumes[] = {90, 145, 205, 255};
+  static_assert(sound::volumeLevels == 4, "Preserve three previous levels plus maximum");
+  for (uint8_t level = 0; level < sound::volumeLevels; ++level) {
+    sound::configure(sound::Full, level);
+    sound::play(Cue::Preview);
+    expect(2600 + level * 100, true, true, Cue::Preview);
+    assert(M5.Speaker.volume == expectedVolumes[level]);
+  }
+  sound::configure(sound::AlertsOnly, 0);
+  assert(!sound::recordVolume());
+  sound::play(Cue::Step);
+  expect(3000, true, true, Cue::Silent);
+  sound::play(Cue::Error);
+  expect(3100, true, true, Cue::Error);
+  assert(M5.Speaker.volume == 90);
+  const auto before = now;
+  sound::farewell(UINT32_MAX - 2000);
+  assert(!sound::farewellFinished(1200)); // pending, even across millis wrap
+  assert(sound::farewellFinished(1500));  // bounded fallback if the worker stalls
+  drain();
+  assert(sound::farewellFinished(1200) && now-before == sound::musicMs + 65);
+  assert(!musicAllocated && !M5.Speaker.running && M5.Speaker.length == 48000);
+  M5.Speaker.fail = true;
+  sound::farewell(4000);
+  drain();
+  assert(!musicAllocated && sound::farewellFinished(4001));
+  M5.Speaker.fail = false;
+  sound::configure(sound::Off, sound::defaultVolume);
+  sound::farewell(4500);
+  assert(sound::farewellFinished(4500) && !pending);
+  sound::play(Cue::Boot);
+  sound::play(Cue::Preview);
+  sound::play(Cue::Waiting);
+  expect(5000, false, false, Cue::Silent);
 
 #if __has_include(<ArduinoJson.h>)
   protocol();

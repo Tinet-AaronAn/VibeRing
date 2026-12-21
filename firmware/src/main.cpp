@@ -11,6 +11,7 @@
 #include "dictation.h"
 #include "ota.h"
 #include "settings.h"
+#include "sound_events.h"
 #include "transport.h"
 #include "dial.h"
 #include "wifi_panel.h"
@@ -32,6 +33,7 @@ using dial::blue;
 using dial::green;
 using dial::red;
 using companion::Task;
+using sound::Cue;
 dial::Face face;
 daily::Summary yesterday;
 uint32_t dailyOpenedAt = 0;
@@ -49,19 +51,24 @@ settings::Menu menu;
 settings::Screen screen;
 settings::PowerKey powerKey;
 bool wakeForMessage = false, powerKeyEnabled = false, powerPressed = false;
+bool shuttingDown = false;
 bool newRequest = false;
 settings::Pulse messagePulse, testPulse;
 uint32_t messageWakes = 0, messageBuzzes = 0, motorErrors = 0;
 Preferences uiPrefs;
-enum Option { Brightness, DimTime, ScreenOff, Animation, Vibration, Hidden, AllMessages, BuzzTime, Options };
-constexpr const char* optionKeys[] = {"brightness", "dim", "off", "motion", "buzz", "private", "buzzAll", "buzzTime"};
+enum Option { Brightness, DimTime, ScreenOff, Animation, Vibration, Hidden, AllMessages, BuzzTime,
+              SoundMode, Volume, Options };
+constexpr const char* optionKeys[] = {"brightness", "dim", "off", "motion", "buzz", "private", "buzzAll",
+                                      "buzzTime", "sound", "volume"};
 constexpr uint8_t brightnessLevels[] = {72, 142, 220};
 constexpr uint32_t dimTimes[] = {motion::idleMs, 30000, 60000};
-uint8_t values[Options] = {1, 0, settings::defaultOffTime, 1, 1, 0, 1, settings::defaultBuzzTime};
+uint8_t values[Options] = {1, 0, settings::defaultOffTime, 1, 1, 0, 1, settings::defaultBuzzTime,
+                           sound::Full, sound::defaultVolume};
 int choices(int option) {
   if (option == ScreenOff) return settings::offChoices;
   if (option == BuzzTime) return settings::buzzChoices;
-  return option <= DimTime ? 3 : 2;
+  if (option == Volume) return sound::volumeLevels;
+  return option <= DimTime || option == SoundMode ? 3 : 2;
 }
 uint32_t idleMs() { return dimTimes[values[DimTime]]; }
 uint32_t offMs() { return settings::offTimes[values[ScreenOff]]; }
@@ -69,6 +76,7 @@ uint32_t offMs() { return settings::offTimes[values[ScreenOff]]; }
 void loadOptions() {
   if (!uiPrefs.begin("watch-ui", false)) {
     values[Hidden] = 1;
+    values[SoundMode] = sound::Off;
     return;
   }
   if (uiPrefs.isKey("dailyShown")) yesterday.shown = uiPrefs.getUInt("dailyShown", 0);
@@ -77,6 +85,7 @@ void loadOptions() {
     const auto value = uiPrefs.getUChar(optionKeys[i], 255);
     if (value < choices(i)) values[i] = value;
     else if (i == Hidden) values[i] = 1;
+    else if (i == SoundMode) values[i] = sound::Off;
   }
 }
 
@@ -152,7 +161,8 @@ void moveTo(int index, bool open) {
   dirty = true;
 }
 
-void finish(const char* message) {
+void finish(const char* message, Cue cue = Cue::Failed) {
+  if (*message) sound::play(cue);
   receipt = {};
   notice = message;
   noticeAt = millis();
@@ -221,7 +231,13 @@ bool snapshot(JsonObjectConst root) {
         notified.push_back(key);
         if (notified.size() > 64) notified.pop_front();
         newRequest = wakeForMessage = true;
+        sound::play(Cue::Waiting);
       }
+    }
+    const auto cue = sound::change(prior, t, session.synced);
+    if (cue != Cue::Silent && (values[AllMessages] || cue != Cue::NewTask)) {
+      sound::play(cue);
+      wakeForMessage = true;
     }
     if (prior && !t.waiting() &&
         ((!t.reply.empty() && prior->reply != t.reply) ||
@@ -266,6 +282,7 @@ void submit() {
   keys.drain();
   dirty = true;
   if (!transportSend(text)) finish("请到工作台核对");
+  else sound::play(Cue::Lock);
 }
 
 void receiveAck(JsonObjectConst root) {
@@ -286,8 +303,8 @@ void receiveAck(JsonObjectConst root) {
     return;
   }
   if (values[AllMessages]) wakeForMessage = true;
-  if (code == "accepted") finish("已受理");
-  else if (code == "queued") finish("已排队");
+  if (code == "accepted") finish("已受理", Cue::Accepted);
+  else if (code == "queued") finish("已排队", Cue::Accepted);
   else if (code == "stale") {
     transportSend("{\"type\":\"sync\"}");
     finish("请求已过期");
@@ -429,26 +446,32 @@ void orbit(uint32_t now, bool animate) {
   }
 }
 
-constexpr const char* options[] = {"亮度", "闲置降亮", "自动熄屏", "动效", "震动总开关", "隐藏任务内容",
-                                   "所有消息", "震动时长"};
+constexpr const char* options[] = {"亮度", "闲置降亮", "自动熄屏", "动效", "震动", "隐藏任务内容",
+                                   "所有消息", "震动时长", "声音", "音量"};
 const char* menuError = nullptr;
 
 const char* linkState() { return transportStatus().title; }
 
 int menuOption(int row) {
   if (menu.section == settings::Alerts) {
-    if (row == 0) return Vibration;
-    return row == 1 ? AllMessages : BuzzTime;
+    constexpr int rows[] = {Vibration, SoundMode, Volume, AllMessages};
+    return rows[row];
   }
   if (menu.section == settings::Privacy) return Hidden;
   return row;
 }
 
 String optionValue(int i) {
-  if (i == Brightness) {
-    const char* levels[] = {"低", "中", "高"};
+  if (i == Brightness || i == Volume) {
+    const char* levels[] = {"低", "中", "高", "最大"};
+    static_assert(sizeof(levels)/sizeof(*levels) == sound::volumeLevels, "One label per volume level");
     return levels[values[i]];
   }
+  if (i == SoundMode) {
+    const char* modes[] = {"关", "仅提醒", "全部"};
+    return modes[values[i]];
+  }
+  if (i == Vibration) return values[i] ? optionValue(BuzzTime) : String("关");
   if (i == DimTime) return String(idleMs()/1000) + " 秒";
   if (i == BuzzTime) return String(settings::buzzTimes[values[i]] / 1000.f, 1) + " 秒";
   if (i == ScreenOff) {
@@ -463,7 +486,7 @@ String summary() {
   switch (menu.section) {
     case settings::Connection: return linkState();
     case settings::Display: return "亮度 " + optionValue(Brightness);
-    case settings::Alerts: return "震动 " + optionValue(Vibration);
+    case settings::Alerts: return "声音 " + optionValue(SoundMode) + (values[Vibration] ? " · 有震动" : " · 无震动");
     case settings::Privacy: return values[Hidden] ? "已隐藏 · 只读" : "完整显示";
     case settings::Yesterday: return "昨日统计";
     default: return "更新与诊断";
@@ -559,6 +582,7 @@ void drawMenu() {
         0, -150, cyan, large);
   if (menuError) label(menuError, 0, -107, orange);
   else if (menu.section == settings::Privacy) label("隐藏后仅可在工作台处理", 0, -107, muted);
+  else if (menu.onPreview()) label("B 试听  长按 B 切换消息范围", 0, -107, muted);
   else label("A 切换  B 修改", 0, -107, muted);
   for (int i = 0; i < menu.rows(); ++i) {
     const auto row = dial::menuRow(menu.rows(), i);
@@ -566,8 +590,8 @@ void drawMenu() {
     const char* title;
     String value;
     if (menu.section == settings::Alerts && i == 3) {
-      title = "试震一次";
-      value = optionValue(BuzzTime);
+      title = "试震试音";
+      value = values[AllMessages] ? "所有消息" : "仅重点";
     } else {
       title = options[menuOption(i)];
       value = optionValue(menuOption(i));
@@ -583,8 +607,8 @@ void render(uint32_t now) {
   static bool wasMoving = false;
   static uint32_t lastFrame = 0, lastWave = 0;
   const uint32_t powerMs = powerKey.duration(now);
-  const bool powerPrompt = powerMs >= 400;
-  if (powerPrompt && now-lastFrame >= 50) dirty = true;
+  const bool powerPrompt = shuttingDown || powerMs >= 400;
+  if (powerPrompt && !shuttingDown && now-lastFrame >= 50) dirty = true;
   if (menu.open && menu.section == settings::Connection && now-lastFrame >= 1000) dirty = true;
   if (menu.open && menu.section == settings::Diagnostics && now-lastFrame >= 250) dirty = true;
   if (detail || menu.open || now-launchAt >= motion::launchMs || !buffered || !values[Animation])
@@ -613,13 +637,14 @@ void render(uint32_t now) {
 
   if (!buffered) lcd.startWrite();
   if (powerPrompt) {
-    const bool armed = powerKey.armed();
+    const bool armed = shuttingDown || powerKey.armed();
     surface->fillScreen(0);
     const int sweep = armed ? 360 : min(359, int(powerMs*360/settings::PowerKey::holdMs));
     surface->fillArc(cx, cy, 216, 206, 0, 360, panel);
     surface->fillArc(cx, cy, 216, 206, -90, -90+sweep, armed ? red : orange);
-    face.text(armed ? "松开关机" : "长按关机", 0, -18, white, 300, 38);
-    face.text(armed ? "继续按住将进入下载模式" : "提前松开取消", 0, 37, muted, 300, 17);
+    face.text(shuttingDown ? "正在关机" : armed ? "松开关机" : "长按关机", 0, -18, white, 300, 38);
+    face.text(shuttingDown ? deviceName : armed ? "继续按住将进入下载模式" : "提前松开取消",
+              0, 37, muted, 300, 17);
     if (buffered) frame.pushSprite(&lcd, 0, 0);
     else lcd.endWrite();
     dirty = false;
@@ -699,15 +724,27 @@ void tap(int x, int y) {
 void updateFirmware(bool confirmed) {
   if (!transportWifi()) menuError = "请先连接 Wi-Fi";
   else if (receipt.pending() || dictation::directPending()) menuError = "请等待回执";
-  else if (confirmed) ota::requestInstall();
-  else ota::requestCheck();
+  else if (!confirmed && ota::status().state == ota::State::Available) menuError = "请长按 B 安装";
+  else if (!(confirmed ? ota::requestInstall() : ota::requestCheck())) menuError = "暂时无法更新";
+}
+
+bool saveOption(int i, uint8_t next) {
+  if (values[i] == next) return true;
+  if (uiPrefs.putUChar(optionKeys[i], next) != 1) {
+    menuError = "保存失败";
+    return false;
+  }
+  values[i] = next;
+  return true;
 }
 
 void activateRow() {
   if (menu.onSystem()) {
     if (menu.onUpdate()) updateFirmware(false);
-  } else if (menu.section == settings::Alerts && menu.row == 3) {
-    testPulse.start(millis(), true, values[BuzzTime]);
+  } else if (menu.onPreview()) {
+    testPulse.start(millis(), values[Vibration], values[BuzzTime]);
+    sound::play(Cue::Preview);
+    if (!values[Vibration] && !values[SoundMode]) menuError = "声音和震动均已关闭";
   } else if (menu.section == settings::Connection) {
     if (!transportConfigured()) menuError = "请先完成 USB 初始化";
     else if (menu.row == settings::wifiRow) wifi_panel::open();
@@ -720,9 +757,14 @@ void activateRow() {
     } else if (zenava::code().isEmpty() && !zenava::requestPair()) menuError = "暂时无法申请配对码";
   } else {
     const int i = menuOption(menu.row);
-    const uint8_t next = (values[i]+1) % choices(i);
-    if (uiPrefs.putUChar(optionKeys[i], next) == 1) values[i] = next;
-    else menuError = "保存失败";
+    if (i == Vibration) {
+      const int next = settings::nextBuzz(values[Vibration], values[BuzzTime]);
+      if (next < 0) saveOption(Vibration, 0);
+      else if (saveOption(BuzzTime, next)) saveOption(Vibration, 1);
+    } else if (saveOption(i, (values[i]+1) % choices(i)) && (i == SoundMode || i == Volume)) {
+      sound::configure(sound::Mode(values[SoundMode]), values[Volume]);
+      sound::play(Cue::Preview);
+    }
   }
 }
 
@@ -745,6 +787,10 @@ void menuInput(settings::Event event, int x, int y) {
     return;
   }
   if (wifi_panel::active()) return wifi_panel::input(event, x, y, millis());
+  if (menu.onPreview() && event == Event::Confirm) {
+    saveOption(AllMessages, !values[AllMessages]);
+    return;
+  }
   if (revokeConfirm) {
     revokeConfirm = false;
     if (event == Event::Confirm && zenava::bound()) {
@@ -790,6 +836,31 @@ void menuInput(settings::Event event, int x, int y) {
   if (!menu.open) moveTo(indexOf(focus), false);
 }
 
+void menuAction(settings::Event event, int x, int y) {
+  using settings::Event;
+  const auto old = menu;
+  const bool panelOpen = wifi_panel::active(), revoking = revokeConfirm;
+  menuInput(event, x, y);
+  if (panelOpen) return;  // Wi-Fi actions distinguish input, deletion and disabled keys.
+  if (menuError) sound::play(Cue::Blocked);
+  else if (event == Event::Confirm) sound::play(Cue::Lock);
+  else if (!menu.open || (old.inside && !menu.inside) || (revoking && !revokeConfirm))
+    sound::play(Cue::Back);
+  else if ((!old.inside && menu.inside) || wifi_panel::active() || revokeConfirm)
+    sound::play(Cue::Enter);
+  else if (event == Event::ClickA)
+    sound::play((menu.inside ? menu.row : menu.section) == 0 ? Cue::Wrap : Cue::Step);
+  else if (old.inside && (event == Event::ClickB || event == Event::Tap)) {
+    if (menu.section == settings::Alerts && menu.row != 0) return; // preview or mute
+    if (event == Event::Tap && !menu.onDaily()) {
+      const auto box = menu.section == settings::Connection ? dial::connectionControls[menu.row] :
+                       dial::menuRow(menu.rows(), menu.row);
+      if (!box.contains(x, y)) return;
+    }
+    if (!menu.onDaily()) sound::play(Cue::Step);
+  }
+}
+
 bool configurePowerKey() {
   // M5Unified's BtnPWR only reports clicks on PM1. Verify BTN_CFG_1
   // before enabling our release-to-shut-down gesture. Leave BTN_CFG_2 alone.
@@ -820,8 +891,10 @@ void pollPower(uint32_t now, bool otherInput) {
                        dictation::directPending() || ota::status().installing();
   if (powerKey.poll(now, valid, powerPressed, blocked)) {
     M5.Power.setVibration(0);
-    M5.Power.M5pm1.powerOff();
+    shuttingDown = true;
+    sound::farewell(now);
   }
+  if (!wasArmed && powerKey.armed()) sound::play(Cue::Power);
   dirty |= wasHolding != powerKey.holding() || wasArmed != powerKey.armed();
 }
 
@@ -831,12 +904,14 @@ void input(uint32_t now) {
   const auto& touch = M5.Touch.getDetail();
   const bool touched = M5.Touch.getCount() && touch.isPressed();
   pollPower(now, a || b || touched);
+  if (shuttingDown) return;
   const bool interaction = a || b || touched || powerPressed || M5.BtnPWR.wasClicked();
   const bool idle = screen.asleep || (!menu.open && !detail && keys.idle());
   const bool showDaily = yesterday.shouldShow(idle && !interaction && !wakeForMessage &&
       !receipt.pending() && !dictation::active() && notice.isEmpty() && !values[Hidden] &&
       available() && !ota::pending());
   if (showDaily) {
+    sound::play(Cue::Daily);
     // A sleeping panel can still have a detail or settings page underneath.
     if (detail) moveTo(indexOf(focus), false);
     menu.open = true;
@@ -895,6 +970,7 @@ void input(uint32_t now) {
     // its result visible until the voice module expires it.
     if (!historyOpen() || (!dictation::resultMessage() && (a || (touched && !dictation::reviewing())))) {
       dictation::cancel();
+      sound::play(Cue::Cancel);
       keys.drain();
       dirty = true;
       return;
@@ -906,12 +982,18 @@ void input(uint32_t now) {
     }
   }
   const bool confirming = keys.confirming(), recordingHold = keys.recordingHold(), center = keys.centerHold();
+  const bool charging = confirming || keys.chording() || center;
+  const float previous = charging ? keys.progress() : 0.f;
   const bool install = menu.onUpdate() && ota::status().state == ota::State::Available;
   const Event event = keys.poll(now, a, b, touched, !menu.open && (receipt.pending() || waitingPrompt),
                                 (pick >= 0 && ready()) || dictation::canSend() || revokeConfirm || install ||
-                                wifi_panel::confirmingDelete(),
+                                wifi_panel::confirmingDelete() || menu.onPreview(),
                                 touch.x-cx, touch.y-cy, canDictate() && !dictation::active(),
-                                !menu.open && !detail);
+                                !menu.open && !detail, menu.onPreview());
+  if (keys.confirming() || keys.chording() || keys.centerHold())
+    sound::play(sound::beat(previous, keys.progress()));
+  else if (charging && previous >= .2f && event != Event::Confirm && event != Event::Toggle &&
+           event != Event::ClickB) sound::play(Cue::Cancel);
   dirty |= confirming != keys.confirming() || recordingHold != keys.recordingHold() ||
            center != keys.centerHold();
   if (event == Event::None) return;
@@ -930,13 +1012,19 @@ void input(uint32_t now) {
     revokeConfirm = false;
     notice = "";
     moveTo(indexOf(focus), false);
+    sound::play(Cue::Lock);
     return;
   }
-  if (menu.open) return menuInput(event, keys.touchX, keys.touchY);
+  if (menu.open) return menuAction(event, keys.touchX, keys.touchY);
   if (!available() || receipt.pending()) return;
+  const bool wasDetail = detail;
+  const int oldPage = page, oldFocus = focus, oldPick = pick;
   if (dictation::reviewing()) {
     if (event == Event::Confirm && canDictate()) dictation::confirm();
-    else if (event == Event::Tap && dial::historyBack.contains(keys.touchX, keys.touchY)) dictation::cancel();
+    else if (event == Event::Tap && dial::historyBack.contains(keys.touchX, keys.touchY)) {
+      dictation::cancel();
+      sound::play(Cue::Back);
+    }
     else dictation::scroll(event);
     dirty = true;
   } else if (event == Event::Record && canDictate()) {
@@ -945,6 +1033,8 @@ void input(uint32_t now) {
   } else if (historyOpen() && (event == Event::ClickB || event == Event::Older || event == Event::Newer)) {
     const int count = history.size();
     const int next = settings::scroll(historyOffset, count, event);
+    if (next != historyOffset)
+      sound::play(next > historyOffset && settings::atBottom(next, count) ? Cue::Bottom : Cue::Scroll);
     if (next > historyOffset && settings::atBottom(next, count) && values[Vibration] && !messagePulse.active) {
       bottomAt = now;
       bottomPulse = true;
@@ -971,12 +1061,20 @@ void input(uint32_t now) {
   } else if (event == Event::ClickB) {
     if (!detail && !current().id.empty()) moveTo(indexOf(focus), true);
     else if (!ready()) moveTo(indexOf(focus), false);
-  } else if (event == Event::Confirm) submit();
+  } else if (event == Event::Confirm) return submit();
+  if (detail != wasDetail) sound::play(detail ? Cue::Enter : Cue::Back);
+  else if (oldPick != pick) sound::play(pick < 0 ? Cue::Cancel : Cue::Step);
+  else if (oldPage != page && event != Event::ClickA) sound::play(Cue::Page);
+  else if (oldFocus != focus || oldPage != page)
+    sound::play(current().waiting() && !values[Hidden] ? Cue::FocusPending :
+                indexOf(focus) == 0 ? Cue::Wrap : Cue::Step);
+  else if (event == Event::ClickB && ready() && pick < 0) sound::play(Cue::Blocked);
 }
 
 void feedback(uint32_t now) {
   static uint32_t signalAt = now - 2000;
   const bool wifi = transportWifi();
+  sound::tick(now, wifi, available(), screen.asleep);
   if (wifi != (wifiBars >= 0) || (wifi && now-signalAt >= 2000)) {
     signalAt = now;
     const int bars = connection::wifiBars(wifi, transportRssi());
@@ -1009,7 +1107,7 @@ void feedback(uint32_t now) {
     lastBrightness = brightness;
   }
   const bool buzzing = messagePulse.running(now, values[Vibration] && !screen.asleep);
-  const bool testing = testPulse.running(now, !screen.asleep);
+  const bool testing = testPulse.running(now, values[Vibration] && !screen.asleep);
   if (now-bottomAt >= 65 || buzzing || testing || !values[Vibration] || screen.asleep) bottomPulse = false;
   int level = buzzing || testing ? settings::Pulse::level : 0;
   if (bottomPulse) level = 120;
@@ -1070,11 +1168,12 @@ void setup() {
   auto cfg = M5.config();
   cfg.fallback_board = m5::board_t::board_M5StopWatch;
   cfg.internal_mic = true;
-  cfg.internal_spk = false;
+  cfg.internal_spk = true;
   cfg.serial_baudrate = 0;
   M5.begin(cfg);
   powerKeyEnabled = configurePowerKey();
   loadOptions();
+  sound::configure(sound::Mode(values[SoundMode]), values[Volume]);
   cx = lcd.width()/2;
   cy = lcd.height()/2;
   // One reusable RGB565 buffer (~424 KiB) avoids black flashes on the AMOLED.
@@ -1085,6 +1184,8 @@ void setup() {
   face.init(*surface, captionData, bodyData, titleData);
   transportBegin();
   launchAt = screen.activeAt = millis();
+  sound::play(Cue::Boot);
+  sound::tick(launchAt, false, false, false);
 }
 
 void loop() {
@@ -1126,8 +1227,22 @@ void loop() {
     notice = "";
     dirty = true;
   }
-  pollDaily(now);
-  input(now);
+  if (!shuttingDown) {
+    pollDaily(now);
+    input(now);
+  }
+  if (shuttingDown) {
+    // Keep draining the transport above, but do not let a new notification
+    // replace the closing phrase. A boot-time OTA may have begun meanwhile.
+    if (sound::farewellFinished(now)) {
+      if (!ota::status().installing()) M5.Power.M5pm1.powerOff();
+      shuttingDown = false;
+      dirty = true;
+      keys.block();
+    } else if (dirty) render(now);
+    delay(10);
+    return;
+  }
   if (wifi_panel::tick(millis())) {
     keys.changeView();
     dirty = true;

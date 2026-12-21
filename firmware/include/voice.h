@@ -3,8 +3,10 @@
 #include <stddef.h>
 #include <stdint.h>
 
-// Single loop caller, exclusive use of M5.Mic. Set internal_mic=true and
-// internal_spk=false before M5.begin(); this configures but does not start it.
+#include "sound.h"
+
+// Single loop caller. One worker owns both M5.Mic and M5.Speaker; configure
+// both before M5.begin(), but never start their shared codec concurrently.
 namespace voice {
 constexpr uint32_t sampleRate = 16000, frameMs = 20, limitMs = 30000;
 constexpr size_t frameSamples = sampleRate * frameMs / 1000;
@@ -13,7 +15,8 @@ constexpr size_t maxFrames = limitMs / frameMs;
 
 // Accept a new capture only when idle. Hardware starts asynchronously; if it
 // fails, poll() returns to idle without publishing an empty recording.
-bool begin();
+bool begin(uint8_t cueVolume = 0);
+bool output(sound::Cue cue, uint8_t volume);
 void poll();
 void stop();   // Freeze complete 20 ms blocks; an empty recording is discarded.
 void clear();  // Invalidate immediately, then wipe and free after Mic.end().

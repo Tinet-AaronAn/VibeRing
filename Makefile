@@ -28,6 +28,14 @@ test:
 firmware:
 	$(PIO) run -d firmware
 
+.PHONY: sound-preview
+sound-preview:
+	@mkdir -p firmware/.build
+	$(CXX) -std=c++11 -Wall -Wextra -Ifirmware/include firmware/tools/sound_preview.cpp -o firmware/.build/sound-preview
+	@set -e; for name in sounds boot shutdown; do \
+		uv run --no-project python -c 'import subprocess,sys,wave; name=sys.argv[1]; pcm=subprocess.check_output(["firmware/.build/sound-preview"] + ([] if name=="sounds" else [name])); f=wave.open("firmware/.build/vibering-"+name+".wav","wb"); f.setparams((1,2,16000,0,"NONE","")); f.writeframes(pcm); f.close()' $$name; \
+	done
+
 pair status unpair:
 	$(USB) $@ "$(PORT)"
 

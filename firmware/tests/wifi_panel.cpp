@@ -2,6 +2,7 @@
 #include "dial.h"
 #include "transport.h"
 #include "wifi_panel.h"
+#include "sound.h"
 #include <cassert>
 #include <fstream>
 
@@ -9,6 +10,8 @@ static WifiView radio{};
 static unsigned joins, writes;
 static std::string lastName, lastPassword, operation;
 static unsigned slot;
+static sound::Cue cue;
+void sound::play(Cue next) { cue = next; }
 
 bool transportConfigured() { return true; }
 void transportWifiView(WifiView& out) { out = radio; }
@@ -73,18 +76,20 @@ int main() {
     radio.state = "scanned";
     assert(tick(500));
     tap(rows[0]); // cannot join open networks
+    assert(cue == sound::Cue::Blocked);
     tap(back);
     tap(next);
     tap(rows[0]);
     // Use A to step across letters and B to confirm input.
     input(Event::ClickB, 0, 0, 1000); // 'q'
+    assert(cue == sound::Cue::Key);
     paint();
     input(Event::ClickA, 0, 0, 1000); // -> 'w'
     input(Event::ClickB, 0, 0, 1000); // 'w'
     paint();
     type(5);
     tap(submit);
-    assert(!joins);
+    assert(!joins && cue == sound::Cue::Blocked);
     type(1);
     tap(submit);
     assert(joins == 1 && lastName == "小安的 Android" && lastPassword == "qwqqqqqq");
@@ -155,6 +160,7 @@ int main() {
     confirm(); // space
     advance(1, tools[3]);
     confirm(); // erase
+    assert(cue == sound::Cue::Erase);
     advance(2, submit);
     confirm(); // still too short
     assert(joins == 2);
