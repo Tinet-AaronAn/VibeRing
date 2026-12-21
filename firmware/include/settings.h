@@ -21,24 +21,20 @@ inline int nextBuzz(bool enabled, uint8_t time) {
 }
 struct Pulse {
     static constexpr uint8_t level = 230;
-    static constexpr uint32_t gapMs = 120;
     uint16_t duration = 0;
     uint32_t since = 0;
-    bool active = false, twice = false;
-    void start(uint32_t now, bool enabled, uint8_t choice = defaultBuzzTime, bool repeat = false) {
-        // Never extend an in-flight pulse into a continuous buzz during tool bursts.
+    bool active = false;
+    void start(uint32_t now, bool enabled, uint8_t choice = defaultBuzzTime) {
+        // Simultaneous completions must not turn into a continuous buzz.
         if (duration && enabled && now - since < duration + 150u) return;
-        twice = repeat;
-        duration = buzzTimes[choice < buzzChoices ? choice : defaultBuzzTime] + (twice ? gapMs : 0);
+        duration = buzzTimes[choice < buzzChoices ? choice : defaultBuzzTime];
         since = now;
         active = enabled;
     }
     bool running(uint32_t now, bool enabled) {
         if (!enabled || now - since >= duration) active = false;
         if (!enabled || now - since >= duration + 150u) duration = 0;
-        if (!active || !twice) return active;
-        const uint32_t midpoint = (duration - gapMs) / 2;
-        return now - since < midpoint || now - since >= midpoint + gapMs;
+        return active;
     }
 };
 
@@ -183,7 +179,11 @@ public:
             state = a ? Wait : Idle;
             return Event::LongA;
         }
-        if ((gap && state != Idle && !(recordingHold() && b && canRecord) &&
+        // A slow frame on the dial can span an entire short press. Keep
+        // navigation only; a gap must still cancel any armed confirmation.
+        const bool dialGesture = overview && delta <= 350 &&
+            (state == A || (state == B && !recordingKey) || state == Touching);
+        if ((gap && !dialGesture && state != Idle && !(recordingHold() && b && canRecord) &&
              !(centerHold() && touch && overview)) ||
             (touch && state != Idle && state != Touching) ||
             ((touch || state == Touching) && (a || b)) ||

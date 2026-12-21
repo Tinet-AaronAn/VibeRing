@@ -154,11 +154,6 @@ int main() {
     for (unsigned elapsed = 0; elapsed < 1000; ++elapsed)
         assert(pulse.running(received + elapsed, true) == (elapsed < 800));
     assert(settings::Pulse::level >= 220);
-    settings::Pulse request;
-    request.start(received, true, settings::defaultBuzzTime, true);
-    for (unsigned elapsed = 0; elapsed < 1000; ++elapsed)
-        assert(request.running(received + elapsed, true) ==
-               (elapsed < 400 || (elapsed >= 520 && elapsed < 920)));
     for (int i = 0; i < settings::buzzChoices; ++i) {
         settings::Pulse custom;
         const auto ms = settings::buzzTimes[i];
@@ -223,6 +218,31 @@ int main() {
 
     Watch home;
     home.overview = true;
+    home.sample(1, Released);
+    // Captured busy-dial intervals: ordinary releases must still navigate.
+    for (unsigned gap : {181u, 185u, 225u, 350u}) {
+        home.sample(10, A);
+        home.sample(gap, Released, Event::ClickA);
+        home.sample(10, B);
+        home.sample(gap, Released, Event::ClickB);
+        for (int x : {0, 140}) {
+            home.sample(10, Touch, Event::None, x, -15);
+            home.sample(gap, Released, Event::Tap);
+        }
+        home.sample(10, Touch);
+        home.sample(gap, Touch, Event::None, -95, 0);
+        home.sample(10, Released, Event::NextPage);
+    }
+    home.sample(1, B);
+    home.sample(351, Released, Event::Cancel);
+    home.sample(1, Released);
+    home.sample(1, A);
+    home.keys.changeView();
+    home.sample(225, Released); // Never navigate a replaced view.
+    home.selected = true;
+    home.sample(1, B);
+    home.hold(B, 650);
+    home.sample(185, B, Event::Cancel); // A gap cannot complete a hold.
     home.sample(1, Released);
     home.sample(1, Touch);
     home.sample(90, Released, Event::Tap);

@@ -18,6 +18,8 @@ constexpr Box tiles[] = {
   {-91, 120, 90, 56, 26}, {-144, -47, 78, 58, 26}
 };
 constexpr Box pending = {0, 93, 96, 44, 22};
+constexpr Box approvalOptions[] = {{0, 23, 280, 48, 22}, {0, 78, 280, 48, 22}};
+constexpr Box approvalBack = {0, 154, 152, 46, 23};
 
 inline Box option(int count, int i) {
   return {0, count == 3 ? -54 + 67 * i : -43 + 75 * i, 306, 64, 24};

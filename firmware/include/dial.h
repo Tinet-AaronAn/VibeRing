@@ -3,6 +3,7 @@
 #include <M5GFX.h>
 #include <string>
 #include <vector>
+#include "approval.h"
 #include "connection.h"
 #include "daily.h"
 #include "motion.h"
@@ -36,6 +37,7 @@ struct Battery {
 
 using ReplyLines = std::vector<std::string>;
 ReplyLines wrapReply(const char* text);
+int approvalAdvance(uint16_t cp);
 
 struct Typeface {
   lgfx::PointerWrapper bytes;
@@ -65,6 +67,7 @@ struct Face {
                       bool confirming, const char* code, const char* auth, const char* error = nullptr,
                       const char* network = nullptr);
   void choice(Box b, const char* option, bool picked, const char* description = nullptr);
+  void approvalPage(int index, const approval::Review& review, const std::string* labels, int pick);
   void indexes();
   void track(int index, uint16_t color, float weight, float reveal, int level,
              motion::Glint glint = {}, uint16_t highlight = white);

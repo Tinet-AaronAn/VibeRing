@@ -3,8 +3,10 @@
 #include <ArduinoJson.h>
 #include <array>
 #include <cstring>
+#include <deque>
 #include <string>
 #include <vector>
+#include "approval.h"
 #include "daily.h"
 
 // The wire model is independent of the LCD, Arduino String and the network task.
@@ -67,13 +69,15 @@ inline bool dailyAck(daily::Summary& summary, JsonObjectConst root, uint32_t now
 }
 
 struct Card {
+  enum class Block { None, Missing, Permission, Invalid, Ambiguous };
+  Block block = Block::None;
   std::string request, item, heading, body, extra;
   std::array<std::string, 3> labels, descriptions;
   bool approval = false, continued = false;
   int count = 0; // Zero is read-only, including unsupported and ambiguous requests.
 
   bool operator==(const Card& other) const {
-    return request == other.request && item == other.item && count == other.count &&
+    return block == other.block && request == other.request && item == other.item && count == other.count &&
         approval == other.approval && continued == other.continued &&
         heading == other.heading && body == other.body && extra == other.extra &&
         labels == other.labels && descriptions == other.descriptions;
@@ -96,7 +100,22 @@ struct Task {
   }
 };
 
-// All actionable text must fit *without* elision, placeholder glyphs or scrolling.
+// A first sighting (including reconnects and restored history) is a baseline,
+// not a completion. Remember completed turns across status churn and reordering.
+struct Completions {
+  std::deque<std::string> seen;
+  bool observe(const Task* prior, const Task& next) {
+    if (next.state != "done" ||
+        (prior && prior->sameTurn(next) && prior->state == "done")) return false;
+    const auto key = next.id + ":" + next.turn;
+    for (const auto& id : seen) if (key == id) return false;
+    seen.push_back(key);
+    if (seen.size() > 64) seen.pop_front();
+    return prior != nullptr;
+  }
+};
+
+// Ordinary questions still have a single fixed screen.
 using Fits = bool (*)(const std::string&, int);
 inline bool line(JsonVariantConst value, std::string& out, int width, Fits fits,
                  bool optional = false) {
@@ -107,23 +126,41 @@ inline bool line(JsonVariantConst value, std::string& out, int width, Fits fits,
   return out.empty() ? optional && !s.size() : fits(out, width);
 }
 
-inline void parseCard(JsonObjectConst obj, const Caps& caps, Fits fits, Card& c) {
-  const bool approval = !obj["approval"].isNull();
+inline bool approvalField(JsonVariantConst value, std::string& out, size_t limit,
+                          approval::Advance advance, bool optional = false) {
+  const JsonString s = value.as<JsonString>();
+  if (!s) return false;
+  if (!s.size()) return optional;
+  out = field(value, 3 * limit);
+  return approval::layout(out, limit, advance);
+}
+
+inline void parseCard(JsonObjectConst obj, const Caps& caps, Fits fits,
+                      approval::Advance advance, Card& c) {
+  const bool tool = !obj["approval"].isNull();
   const bool question = !obj["question"].isNull();
-  if (approval == question || !(approval ? caps.approval : caps.answer)) return;
-  const auto req = obj[approval ? "approval" : "question"].as<JsonObjectConst>();
+  if (tool == question) {
+    c.block = tool ? Card::Block::Ambiguous : Card::Block::Missing;
+    return;
+  }
+  c.approval = tool;
+  if (!(tool ? caps.approval : caps.answer)) {
+    c.block = Card::Block::Permission;
+    return;
+  }
+  c.block = Card::Block::Invalid;
+  const auto req = obj[tool ? "approval" : "question"].as<JsonObjectConst>();
   c.request = field(req["id"]);
   if (!identifier(c.request)) {
     c.request.clear();
     return;
   }
-  if (approval) {
-    if (!req["reason"].is<const char*>() || !req["args"].is<const char*>() ||
-        !line(req["tool"], c.heading, 230, fits) ||
-        !line(req["reason"], c.body, 268, fits, true) ||
-        !line(req["args"], c.extra, 296, fits, true) ||
+  if (tool) {
+    if (!approvalField(req["tool"], c.heading, approval::toolLimit, advance) ||
+        !approvalField(req["reason"], c.body, approval::reasonLimit, advance, true) ||
+        !approvalField(req["args"], c.extra, approval::argsLimit, advance, true) ||
         (c.body.empty() && c.extra.empty())) return;
-    c.approval = true;
+    c.block = Card::Block::None;
     c.labels[0] = "仅允许本次";
     c.labels[1] = "拒绝";
     c.count = 2;
@@ -148,6 +185,7 @@ inline void parseCard(JsonObjectConst obj, const Caps& caps, Fits fits, Card& c)
     for (int j = 0; j < i; ++j) if (c.labels[j] == c.labels[i]) return;
     ++i;
   }
+  c.block = Card::Block::None;
   c.count = i;
 }
 
@@ -171,7 +209,7 @@ struct Projection {
 
   // Parse into a candidate so malformed or partial frames can never expose a
   // mixture of two revisions. The UI reconciles selection before swapping.
-  bool snapshot(JsonObjectConst root, Fits fits) {
+  bool snapshot(JsonObjectConst root, Fits fits, approval::Advance advance) {
     const auto list = root["tasks"].as<JsonArrayConst>();
     if (!caps.status || !root["rev"].is<uint64_t>() || !list || list.size() > maxTasks) return false;
     rev = root["rev"].as<uint64_t>();
@@ -198,10 +236,13 @@ struct Projection {
         }
       }
       if (!t.waiting()) continue;
-      parseCard(obj, caps, fits, t.card);
+      parseCard(obj, caps, fits, advance, t.card);
+      if (t.card.request.empty()) continue;
       for (Task& other : tasks) {
-        if (&other != &t && t.card.request == other.card.request)
+        if (&other != &t && t.card.request == other.card.request) {
           other.card.count = t.card.count = 0;
+          other.card.block = t.card.block = Card::Block::Ambiguous;
+        }
       }
     }
     synced = true;

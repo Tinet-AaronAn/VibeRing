@@ -52,7 +52,8 @@ settings::Screen screen;
 settings::PowerKey powerKey;
 bool wakeForMessage = false, powerKeyEnabled = false, powerPressed = false;
 bool shuttingDown = false;
-bool newRequest = false;
+bool buzzForCompletion = false;
+companion::Completions completions;
 settings::Pulse messagePulse, testPulse;
 uint32_t messageWakes = 0, messageBuzzes = 0, motorErrors = 0;
 Preferences uiPrefs;
@@ -93,6 +94,7 @@ companion::Projection session;
 dial::Battery battery{-1, false};
 int wifiBars = -1;
 dial::ReplyLines history;
+approval::Review review;
 std::deque<std::string> notified;
 std::set<std::string> attempted;
 companion::Receipt receipt;
@@ -114,12 +116,18 @@ const Task& slotAt(int i) {
 }
 const Task& current() { return slotAt(focus); }
 bool selectable(const Task& t) {
-  return t.card.count && (t.card.approval ? session.caps.approval : session.caps.answer) &&
+  return t.card.count && lcd.width() >= 466 && lcd.height() >= 466 &&
+         (t.card.approval ? session.caps.approval : session.caps.answer) &&
          !attempted.count(t.card.request) && attempted.size() < 512;
 }
 bool ready() {
   return !screen.asleep && !menu.open && !values[Hidden] && available() && detail &&
-         !receipt.pending() && selectable(current());
+         !receipt.pending() && selectable(current()) &&
+         (!current().card.approval || !review.lines.empty());
+}
+bool canSubmit() {
+  return ready() && pick >= 0 && pick < current().card.count &&
+         (!current().card.approval || review.atEnd());
 }
 bool historyOpen() {
   return detail && !menu.open && !values[Hidden] && available() && !current().waiting() &&
@@ -156,6 +164,10 @@ void moveTo(int index, bool open) {
   focus = index % pageSize;
   detail = open && !current().id.empty();
   pick = -1;
+  review = {};
+  const auto& card = current().card;
+  if (detail && !values[Hidden] && card.approval && selectable(current()))
+    review.open(card.heading, card.body, card.extra, dial::approvalAdvance);
   updateHistory();
   if (!menu.open) keys.changeView();
   dirty = true;
@@ -174,35 +186,20 @@ void invalidate() {
   dictation::leaveSession();
   session = {};
   yesterday.reset();
-  newRequest = wakeForMessage = false;
+  buzzForCompletion = wakeForMessage = false;
   finish(uncertain ? "请到工作台核对" : "");
 }
 
 // An actionable line must have no bidi controls, missing glyphs or truncation.
 bool fits(const std::string& s, int width) {
-  if (lcd.width() < 466 || lcd.height() < 466 || s.empty() || s.front() == ' ' || s.back() == ' ')
+  if (lcd.width() < 466 || lcd.height() < 466 || s.empty() || s.front() == ' ' || s.back() == ' ' ||
+      s.find('\n') != std::string::npos)
     return false;
-  const uint8_t* p = reinterpret_cast<const uint8_t*>(s.c_str());
-  while (*p) {
-    uint32_t cp = *p++;
-    if (cp >= 0x80) {
-      if (cp < 0xc2 || cp >= 0xf0) return false;
-      const bool three = cp >= 0xe0;
-      cp &= three ? 0x0f : 0x1f;
-      for (int n = three ? 2 : 1; n; --n) {
-        if ((*p & 0xc0) != 0x80) return false;
-        cp = (cp << 6) | (*p++ & 63);
-      }
-      if (three && cp < 0x800) return false;
-    }
+  return approval::layout(s, s.size(), [](uint16_t cp) -> int {
     lgfx::FontMetrics metric{};
-    if (cp < 32 || (cp >= 127 && cp <= 160) || (cp >= 0x2000 && cp <= 0x200f) ||
-        (cp >= 0x2028 && cp <= 0x202f) || (cp >= 0x2060 && cp <= 0x206f) ||
-        (cp >= 0xd800 && cp <= 0xdfff) || cp == 0xfffd || cp == 0xfeff ||
-        !small.updateFontMetric(&metric, cp) || metric.x_advance <= 0 ||
-        !large.updateFontMetric(&metric, cp) || metric.x_advance <= 0) return false;
-  }
-  return lcd.textWidth(s.c_str(), &small) <= width;
+    if (!large.updateFontMetric(&metric, cp) || metric.x_advance <= 0) return 0;
+    return dial::approvalAdvance(cp);
+  }) && lcd.textWidth(s.c_str(), &small) <= width;
 }
 
 bool snapshot(JsonObjectConst root) {
@@ -210,7 +207,7 @@ bool snapshot(JsonObjectConst root) {
   if (session.obsolete(root)) return true;
   companion::Projection next;
   next.caps = session.caps;
-  if (!next.snapshot(root, fits)) return false;
+  if (!next.snapshot(root, fits, dial::approvalAdvance)) return false;
   const auto& old = current();
   int index = next.find(old.id);
   const bool same = index >= 0 && old.sameTurn(next.tasks[index]);
@@ -221,6 +218,7 @@ bool snapshot(JsonObjectConst root) {
   for (const auto& t : next.tasks) {
     const int previous = session.find(t.id);
     const Task* prior = previous >= 0 ? &session.tasks[previous] : nullptr;
+    if (completions.observe(prior, t)) buzzForCompletion = true;
     if (t.waiting()) {
       // With status-only access there is no request ID. Deduplicate the
       // reminder by turn instead, never use that fallback for a decision.
@@ -230,7 +228,7 @@ bool snapshot(JsonObjectConst root) {
       if (fresh) {
         notified.push_back(key);
         if (notified.size() > 64) notified.pop_front();
-        newRequest = wakeForMessage = true;
+        wakeForMessage = true;
         sound::play(Cue::Waiting);
       }
     }
@@ -267,7 +265,7 @@ bool snapshot(JsonObjectConst root) {
 
 void submit() {
   const auto& t = current();
-  if (!ready() || pick < 0 || pick >= t.card.count) return;
+  if (!canSubmit()) return;
   char command[33];
   snprintf(command, sizeof(command), "%08x%08x%08x%08x",
            unsigned(esp_random()), unsigned(esp_random()), unsigned(esp_random()), unsigned(esp_random()));
@@ -384,6 +382,22 @@ void overview() {
   if (subtitle) face.text(subtitle, 0, 89, muted, 116, 17);
 }
 
+const char* unavailableReason(const Task& task) {
+  using Block = companion::Card::Block;
+  const auto& c = task.card;
+  if (receipt.pending()) return "等待回执，请勿重发";
+  if (values[Hidden]) return "请在隐私设置中显示内容";
+  if (!available()) return "等待重新同步";
+  if (attempted.count(c.request)) return "已提交，请核对结果";
+  if (c.block == Block::Missing)
+    return !session.caps.approval ? "未获审批权限，请检查配对" : "工作台未下发表端操作";
+  if (c.block == Block::Ambiguous) return "请求不唯一，请在工作台核对";
+  if (c.block == Block::Permission || !(c.approval ? session.caps.approval : session.caps.answer))
+    return c.approval ? "未获审批权限，请检查配对" : "未获答题权限，请检查配对";
+  if (attempted.size() >= 512) return "提交已达上限，请在工作台核对";
+  return c.approval ? "审批信息无法完整显示，请在工作台核对" : "此类提问需在工作台处理";
+}
+
 void details() {
   const auto& task = current();
   const int index = indexOf(focus);
@@ -400,10 +414,11 @@ void details() {
                  session.caps.preview ? "暂无活动" : "未授权预览");
   } else if (ready()) {
     const auto& c = task.card;
-    const String action = number(index) + (c.approval ? " 工具审批" : c.continued ? " 补答 · 单选" : " 单选");
+    if (c.approval) return face.approvalPage(index, review, c.labels.data(), pick);
+    const String action = number(index) + (c.continued ? " 补答 · 单选" : " 单选");
     face.text(action.c_str(), 0, -166, orange, 180, 17);
     face.text(c.heading.c_str(), 0, -139, cyan, 230, 17);
-    face.text(c.body.c_str(), 0, c.count == 3 ? -107 : -115, white, c.approval ? 268 : 292, 17);
+    face.text(c.body.c_str(), 0, c.count == 3 ? -107 : -115, white, 292, 17);
     face.text(c.extra.c_str(), 0, -91, white, 296, 17);
     for (int i = 0; i < c.count; ++i)
       face.choice(dial::option(c.count, i), c.labels[i].c_str(), i == pick, c.descriptions[i].c_str());
@@ -413,9 +428,8 @@ void details() {
     } else face.text(pick < 0 ? "A 切换选项" : "按住 B 0.8 秒确认", 0, 84, pick < 0 ? muted : orange, 270, 17);
     face.backButton(dial::back(c.count));
   } else {
-    const char* text = receipt.pending() ? "等待回执，请勿重发" :
-                       values[Hidden] ? "内容已隐藏，请在工作台处理" : "请到工作台核对处理";
-    face.detail(index, {*name ? name : title.c_str(), st.label, focusColor(), nullptr}, text, receipt.pending());
+    face.detail(index, {*name ? name : title.c_str(), st.label, focusColor(), nullptr},
+                unavailableReason(task), receipt.pending());
   }
 }
 
@@ -615,6 +629,9 @@ void render(uint32_t now) {
     launching = false;
   arcFocus.select(focus, now);
   const bool holding = keys.confirming() || keys.chording() || keys.recordingHold() || keys.centerHold();
+  // While a navigation gesture is down, sample its release before spending
+  // another frame on ambient motion. Never defer a view or hold indicator.
+  if (!dirty && !menu.open && !holding && !keys.idle()) return;
   const bool fast = launching || holding || now-arcFocus.start < motion::focusMs;
   bool ambient = !available();
   if (!menu.open && now-screen.activeAt < idleMs()) {
@@ -713,6 +730,10 @@ void tap(int x, int y) {
     if (!slotAt(target).id.empty()) moveTo(indexOf(target), true);
   } else if (historyOpen()) {
     if (dial::historyBack.contains(x, y)) moveTo(indexOf(focus), false);
+  } else if (ready() && current().card.approval) {
+    if (dial::approvalBack.contains(x, y)) return moveTo(indexOf(focus), false);
+    for (int i = 0; i < 2; ++i)
+      if (dial::approvalOptions[i].contains(x, y)) pick = i;
   } else if (dial::back(ready() ? current().card.count : 0).contains(x, y)) moveTo(indexOf(focus), false);
   else if (ready()) {
     for (int i = 0; i < current().card.count; ++i)
@@ -920,7 +941,7 @@ void input(uint32_t now) {
     keys.drain();
     dirty = true;
   }
-  const bool notify = wakeForMessage;
+  const bool notify = wakeForMessage || buzzForCompletion;
   wakeForMessage = false;
   const bool updating = menu.onSystem() && ota::status().installing();
   const auto change = screen.update(now, offMs(), interaction || updating, notify || showDaily);
@@ -943,9 +964,9 @@ void input(uint32_t now) {
   if (notify || change == settings::Screen::Wake) {
     lcd.setBrightness(brightnessLevels[values[Brightness]]);
     screen.activeAt = millis();
-    if (notify) {
-      messagePulse.start(screen.activeAt, values[Vibration], values[BuzzTime], newRequest);
-      newRequest = false;
+    if (buzzForCompletion) {
+      messagePulse.start(screen.activeAt, values[Vibration], values[BuzzTime]);
+      buzzForCompletion = false;
     }
     dirty = true;
     if (change == settings::Screen::Wake) return;
@@ -986,7 +1007,7 @@ void input(uint32_t now) {
   const float previous = charging ? keys.progress() : 0.f;
   const bool install = menu.onUpdate() && ota::status().state == ota::State::Available;
   const Event event = keys.poll(now, a, b, touched, !menu.open && (receipt.pending() || waitingPrompt),
-                                (pick >= 0 && ready()) || dictation::canSend() || revokeConfirm || install ||
+                                canSubmit() || dictation::canSend() || revokeConfirm || install ||
                                 wifi_panel::confirmingDelete() || menu.onPreview(),
                                 touch.x-cx, touch.y-cy, canDictate() && !dictation::active(),
                                 !menu.open && !detail, menu.onPreview());
@@ -1030,6 +1051,13 @@ void input(uint32_t now) {
   } else if (event == Event::Record && canDictate()) {
     dictation::start(current().id.c_str(), current().turn.c_str());
     dirty = true;
+  } else if (ready() && current().card.approval &&
+             (event == Event::ClickB || event == Event::Older || event == Event::Newer)) {
+    if (review.move(event == Event::Older ? -1 : 1)) {
+      sound::play(review.atEnd() ? Cue::Bottom : Cue::Page);
+      dirty = true;
+    } else if (event == Event::ClickB) sound::play(Cue::Blocked);
+    return;
   } else if (historyOpen() && (event == Event::ClickB || event == Event::Older || event == Event::Newer)) {
     const int count = history.size();
     const int next = settings::scroll(historyOffset, count, event);
@@ -1202,6 +1230,7 @@ void loop() {
   if (!bound) {
     if (session.caps.status) invalidate();
     notified.clear();
+    completions.seen.clear();
     attempted.clear();
     if (revokeConfirm) {
       revokeConfirm = false;

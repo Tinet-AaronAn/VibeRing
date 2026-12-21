@@ -24,6 +24,9 @@ int main() {
       if (hubVersion.contains(x, y)) assert(r2 > 91*91 && r2 < 192*192 && y > 125);
       if (menuBack.contains(x, y)) assert(y > 109 && r2 < 192*192);
       if (historyBack.contains(x, y)) assert(y > 109 && r2 < 192*192);
+      int approvalHits = approvalBack.contains(x, y);
+      for (auto b : approvalOptions) approvalHits += b.contains(x, y);
+      if (approvalHits) assert(approvalHits == 1 && r2 < 192*192 && y >= -1);
       int displayRows = 0;
       for (int i = 0; i < 4; ++i) displayRows += menuRow(4, i).contains(x, y);
       if (displayRows) assert(displayRows == 1 && !menuBack.contains(x, y) && r2 < 192*192);

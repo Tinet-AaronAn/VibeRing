@@ -13,7 +13,7 @@ preview connection activity daily: .build/face
 swim: .build/face
 	.build/face swim | uv run --no-project --with pillow python -c 'from PIL import Image; import sys; frames = [Image.frombytes("RGB", (466,466), sys.stdin.buffer.read(466*466*3)).quantize(256, dither=0) for _ in range(180)]; frames[0].save(".build/track-swim.gif", save_all=True, append_images=frames[1:], duration=40, loop=0, optimize=False)'
 
-.build/face: $(OBJECTS) tests/face.cpp src/dial.cpp include/dial.h include/ui_layout.h include/motion.h include/connection.h include/settings.h include/daily.h
+.build/face: $(OBJECTS) tests/face.cpp src/dial.cpp include/dial.h include/approval.h include/ui_layout.h include/motion.h include/connection.h include/settings.h include/daily.h
 	$(CXX) $(CPPFLAGS) $(CXXFLAGS) $(filter %.cpp %.o,$^) $(shell pkg-config --libs sdl2) -o $@
 
 .PHONY: wifi-panel

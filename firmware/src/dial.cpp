@@ -206,6 +206,31 @@ void Face::choice(Box b, const char* option, bool picked, const char* descriptio
   if (more) text(description, b.x+13, b.y+14, muted, 244, 17);
 }
 
+int approvalAdvance(uint16_t cp) {
+  lgfx::FontMetrics metric{};
+  return lgfx::fonts::efontCN_16.updateFontMetric(&metric, cp) ? metric.x_advance : 0;
+}
+
+void Face::approvalPage(int index, const approval::Review& review, const std::string* labels, int pick) {
+  char heading[48];
+  snprintf(heading, sizeof(heading), "%02d 工具审批  %d/%d", index+1, review.page+1, review.pages());
+  text(heading, 0, -150, orange, 196, 17);
+  box({0, -64, 296, 114, 24}, panel, 0x2147);
+  const auto& font = lgfx::fonts::efontCN_16;
+  for (int i = 0; i < approval::rows; ++i) {
+    const int row = review.page * approval::rows + i;
+    if (row >= int(review.lines.size())) break;
+    const char* line = review.lines[row].c_str();
+    g->setTextColor(row == 0 ? cyan : white);
+    g->drawString(line, x-approval::width/2+g->textWidth(line, &font)/2, y-106+i*21, &font);
+  }
+  for (int i = 0; i < 2; ++i) choice(approvalOptions[i], labels[i].c_str(), pick == i);
+  const char* hint = !review.atEnd() ? "上滑或按 B 翻页" :
+                     pick < 0 ? "点选或按 A 选择" : "按住 B 0.8 秒确认";
+  text(hint, 0, 116, review.atEnd() && pick >= 0 ? orange : muted, 220, 17);
+  backButton(approvalBack);
+}
+
 void Face::indexes() {
   for (int i = 0; i < 90; ++i) {
     const float a = (i*4-90)*rad;
@@ -307,15 +332,28 @@ void Face::wave(uint16_t color, uint32_t now) {
   const uint16_t right = warm ? 0xff4c : color == green ? 0x7714 : 0x4fff;
   const uint16_t middle = warm ? 0xfd44 : color == green ? 0x05da : 0x447f;
   const float phase = (now % 7200) * (360*rad/7200);
-  g->fillRect(x-100, y-114, 201, 89, 0);
+  // Each 3px segment and its antialiased caps cover just six columns.
+  // Blend the 15 strands locally, flushing three finished columns at a
+  // time instead of 960 drawWideLine calls with per-pixel sprite readback.
+  constexpr int height = 89, center = height/2;
+  lgfx::rgb565_t strips[2][height][3];
+  auto clear = [&](int index) {
+    for (auto& row : strips[index]) for (auto& pixel : row) pixel.raw = 0;
+  };
+  clear(0);
+  const int leftX = x-97, top = y-70-center;
+  g->fillRect(leftX-3, top, 3, height, 0);
+  g->fillRect(leftX+195, top, 3, height, 0);
   // Rotation identities keep the trigonometry off the inner pixel loop.
   struct Strand { float a, b, c, d; int prev; } strands[15];
   for (int i = 0; i < 15; ++i) {
     const float v = i/14.f, shift = .8f*sinf(phase+v*1.4f);
     const float u = v*3.8f+shift, w = shift-v*2.9f;
-    strands[i] = {cosf(u), sinf(u), cosf(w), sinf(w), y-70};
+    strands[i] = {cosf(u), sinf(u), cosf(w), sinf(w), center};
   }
   for (int j = 0; j <= 64; ++j) {
+    const int next = j & 1, current = next ^ 1;
+    if (j) clear(next);
     const float t = (j-32)/32.f;
     const float envelope = (1-t*t)*(1-t*t);
     const float a = 27*sinf(t*5.4f), b = 27*cosf(t*5.4f);
@@ -324,14 +362,32 @@ void Face::wave(uint16_t color, uint32_t now) {
     for (int i = 0; i < 15; ++i) {
       auto& strand = strands[i];
       const float h = (a*strand.a + b*strand.b + c*strand.c - d*strand.d) * envelope;
-      const int yy = y-70+lroundf(h);
+      const int yy = center+lroundf(h);
       if (j) {
         const auto ink = blend(0, hue, (129+i*9) * (255-int(135*t*t)) / 255);
-        g->drawWideLine(x-96+(j-1)*3, strand.prev, x-96+j*3, yy, i == 14 ? 1.2f : .78f, ink);
+        const int dy = yy - strand.prev;
+        const float inv = 1.f / (9 + dy*dy);
+        const float edge = (i == 14 ? 1.2f : .78f) + .5f;
+        // Distance to the finite segment, with the same round caps and
+        // one-pixel coverage ramp as drawWideLine. |h| <= 40 leaves 4px.
+        for (int py = std::min(yy, strand.prev)-1; py <= std::max(yy, strand.prev)+1; ++py) {
+          const int v = py-strand.prev;
+          for (int u = -1; u <= 4; ++u) {
+            const float f = std::max(0.f, std::min(1.f, (3*u + v*dy)*inv));
+            const float ex = u-3*f, ey = v-dy*f;
+            const float distance2 = ex*ex + ey*ey;
+            if (distance2 >= edge*edge) continue;
+            const float alpha = edge - sqrtf(distance2);
+            auto& pixel = u < 2 ? strips[current][py][u+1] : strips[next][py][u-2];
+            pixel.raw = alpha >= 1.f ? ink : blend(pixel.raw, ink, int(alpha*255));
+          }
+        }
       }
       strand.prev = yy;
     }
+    if (j) g->pushImage(leftX+3*(j-1), top, 3, height, &strips[current][0][0]);
   }
+  g->pushImage(leftX+192, top, 3, height, &strips[0][0][0]);
 }
 
 void Face::footer(int wifiBars, Battery battery, int page, int pages) {

@@ -51,6 +51,44 @@ int main(int argc, char** argv) {
   }
   if (argc == 2 && std::string(argv[1]) == "test") {
     auto pixel = [&](int dx, int dy) { return frame.readPixel(face.x+dx, face.y+dy); };
+    // Successive updates must fully overwrite the wave window, with no
+    // blank seams between strips or writes into the surrounding dial.
+    frame.fillScreen(red);
+    for (uint32_t now = 0; now < 7200; now += 450) {
+      face.wave(blue, now);
+      for (int dx = -101; dx <= 101; ++dx) {
+        bool lit = false;
+        for (int dy = -115; dy <= -25; ++dy) {
+          const auto ink = pixel(dx, dy);
+          if (abs(dx) > 100 || abs(dy+70) > 44) assert(ink == red);
+          else {
+            assert(ink != red);
+            lit |= ink != 0;
+          }
+        }
+        if (abs(dx) <= 96) assert(lit);
+      }
+      assert(pixel(-96, -70) && pixel(96, -70));
+    }
+    approval::Review review;
+    review.open("bash", "检查当前目录", "{\"command\":\"ls -l  " + std::string(195, 'a') + "\"}",
+                approvalAdvance);
+    assert(review.pages() > 1);
+    const std::string actions[] = {"仅允许本次", "拒绝"};
+    for (const auto& row : review.lines)
+      assert(frame.textWidth(row.c_str(), &lgfx::fonts::efontCN_16) <= approval::width);
+    do {
+      frame.fillScreen(0);
+      const int pick = review.atEnd() ? 1 : 0;
+      face.approvalPage(9, review, actions, pick);
+      for (int i = 0; i < 2; ++i) {
+        const Box b = approvalOptions[i];
+        assert(pixel(b.x-b.w/2+26, b.y) == (i == pick ? orange : panel));
+      }
+      for (int dx = -233; dx < 233; ++dx)
+        for (int dy = -233; dy < 233; ++dy)
+          if (dx*dx + dy*dy >= 192*192) assert(!pixel(dx, dy));
+    } while (review.move(1));
     frame.fillScreen(0);
     face.dailyPage("2026-12-18", &sample, nullptr);
     face.dailyRing(&sample, 0, true);
