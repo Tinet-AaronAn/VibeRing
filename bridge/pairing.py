@@ -61,7 +61,7 @@ def _status(device):
     flags = ("configured", "wifi", "online", "bound", "wifiCapable", "wifiUi",
              "screenOff", "powerKeyGuard", "vibration", "allMessages", "accessRestricted")
     numbers = ("screenOffSeconds", "cachedSlots", "brightness", "vibrationMs", "messageWakes",
-               "messageBuzzes", "motorErrors", "previewSlots", "wl", "reason", "attempts",
+               "messageBuzzes", "motorErrors", "previewSlots", "voiceSlots", "wl", "reason", "attempts",
                "snapshots", "uptime", "rssi", "authHttp")
     result = {key: status[key] for key in flags if type(status.get(key)) is bool}
     result.update({key: status[key] for key in numbers if type(status.get(key)) is int})

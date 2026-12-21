@@ -7,6 +7,7 @@ namespace settings {
 constexpr uint32_t holdMs = 800;
 constexpr uint32_t longAMs = 600;
 constexpr uint32_t recordMs = 450;
+constexpr uint32_t draftMs = 60000;
 constexpr uint32_t offTimes[] = {15000, 30000, 60000, 300000, 0};
 constexpr uint8_t defaultOffTime = 1;
 constexpr int offChoices = sizeof(offTimes) / sizeof(offTimes[0]);
@@ -108,6 +109,15 @@ inline int scroll(int offset, int count, Event event) {
     if (event == Event::Newer || event == Event::ClickB) ++offset;
     if (offset < 0 || count <= historyRows) return 0;
     return offset > count - historyRows ? count - historyRows : offset;
+}
+
+// Activity lines precede the reply. Keep the same reply line visible when
+// that prefix grows or shrinks; a new reply starts at the top.
+inline int readingPosition(int offset, int oldStart, int newStart, int count, bool sameReply) {
+    if (!sameReply || !offset) return 0;
+    if (oldStart >= 0 && newStart >= 0 && offset + historyRows > oldStart)
+        offset += newStart - oldStart;
+    return scroll(offset, count, Event::None);
 }
 
 // Sample debounced levels, not independent click callbacks. B navigation only

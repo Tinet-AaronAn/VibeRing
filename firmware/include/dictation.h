@@ -10,8 +10,11 @@ namespace dial { struct Face; }
 namespace dictation {
 bool active();
 bool reviewing();
+bool protectedInput();  // Recording, uploading, recognizing or reviewing a draft.
+settings::Event gesture(settings::Keys& keys, uint32_t now, bool a, bool b, bool touch, int x, int y);
 bool canSend();
-void start(const String& task, const String& turn);
+void start(const String& task, const String& turn, bool forAnswer = false);
+const char* answerDraft();
 bool directPending();
 const char* resultMessage();
 void cancel();       // Local input cannot retract an already submitted prompt.

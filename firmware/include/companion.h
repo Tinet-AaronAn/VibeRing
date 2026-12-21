@@ -8,6 +8,7 @@
 #include <vector>
 #include "approval.h"
 #include "daily.h"
+#include "questions.h"
 
 // The wire model is independent of the LCD, Arduino String and the network task.
 namespace companion {
@@ -71,23 +72,36 @@ inline bool dailyAck(daily::Summary& summary, JsonObjectConst root, uint32_t now
 struct Card {
   enum class Block { None, Missing, Permission, Invalid, Ambiguous };
   Block block = Block::None;
-  std::string request, item, heading, body, extra;
-  std::array<std::string, 3> labels, descriptions;
+  std::string request, heading, body, extra;
+  std::array<std::string, 2> labels;
+  questions::Items items;
   bool approval = false, continued = false;
-  int count = 0; // Zero is read-only, including unsupported and ambiguous requests.
+  bool valid() const {
+    return block == Block::None && !request.empty() && (approval || !items.empty());
+  }
 
   bool operator==(const Card& other) const {
-    return block == other.block && request == other.request && item == other.item && count == other.count &&
+    return block == other.block && request == other.request && items == other.items &&
         approval == other.approval && continued == other.continued &&
         heading == other.heading && body == other.body && extra == other.extra &&
-        labels == other.labels && descriptions == other.descriptions;
+        labels == other.labels;
   }
 };
 
 struct Task {
   std::string id, turn, state, title, reply;
+  std::string previousReply, fallback;
   std::vector<std::string> activity;
   Card card;
+
+  const std::string& label() const { return fallback.empty() ? title : fallback; }
+  // Keep an old preview separate from the wire reply: it cannot cause a
+  // new-reply alert or become part of an answer. Never bridge a disconnect.
+  void inheritPreview(const Task& prior) {
+    if (id != prior.id || !reply.empty() || !previousReply.empty()) return;
+    if (turn != prior.turn && !prior.reply.empty()) previousReply = prior.reply;
+    else previousReply = prior.previousReply;
+  }
 
   bool waiting() const { return state == "waiting"; }
   bool voice(const Caps& caps) const {
@@ -95,10 +109,51 @@ struct Task {
                                       state == "error" || state == "done");
   }
   bool sameTurn(const Task& other) const { return id == other.id && turn == other.turn; }
+  // All three identifiers exclude ':'. Recheck the destination at serialization
+  // even if two sessions happen to offer exactly the same labels.
+  std::string answerKey() const { return id + ":" + turn + ":" + card.request; }
   bool sameAction(const Task& other) const {
     return sameTurn(other) && waiting() && other.waiting() && title == other.title && card == other.card;
   }
 };
+
+// The v1 feed does not include the user's prompt. Only use pre-approved
+// topic labels, never copy an activity, reply or filesystem path to flash.
+inline std::string fallbackName(const Task& t, const std::string& project) {
+  if (!t.title.empty() && t.title != "未命名会话" && t.title != "Untitled") return {};
+  static const struct { const char* topic; const char* words; } rules[] = {
+    {"语音回复", "语音|转写|录音|dictation|voice input"},
+    {"任务详情", "任务详情|活动记录|上下滚动"}, {"任务简称", "任务名|任务标题|会话标题|任务简称"},
+    {"任务翻页", "翻页|分页|pagination"}, {"任务状态", "任务状态|任务保留|已停止的任务"},
+    {"自动熄屏", "息屏|熄屏|亮屏|屏幕休眠|screen timeout"}, {"电源按键", "关机|电源键|开机键|power button"},
+    {"电量显示", "电量|电池|充电|battery"}, {"无线连接", "wifi|wi-fi|无线网|热点|断网|网络重连"},
+    {"授权确认", "授权|审批|approval"}, {"版本管理", "版本号|升级版本|version bump"},
+    {"固件更新", "固件|烧录|刷机|firmware"}, {"界面布局", "布局|界面|排版|layout|css"},
+    {"登录认证", "登录|登陆|认证|login|sign in|oauth"}, {"数据导出", "导出|export"},
+    {"数据导入", "导入|import data"}, {"数据分析", "数据分析|统计|报表|图表|analytics"},
+    {"数据库", "数据库|sql|database"}, {"接口开发", "接口|api |endpoint"},
+    {"代码审查", "代码审查|代码评审|review"}, {"性能优化", "性能|提速|优化|performance"},
+    {"代码重构", "重构|refactor"}, {"故障排查", "报错|故障|排查|闪退|debug|crash"},
+    {"问题修复", "修复|修好|bug|fix "}, {"文档更新", "文档|说明书|readme|documentation"},
+    {"测试验证", "测试|回归|验证|pytest|unit test"}
+  };
+  for (auto it = t.activity.rbegin(); it != t.activity.rend(); ++it) {
+    auto text = *it;
+    for (char& c : text) if (c >= 'A' && c <= 'Z') c += 'a' - 'A';
+    for (const auto& rule : rules) {
+      const char* word = rule.words;
+      while (*word) {
+        const size_t n = strcspn(word, "|");
+        if (text.find(word, 0, n) != std::string::npos) return rule.topic;
+        word += n;
+        if (*word) ++word;
+      }
+    }
+  }
+  if (!project.empty() && project.find_first_of("/\\\r\n") == std::string::npos)
+    return project == "m5stack" ? "VibeRing" : project;
+  return "会话";
+}
 
 // A first sighting (including reconnects and restored history) is a baseline,
 // not a completion. Remember completed turns across status churn and reordering.
@@ -115,24 +170,44 @@ struct Completions {
   }
 };
 
-// Ordinary questions still have a single fixed screen.
 using Fits = bool (*)(const std::string&, int);
-inline bool line(JsonVariantConst value, std::string& out, int width, Fits fits,
-                 bool optional = false) {
-  if (value.isNull()) return optional;
-  const JsonString s = value.as<JsonString>();
-  if (!s) return false;
-  out = field(value, 128);
-  return out.empty() ? optional && !s.size() : fits(out, width);
-}
-
-inline bool approvalField(JsonVariantConst value, std::string& out, size_t limit,
+inline bool readableField(JsonVariantConst value, std::string& out, size_t limit,
                           approval::Advance advance, bool optional = false) {
   const JsonString s = value.as<JsonString>();
   if (!s) return false;
   if (!s.size()) return optional;
   out = field(value, 3 * limit);
   return approval::layout(out, limit, advance);
+}
+
+inline bool parseItem(JsonObjectConst obj, Fits fits, approval::Advance advance, questions::Item& q) {
+  const auto multi = obj["multiSelect"];
+  if (!obj || (!multi.isNull() && !multi.is<bool>())) return false;
+  q.multi = multi.as<bool>();
+  if (!readableField(obj["id"], q.id, 128, [](uint16_t) { return 1; }) ||
+      !readableField(obj["question"], q.prompt, 1024, advance) ||
+      (!obj["header"].isNull() && !readableField(obj["header"], q.header, 128, advance, true)) ||
+      (!obj["detail"].isNull() && !readableField(obj["detail"], q.detail, 2048, advance, true)))
+    return false;
+  const auto options = obj["options"].as<JsonArrayConst>();
+  if ((!obj["options"].isNull() && !options) || options.size() > 12) return false;
+  q.longPrompt = !fits(q.prompt, 232) ||
+                 (!q.header.empty() && (q.multi || options.size() > 3 || !fits(q.header, 232))) ||
+                 !q.detail.empty();
+  q.quick = !q.multi && !q.longPrompt && options.size() >= 2 && options.size() <= 3;
+  q.options.reserve(options.size());
+  for (JsonObjectConst o : options) {
+    questions::Option option;
+    if (!readableField(o["label"], option.label, 256, advance) ||
+        (!o["description"].isNull() &&
+         !readableField(o["description"], option.description, 512, advance, true))) return false;
+    for (const auto& other : q.options) if (option.label == other.label) return false;
+    option.expand = !fits(option.label, 234) ||
+        (!option.description.empty() && !fits(option.description, 234));
+    if (option.expand) q.quick = false;
+    q.options.push_back(std::move(option));
+  }
+  return true;
 }
 
 inline void parseCard(JsonObjectConst obj, const Caps& caps, Fits fits,
@@ -156,37 +231,28 @@ inline void parseCard(JsonObjectConst obj, const Caps& caps, Fits fits,
     return;
   }
   if (tool) {
-    if (!approvalField(req["tool"], c.heading, approval::toolLimit, advance) ||
-        !approvalField(req["reason"], c.body, approval::reasonLimit, advance, true) ||
-        !approvalField(req["args"], c.extra, approval::argsLimit, advance, true) ||
+    if (!readableField(req["tool"], c.heading, approval::toolLimit, advance) ||
+        !readableField(req["reason"], c.body, approval::reasonLimit, advance, true) ||
+        !readableField(req["args"], c.extra, approval::argsLimit, advance, true) ||
         (c.body.empty() && c.extra.empty())) return;
     c.block = Card::Block::None;
     c.labels[0] = "仅允许本次";
     c.labels[1] = "拒绝";
-    c.count = 2;
     return;
   }
   const auto items = req["items"].as<JsonArrayConst>();
-  if (items.size() != 1 || measureJson(items) > 8192 || !req["continued"].is<bool>()) return;
-  const auto q = items[0].as<JsonObjectConst>();
-  const auto options = q["options"].as<JsonArrayConst>();
-  c.item = field(q["id"], 128);
+  if (!items.size() || items.size() > 8 || measureJson(items) > 8192 ||
+      !req["continued"].is<bool>()) return;
   c.continued = req["continued"].as<bool>();
-  if (c.item.empty() || options.size() < 2 || options.size() > 3 ||
-      (!q["multiSelect"].isNull() && (!q["multiSelect"].is<bool>() || q["multiSelect"].as<bool>())) ||
-      !line(q["header"], c.heading, 220, fits, true) ||
-      !line(q["question"], c.body, 292, fits) ||
-      !line(q["detail"], c.extra, 292, fits, true) ||
-      (options.size() == 3 && !c.extra.empty())) return;
-  int i = 0;
-  for (JsonObjectConst option : options) {
-    if (!line(option["label"], c.labels[i], 240, fits) ||
-        !line(option["description"], c.descriptions[i], 240, fits, true)) return;
-    for (int j = 0; j < i; ++j) if (c.labels[j] == c.labels[i]) return;
-    ++i;
+  c.items.reserve(items.size());
+  for (JsonObjectConst item : items) {
+    questions::Item q;
+    if (!parseItem(item, fits, advance, q)) return;
+    for (const auto& other : c.items) if (other.id == q.id) return;
+    if (items.size() > 1) q.quick = false;
+    c.items.push_back(std::move(q));
   }
   c.block = Card::Block::None;
-  c.count = i;
 }
 
 struct Projection {
@@ -227,6 +293,8 @@ struct Projection {
       if (caps.preview) {
         t.title = field(obj["title"], 64 * 3);
         t.reply = field(obj["reply"], 180 * 3);
+        if (obj["previous"].is<bool>() && obj["previous"].as<bool>())
+          t.previousReply.swap(t.reply);
         const auto activity = obj["activity"].as<JsonArrayConst>();
         if (activity.size() <= 5) {
           for (JsonVariantConst a : activity) {
@@ -234,13 +302,13 @@ struct Projection {
             if (!text.empty()) t.activity.push_back(std::move(text));
           }
         }
+        t.fallback = fallbackName(t, field(obj["project"], 32 * 3));
       }
       if (!t.waiting()) continue;
       parseCard(obj, caps, fits, advance, t.card);
       if (t.card.request.empty()) continue;
       for (Task& other : tasks) {
         if (&other != &t && t.card.request == other.card.request) {
-          other.card.count = t.card.count = 0;
           other.card.block = t.card.block = Card::Block::Ambiguous;
         }
       }
@@ -254,10 +322,14 @@ struct Projection {
 };
 
 inline bool decision(JsonDocument& doc, const Task& task, const Caps& caps,
-                     const char* command, int pick) {
+                     const char* command, int pick, const questions::Form* form = nullptr) {
   const Card& c = task.card;
-  if (!task.waiting() || !caps.status || !(c.approval ? caps.approval : caps.answer) ||
-      pick < 0 || pick >= c.count || !identifier(command) || c.request == command) return false;
+  if (!task.waiting() || !caps.status || !c.valid() || !identifier(command) ||
+      c.request == command) return false;
+  if (c.approval) {
+    if (!caps.approval || pick < 0 || pick > 1 || form) return false;
+  } else if (!caps.answer || !form || form->target != task.answerKey() ||
+             !form->canSubmit(c.items)) return false;
   doc["type"] = c.approval ? "approval" : "answer";
   doc["id"] = command;
   doc["task"] = task.id.c_str();
@@ -265,11 +337,22 @@ inline bool decision(JsonDocument& doc, const Task& task, const Caps& caps,
   doc["request"] = c.request.c_str();
   if (c.approval) doc["decision"] = pick == 0 ? "allowed-once" : "rejected";
   else {
-    auto answer = doc["answers"].to<JsonArray>().add<JsonObject>();
-    answer["id"] = c.item.c_str();
-    answer["selected"].to<JsonArray>().add(c.labels[pick].c_str());
+    auto answers = doc["answers"].to<JsonArray>();
+    for (size_t i = 0; i < c.items.size(); ++i) {
+      const auto& item = c.items[i];
+      const auto& data = form->answers[i];
+      auto answer = answers.add<JsonObject>();
+      answer["id"] = item.id.c_str();
+      auto selected = answer["selected"].to<JsonArray>();
+      for (size_t j = 0; j < item.options.size(); ++j)
+        if (data.selected(j)) selected.add(item.options[j].label.c_str());
+      if (!data.custom.empty()) {
+        if (!approval::layout(data.custom, 500, form->advance)) return false;
+        answer["custom"] = data.custom.c_str();
+      }
+    }
   }
-  return !doc.overflowed();
+  return !doc.overflowed() && measureJson(doc) <= 32768;
 }
 
 // Retain only the command identity. After a timeout the only possible outbound

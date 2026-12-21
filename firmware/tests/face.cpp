@@ -49,6 +49,53 @@ int main(int argc, char** argv) {
     for (int i = 1; i <= 3; ++i)
       assert((frame.readPixel(sx, sy-2-i*4) == cyan) == (signal >= i));
   }
+  if (argc == 2 && (std::string(argv[1]) == "test" || std::string(argv[1]) == "questions")) {
+    const bool preview = std::string(argv[1]) == "questions";
+    questions::Items items(2);
+    items[0].prompt = "导出格式？";
+    items[0].options.resize(2);
+    items[0].options[0].label = "Excel";
+    items[0].options[1].label = "CSV";
+    auto& q = items[1];
+    q.multi = true;
+    q.prompt = "需要导出哪些字段？";
+    for (const char* name : {"日期", "负责人", "金额", "客户名称", "联系方式", "来源", "备注"}) {
+      q.options.emplace_back();
+      q.options.back().label = name;
+    }
+    questions::Form form;
+    form.open(items, approvalAdvance, "session:1:demo");
+    form.choose(items[0], 0);
+    form.edit(items, 1);
+    form.choose(q, 0);
+    form.choose(q, 2);
+    auto samplePage = [&](const char* name) {
+      frame.fillScreen(0);
+      face.questionPage(1, items, form, false, true);
+      for (int dx = -233; dx < 233; ++dx)
+        for (int dy = -233; dy < 233; ++dy)
+          if (dx*dx+dy*dy >= 192*192) assert(!frame.readPixel(face.x+dx, face.y+dy));
+      if (!preview) return;
+      for (int i = 0; i < 5; ++i)
+        face.track(i, i == 1 ? orange : blue, i == 1, 1, i == 1 ? 230 : 80);
+      std::vector<uint8_t> bytes(466*466*3);
+      frame.readRectRGB(0, 0, 466, 466, bytes.data());
+      std::ofstream out(std::string(".build/questions-") + name + ".rgb", std::ios::binary);
+      out.write(reinterpret_cast<char*>(bytes.data()), bytes.size());
+      assert(out.good());
+    };
+    samplePage("multi");
+    form.show(questions::Page::More);
+    samplePage("more");
+    form.show(questions::Page::Voice);
+    samplePage("voice");
+    form.transcribed(items, "日期按北京时间显示");
+    samplePage("draft");
+    form.input(items, settings::Event::ClickB);
+    form.read(items, questions::Page::Review);
+    samplePage("review");
+    if (preview) return 0;
+  }
   if (argc == 2 && std::string(argv[1]) == "test") {
     auto pixel = [&](int dx, int dy) { return frame.readPixel(face.x+dx, face.y+dy); };
     // Successive updates must fully overwrite the wave window, with no

@@ -48,8 +48,46 @@ static JsonDocument parse(const char* json) {
   return doc;
 }
 
+static void previews() {
+  auto doc = parse(R"({"rev":1,"tasks":[
+    {"id":"a","turn":"1","state":"done","title":"未命名会话","activity":["Wi-Fi 重连"],"reply":"旧回复"},
+    {"id":"b","turn":"1","state":"running","project":"m5stack"},
+    {"id":"c","turn":"1","state":"running","project":"/home/private","reply":"此前","previous":true},
+    {"id":"d","turn":"1","state":"running","title":"正式标题","activity":["烧录"]}]})");
+  Projection p;
+  p.caps.status = true;
+  assert(p.snapshot(doc.as<JsonObjectConst>(), fits, advance));
+  for (const auto& t : p.tasks) assert(t.label().empty() && t.previousReply.empty());
+  p.caps.preview = true;
+  assert(p.snapshot(doc.as<JsonObjectConst>(), fits, advance));
+  assert(p.tasks[0].label() == "无线连接" && p.tasks[1].label() == "VibeRing");
+  assert(p.tasks[2].label() == "会话" && p.tasks[3].label() == "正式标题");
+  assert(p.tasks[2].reply.empty() && p.tasks[2].previousReply == "此前");
+  Task next;
+  next.id = "a";
+  next.turn = "2";
+  next.inheritPreview(p.tasks[0]);
+  assert(next.reply.empty() && next.previousReply == "旧回复");
+  Task repeated;
+  repeated.id = "a";
+  repeated.turn = "2";
+  repeated.inheritPreview(next);
+  assert(repeated.previousReply == "旧回复");
+  Task fresh;
+  fresh.id = "a";
+  fresh.turn = "2";
+  fresh.reply = "新回复";
+  fresh.inheritPreview(repeated);
+  assert(fresh.previousReply.empty() && fresh.reply == "新回复");
+  Task other;
+  other.id = "b";
+  other.inheritPreview(fresh);
+  assert(other.previousReply.empty());
+}
+
 int main() {
   completions();
+  previews();
   Receipt receipt;
   const uint32_t start = UINT32_MAX - 2000;
   assert(!receipt.pending() && receipt.poll(start) == Receipt::Wait);
@@ -90,7 +128,7 @@ int main() {
   assert(model.pages() == 2 && model.find("s5") == 5 && model.find("missing") == -1);
   assert(model.tasks[0].title.empty() && model.tasks[0].activity.empty() && model.tasks[0].reply.empty());
   assert(!model.tasks[0].voice(model.caps));
-  assert(!model.tasks[1].card.count && !model.tasks[2].card.count);
+  assert(!model.tasks[1].card.valid() && !model.tasks[2].card.valid());
   assert(model.tasks[1].card.block == Card::Block::Permission);
   assert(model.tasks[5].card.block == Card::Block::Missing);
   assert(model.obsolete(frame.as<JsonObjectConst>()) && model.obsolete(empty.as<JsonObjectConst>()));
@@ -100,14 +138,15 @@ int main() {
   assert(model.snapshot(frame.as<JsonObjectConst>(), fits, advance));
   assert(model.tasks[0].title == "文档" && model.tasks[0].activity.at(1) == "b");
   assert(model.tasks[0].reply == "done" && model.tasks[0].voice(model.caps));
-  assert(!model.tasks[3].voice(model.caps) && !model.tasks[5].card.count);
+  assert(!model.tasks[3].voice(model.caps) && !model.tasks[5].card.valid());
   const Task approval = model.tasks[1], question = model.tasks[2];
   assert(question.sameAction(model.tasks[2]));
   auto changed = approval;
   changed.card.extra = "new arguments";
   assert(!approval.sameAction(changed));
-  assert(approval.card.count == 2 && approval.card.approval && approval.card.extra == R"({"command":"pwd"})");
-  assert(question.card.count == 2 && !question.card.approval && question.card.descriptions[0] == "表格");
+  assert(approval.card.valid() && approval.card.approval && approval.card.extra == R"({"command":"pwd"})");
+  assert(question.card.valid() && !question.card.approval && question.card.items[0].quick);
+  assert(question.card.items[0].options[0].description == "表格");
   JsonDocument doc;
   assert(!decision(doc, approval, model.caps, "cmd", -1));
   assert(!decision(doc, approval, model.caps, "app", 0));
@@ -118,7 +157,19 @@ int main() {
   doc.clear();
   assert(decision(doc, approval, model.caps, "cmd2", 1) && doc["decision"] == "rejected");
   doc.clear();
-  assert(decision(doc, question, model.caps, "cmd3", 1));
+  questions::Form form;
+  form.open(question.card.items, advance, question.answerKey());
+  assert(!decision(doc, question, model.caps, "cmd3", -1, &form));
+  form.input(question.card.items, settings::Event::ClickA);
+  form.input(question.card.items, settings::Event::ClickA);
+  assert(!decision(doc, question, Caps{}, "cmd3", -1, &form));
+  auto replaced = question;
+  replaced.card.request = "new_request";
+  assert(!decision(doc, replaced, model.caps, "cmd3", -1, &form));
+  replaced = question;
+  replaced.turn = "new_turn";
+  assert(!decision(doc, replaced, model.caps, "cmd3", -1, &form));
+  assert(decision(doc, question, model.caps, "cmd3", -1, &form));
   assert(doc["type"] == "answer" && doc["task"] == "s2" && doc["turn"] == "2");
   assert(doc["request"] == "q" && doc["id"] == "cmd3" && doc["answers"].size() == 1);
   assert(doc["answers"][0]["id"] == "format" && doc["answers"][0]["selected"][0] == "文本");
@@ -132,7 +183,7 @@ int main() {
   longApp["args"] = args;
   assert(model.snapshot(longFrame.as<JsonObjectConst>(), fits, advance));
   const auto& card = model.tasks[1].card;
-  assert(card.count == 2 && card.body == reason && card.extra == args);
+  assert(card.valid() && card.body == reason && card.extra == args);
   assert(!approval.sameAction(model.tasks[1]));
   ::approval::Review review;
   review.open(card.heading, card.body, card.extra, advance);
@@ -163,7 +214,7 @@ int main() {
                           std::string("   "), std::string("a\0b", 3)}) {
     longApp["args"] = bad;
     assert(model.snapshot(longFrame.as<JsonObjectConst>(), fits, advance));
-    assert(!model.tasks[1].card.count && model.tasks[1].card.block == Card::Block::Invalid);
+    assert(!model.tasks[1].card.valid() && model.tasks[1].card.block == Card::Block::Invalid);
   }
   for (int i = 0; i < 16; ++i) {
     auto modified = frame;
@@ -191,12 +242,14 @@ int main() {
     }
     assert(model.snapshot(modified.as<JsonObjectConst>(), fits, advance));
     assert(model.tasks[0].title.empty());
-    if (i < 7 || i == 11) assert(!model.tasks[2].card.count);
-    if (i == 9) assert(model.tasks[1].card.count == 2);
-    else if (i >= 7 && i <= 11) assert(!model.tasks[1].card.count);
+    const auto& questionCard = model.tasks[2].card;
+    if (i == 1 || i == 3 || i == 11) assert(!questionCard.valid());
+    else if (i < 7) assert(questionCard.valid() && !questionCard.items[0].quick);
+    if (i == 9) assert(model.tasks[1].card.valid());
+    else if (i >= 7 && i <= 11) assert(!model.tasks[1].card.valid());
     if (i == 10 || i == 11) assert(model.tasks[1].card.block == Card::Block::Ambiguous);
-    if (i == 15) assert(!model.tasks[1].card.count);
-    else if (i >= 12) assert(model.tasks[2].card.count == 2 && !question.sameAction(model.tasks[2]));
+    if (i == 15) assert(!model.tasks[1].card.valid());
+    else if (i >= 12) assert(questionCard.valid() && !question.sameAction(model.tasks[2]));
   }
   for (auto invalid : {R"({"tasks":[]})", R"({"rev":-1,"tasks":[]})", R"({"rev":1,"tasks":{}})",
                        R"({"rev":1,"tasks":[{"id":"s","state":"done"}]})",

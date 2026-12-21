@@ -18,10 +18,13 @@ Phase phase = Idle;
 String task, turn, id, draft;
 const char* message = "";
 uint32_t since, lastDraw, lastFrame;
+constexpr uint32_t waitMs = 10000;
+uint32_t stoppedAt;
+bool stopped;
 size_t sent;
 int offset;
 std::vector<std::string> lines;
-bool tooLong;
+bool tooLong, answering;
 
 void enter(Phase next) {
   phase = next;
@@ -64,6 +67,7 @@ bool send(const char* type) {
 
 void reset() {
   voice::clear();
+  answering = false;
   task = turn = id = draft = "";
   lines.clear();
   message = "";
@@ -83,6 +87,21 @@ void abortStream(const char* status) {
   // A full queue may also reject the control frame. Never defer it to a
   // different connection or claim the gateway cancelled an unqueued request.
   finish(send("audio.cancel") ? status : "录音已停，请重新连接");
+}
+
+// Once capture stops, ready, the remaining PCM frames and ASR share one
+// deadline. Check incoming frames too: transportLoop runs before poll().
+bool timedOut(uint32_t now) {
+  if (!streamOpen()) return false;
+  if (stopped && now - stoppedAt >= waitMs) {
+    abortStream(phase == Recognizing ? "转写超时，请重录" : "上传超时，请重录");
+    return true;
+  }
+  if (!stopped && phase == Starting && now - since >= waitMs) {
+    abortStream("录音连接超时");
+    return true;
+  }
+  return false;
 }
 
 // Do not silently replace unsupported glyphs in a prompt. The display font
@@ -130,6 +149,16 @@ bool wrap(const char* text, size_t& units) {
 
 void review(const String& text) {
   if (!text.length()) return finish("未识别到文字");
+  // A question owns its own reader, length check and explicit adoption step.
+  // Never give the prompt sender access to an answer recording.
+  if (answering) {
+    draft = text;
+    if (draft.length() != text.length() || strlen(draft.c_str()) != draft.length())
+      return finish("转写失败，请重录");
+    enter(Review);
+    sound::play(Cue::Draft);
+    return;
+  }
   if (text.length() > 3 * 500) return finish("草稿过长，请缩短重录");
   size_t units = 0;
   if (strlen(text.c_str()) != text.length() || !wrap(text.c_str(), units))
@@ -147,7 +176,26 @@ bool atEnd() { return offset + settings::historyRows >= int(lines.size()); }
 
 bool active() { return phase != Idle; }
 bool reviewing() { return phase == Review; }
-bool canSend() { return reviewing() && atEnd() && !tooLong; }
+bool protectedInput() { return streamOpen() || reviewing(); }
+bool canSend() {
+  return !answering && reviewing() && millis()-since < settings::draftMs && atEnd() && !tooLong;
+}
+
+settings::Event gesture(settings::Keys& keys, uint32_t now, bool a, bool b, bool touch, int x, int y) {
+  using settings::Event;
+  // Don't let a chord open Settings or become a send/cancel on release.
+  if ((a && b) || (!reviewing() && b)) {
+    keys.block();
+    return Event::None;
+  }
+  const Event event = keys.poll(now, a, b, reviewing() && touch, false, canSend(), x, y);
+  if (event == Event::LongA) return event;
+  if (reviewing() && (event == Event::Confirm || event == Event::ClickB ||
+      event == Event::Older || event == Event::Newer ||
+      event == Event::PrevPage || event == Event::NextPage)) return event;
+  return Event::None;
+}
+const char* answerDraft() { return answering && reviewing() ? draft.c_str() : nullptr; }
 bool directPending() { return phase == Sending || phase == Checking; }
 const char* resultMessage() { return phase == Result ? message : nullptr; }
 
@@ -159,14 +207,16 @@ void cancel() {
 
 void leaveSession() { reset(); }
 
-void start(const String& selectedTask, const String& selectedTurn) {
+void start(const String& selectedTask, const String& selectedTurn, bool forAnswer) {
   if (active() || !validKey(selectedTask) || !validKey(selectedTurn)) return;
+  answering = forAnswer;
   task = selectedTask;
   turn = selectedTurn;
   if (task != selectedTask || turn != selectedTurn || !newId('a') || !voice::begin(sound::recordVolume()))
     return finish("麦克风不可用");
   if (!send("audio.start")) return finish("连接不可用");
   sent = 0;
+  stopped = false;
   lastDraw = millis();
   enter(Starting);
 }
@@ -191,17 +241,18 @@ void confirm() {
 
 bool poll(bool held) {
   const uint32_t now = millis(), elapsed = now-since;
+  if (timedOut(now)) return true;
   if (phase == Starting || phase == Streaming) {
     const bool recording = voice::recording();
     voice::poll();
     if (!held) voice::stop();
-    if (recording && voice::ready()) sound::play(Cue::Stop);
+    if (recording && voice::ready()) {
+      stopped = true;
+      stoppedAt = now;
+      sound::play(Cue::Stop);
+    }
     if (!voice::recording() && !voice::ready()) {
       abortStream("未录到完整音频");
-      return true;
-    }
-    if (phase == Starting && elapsed >= 4000) {
-      abortStream("录音连接超时");
       return true;
     }
     if (phase == Streaming) {
@@ -228,12 +279,12 @@ bool poll(bool held) {
         return true;
       }
     }
-    if (now-lastDraw >= 120) {
+    if (recording && (stopped || now-lastDraw >= 120)) {
       lastDraw = now;
       return true;
     }
-  } else if (phase == Recognizing && elapsed >= 30000) {
-    abortStream("转写超时");
+  } else if (phase == Review && elapsed >= settings::draftMs) {
+    finish("草稿已过期，请重录");
     return true;
   } else if (directPending() && elapsed >= 4000) {
     if (phase == Sending && send("result")) enter(Checking);
@@ -248,6 +299,7 @@ bool poll(bool held) {
 
 bool receive(const String& key, const String& code, const String& text) {
   if ((!streamOpen() && !directPending()) || key != id) return false;
+  if (timedOut(millis())) return true;
   if (code == "ready" && phase == Starting) {
     enter(Streaming);
     lastFrame = since - voice::frameMs;
@@ -277,7 +329,16 @@ void draw(dial::Face& face, const char* title) {
     for (int i = 0; i < visible; ++i)
       face.text(lines[offset+i].c_str(), 0, (2*i-visible+1)*16, white, 302);
     face.scrollbar(offset, count, 0, muted);
-    if (tooLong && atEnd()) face.text("草稿过长，请缩短重录", 0, 116, orange, 288);
+    if (tooLong) {
+      face.text("草稿过长，请缩短重录", 0, 106, orange, 280, 17);
+      face.text("长按 A 取消", 0, 135, muted, 200, 17);
+    } else if (!atEnd()) {
+      face.text("短按 B 下滚，读到底后长按 B 发送", 0, 106, muted, 292, 17);
+      face.text("长按 A 取消", 0, 135, muted, 200, 17);
+    } else {
+      face.text("长按 B 发送", 0, 106, cyan, 240);
+      face.text("长按 A 取消", 0, 139, muted, 200, 17);
+    }
     return;
   }
   face.text(title, 0, -146, cyan, 206);
@@ -293,6 +354,6 @@ void draw(dial::Face& face, const char* title) {
                         phase == Checking ? "查询回执" : message;
     face.text(label, 0, -10, white, 310);
   }
-  if (streamOpen()) face.text("按 A 取消", 0, 137, muted, 200, 17);
+  if (streamOpen()) face.text("长按 A 取消", 0, 137, muted, 200, 17);
 }
 }  // namespace dictation

@@ -179,9 +179,11 @@ struct {
 namespace dial {
 enum { cyan, white, muted, orange, red };
 struct Face {
-  String body;
+  String body, hint;
   int first = 0, count = 0;
-  void text(const char* text, int, int, int, int, int = 24) { body += text; }
+  void text(const char* text, int, int y, int, int, int = 24) {
+    (y > 90 ? hint : body) += text;
+  }
   void scrollbar(int start, int total, int, int) {
     first = start;
     count = total;
@@ -216,12 +218,12 @@ bool transportAudio(const uint8_t* data, size_t length) {
 
 namespace {
 String streamId;
-void openStream() {
+void openStream(bool forAnswer = false) {
   dictation::cancel();
   drain();
   frames = 0;
   messages.clear();
-  dictation::start("s-1", "T_2");
+  dictation::start("s-1", "T_2", forAnswer);
   assert(messages.size() == 1 && messages[0].size() == 4);
   assert(messages[0]["type"] == "audio.start");
   assert(messages[0]["task"] == "s-1" && messages[0]["turn"] == "T_2");
@@ -229,8 +231,8 @@ void openStream() {
   assert(!streamId.empty() && streamId.size() <= 64);
 }
 
-void dictate() {
-  openStream();
+void dictate(bool forAnswer = false) {
+  openStream(forAnswer);
   duringCapture = [] {
     for (int i = 0; i < 50; ++i) M5.Mic.complete();
     assert(!dictation::receive("other", "ready", ""));
@@ -259,8 +261,30 @@ void protocol() {
   start("bad id", "t");
   start("s", String(65, 't'));
   assert(!active() && messages.empty());
+  now = UINT32_MAX - 2000;
+  dictate();
+  assert(receive(streamId, "draft", "未发送草稿"));
+  now += 59999;
+  assert(canSend());
+  ++now;
+  confirm();
+  assert(!canSend() && messages.size() == 2 && poll(true));
+  assert(!reviewing() && resultMessage() && !directPending());
+  cancel();
+  dictate(true);
+  assert(receive(streamId, "draft", "语音回答") && !canSend());
+  assert(answerDraft() && !strcmp(answerDraft(), "语音回答"));
+  confirm();
+  assert(messages.size() == 2 && !directPending());
+  cancel();
+  assert(!answerDraft() && !receive(streamId, "draft", "late"));
+  dictate(true);
+  const auto cancelled = streamId;
+  cancel();
+  assert(!receive(cancelled, "draft", "discarded"));
   now = UINT32_MAX - 400;
   dictate();
+  assert(!receive(cancelled, "draft", "wrong question") && !answerDraft());
   String original;
   for (int i = 0; i < 500; ++i) original += (i / 12) % 2 ? "试" : "测";
   assert(receive(streamId, "draft", original) && reviewing());
@@ -272,10 +296,12 @@ void protocol() {
     draw(face, "01 会话标题");
     return face;
   };
-  // Five 12-character lines, with no title, identifiers or controls.
+  // Five 12-character lines, with controls below, no title or identifiers.
   const size_t rowBytes = 12 * strlen("测");
   scroll(Event::Older);
   assert(screen().body == original.substr(0, 5*rowBytes));
+  assert(screen().hint.find("读到底后长按 B 发送") != String::npos);
+  assert(screen().hint.find("长按 A 取消") != String::npos);
   scroll(Event::NextPage);
   assert(screen().first == 5);
   scroll(Event::PrevPage);
@@ -284,7 +310,7 @@ void protocol() {
   settings::Keys keys;
   auto sample = [&](bool b, Event expected) {
     now += 100;
-    const auto event = keys.poll(now, false, b, false, false, canSend());
+    const auto event = gesture(keys, now, false, b, false, 0, 0);
     assert(event == expected);
     if (event == Event::Confirm) confirm();
     else scroll(event);
@@ -306,6 +332,7 @@ void protocol() {
     assert(face.body == original.substr(i*rowBytes, 5*rowBytes));
   }
   assert(canSend() && messages.size() == 2);
+  assert(screen().hint == "长按 B 发送长按 A 取消");
   scroll(Event::Older);
   confirm();
   assert(!canSend() && messages.size() == 2);
@@ -339,6 +366,7 @@ void protocol() {
   dictate();
   assert(receive(streamId, "draft", "a\r\n\"b\"\\c"));
   assert(canSend() && screen().body == "a\"b\"\\c");
+  assert(screen().hint == "长按 B 发送长按 A 取消");
   confirm();
   assert(messages[2]["text"] == "a\r\n\"b\"\\c");
   cancel();
@@ -383,7 +411,8 @@ void protocol() {
   dictate();
   assert(receive(streamId, "draft", String(501, 'x')));
   for (int i = 0; i < 10; ++i) scroll(Event::NextPage);
-  assert(!canSend() && screen().body.find("草稿过长") != String::npos);
+  assert(!canSend() && screen().hint.find("草稿过长") != String::npos);
+  assert(screen().hint.find("发送") == String::npos);
   confirm();
   assert(messages.size() == 2);
   cancel();
@@ -392,17 +421,86 @@ void protocol() {
   assert(receive(streamId, "draft", "    \n") && !reviewing());
   dictate();
   assert(receive(streamId, "draft", "abc😀") && !reviewing());
+  // The final second of draining PCM counts towards the same ten seconds.
+  now = UINT32_MAX - 1500;
   dictate();
-  now += 30000; poll(false);
+  now += 8999;
+  poll(false);
+  assert(protectedInput() && messages.size() == 2);
+  ++now;
+  assert(poll(false) && !protectedInput());
   assert(messages.size() == 3 && messages.back()["type"] == "audio.cancel");
   assert(!receive(streamId, "draft", "late"));
+  assert(!strcmp(resultMessage(), "转写超时，请重录"));
+
+  dictate();
+  now += 9000;
+  assert(receive(streamId, "draft", "late before poll") && !reviewing());
+  assert(messages.size() == 3 && messages.back()["type"] == "audio.cancel");
+
+  // Touch, A click, B click and A+B must not exit or arm a send. This
+  // covers the old invisible Back target as well as the waiting state.
+  dictate();
+  settings::Keys guarded;
+  auto press = [&](bool a, bool b, bool touch, Event expected = Event::None) {
+    now += 100;
+    assert(gesture(guarded, now, a, b, touch, 0, 145) == expected);
+  };
+  for (int stage = 0; stage < 2; ++stage) {
+    if (stage) {
+      assert(receive(streamId, "draft", "一条消息"));
+      guarded.drain();
+    }
+    press(false,false,false);
+    press(false,false,true);
+    press(false,false,false);
+    press(true,false,false);
+    press(false,false,false);
+    press(false,true,false);
+    press(false,false,false);
+    for (int i = 0; i < 10; ++i) press(true,true,false);
+    press(false,true,false);
+    press(false,false,false);
+    assert(protectedInput() && reviewing() == bool(stage) && messages.size() == 2);
+  }
+  for (int i = 0; i < 6; ++i) press(true,false,false);
+  press(true,false,false, Event::LongA);
+  cancel();
+  assert(!active() && messages.size() == 2);
+
+  openStream();
+  duringCapture = [] {
+    for (int i = 0; i < 3; ++i) M5.Mic.complete();
+    settings::Keys keys;
+    poll(false);
+    assert(gesture(keys, now, false, false, false, 0, 0) == Event::None);
+    assert(gesture(keys, now, false, false, true, 0, 145) == Event::None);
+    now += 4500;
+    poll(false);
+    assert(protectedInput() && receive(streamId, "ready", ""));
+    poll(false);
+    assert(frames == 1 && messages.size() == 1);
+    assert(gesture(keys, now, false, false, true, 0, 145) == Event::None);
+    now += 5500;
+    assert(poll(false) && !protectedInput());
+  };
+  drain();
+  assert(!strcmp(resultMessage(), "上传超时，请重录"));
+  assert(messages.size() == 2 && messages.back()["type"] == "audio.cancel");
+
+  dictate();
+  press(false,false,false);
+  for (int i = 0; i < 6; ++i) press(true,false,false);
+  press(true,false,false, Event::LongA);
+  cancel();
+  assert(!active() && messages.size() == 3 && messages.back()["type"] == "audio.cancel");
 
   openStream();
   cancel();
   assert(messages.size() == 2 && messages[1]["type"] == "audio.cancel" && messages[1]["id"] == streamId);
   assert(!receive(streamId, "ready", ""));
   openStream();
-  now += 4000; poll(true);
+  now += 10000; poll(true);
   assert(!frames && messages.back()["type"] == "audio.cancel");
   openStream();
   assert(receive(streamId, "stale", ""));

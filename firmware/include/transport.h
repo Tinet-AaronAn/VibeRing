@@ -58,4 +58,5 @@ bool transportReconnect();
 bool transportReconnecting();
 bool transportSend(const String& text);
 bool transportAudio(const uint8_t* data, size_t length);
+void onCompanionScopeReset();
 bool onCompanionMessage(const String& text);

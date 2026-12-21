@@ -76,7 +76,7 @@ class PairingTests(unittest.TestCase):
 
     def test_status_is_allowlisted_and_bound_must_be_boolean(self):
         self.status.update(version="2.0", screenOff=True, screenOffSeconds=30, powerKeyGuard=True, bound=True,
-                           authHttp=403, accessRestricted=True, rssi=-55)
+                           authHttp=403, accessRestricted=True, rssi=-55, voiceSlots=1, previewSlots=2)
         visible = self.status.copy()
         del visible["type"]
         self.status.update(route=1, relayConfigured=True, relayCapable=True, link="old", token="redacted",
@@ -85,7 +85,9 @@ class PairingTests(unittest.TestCase):
         with patch("builtins.print") as out:
             self.run_cli("status", "COM3")
             out.assert_called_once_with(visible)
-        self.status.update(link="zenava", phase="online", online=True, reason="sensitive", authStage="refresh")
+        self.status.update(link="zenava", phase="online", online=True, reason="sensitive",
+                           authStage="refresh", voiceSlots=True)
+        del visible["voiceSlots"]
         self.respond()
         with patch("builtins.print") as out:
             self.run_cli("status", "COM3")

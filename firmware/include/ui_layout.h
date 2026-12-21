@@ -21,6 +21,14 @@ constexpr Box pending = {0, 93, 96, 44, 22};
 constexpr Box approvalOptions[] = {{0, 23, 280, 48, 22}, {0, 78, 280, 48, 22}};
 constexpr Box approvalBack = {0, 154, 152, 46, 23};
 
+// Both the native renderer and the button/touch controller use these targets.
+inline Box answerRow(int row) { return {0, -57 + 58*row, 300, 52, 20}; }
+inline Box answerAction(int i) { return {i ? 67 : -67, 112, 126, 44, 20}; }
+inline Box readerAction(int i, int count = 2) {
+  return count == 3 ? Box{(i-1)*98, 74, 92, 48, 20} : Box{i ? 72 : -72, 68, 136, 50, 22};
+}
+constexpr Box answerText = {0, -35, 300, 140, 24};
+
 inline Box option(int count, int i) {
   return {0, count == 3 ? -54 + 67 * i : -43 + 75 * i, 306, 64, 24};
 }

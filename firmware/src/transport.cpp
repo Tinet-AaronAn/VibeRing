@@ -53,6 +53,7 @@ std::atomic<uint32_t> attempts{0}, snapshots{0};
 std::atomic<const char*> phase{"idle"};
 std::atomic<uint32_t> wifiAttempt{0}, wsAttempt{0};
 std::atomic<bool> reconnectRequested{false};
+std::atomic<bool> scopeReset{false};
 uint32_t manualAt = 0;
 bool manualActive = false;
 uint32_t displayedSession = 0;  // loop task only
@@ -533,6 +534,7 @@ bool runSession(bool& incompatible) {
     Frame* stale;
     while (xQueueReceive(outgoing, &stale, 0) == pdTRUE) delete stale;
     // A new session always starts empty, including after a 4410 scope change.
+    if (ws.closeCode == 4410) scopeReset.store(true);
     if (ws.closeCode == 4401) zenava::unauthorized();
     if (ws.closeCode == 4406) incompatible = true;
     return snapshot;
@@ -725,6 +727,7 @@ void transportBegin() {
 void transportLoop() {
     finishRadioWork();
     readSerial();
+    if (scopeReset.exchange(false)) onCompanionScopeReset();
     Frame* frame;
     for (int i = 0; ready && i < 3 && xQueueReceive(incoming, &frame, 0) == pdTRUE; ++i) {
         const uint32_t received = lastRx.load();

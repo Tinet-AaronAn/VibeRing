@@ -7,6 +7,7 @@
 #include "connection.h"
 #include "daily.h"
 #include "motion.h"
+#include "questions.h"
 #include "ui_layout.h"
 
 namespace dial {
@@ -68,6 +69,8 @@ struct Face {
                       const char* network = nullptr);
   void choice(Box b, const char* option, bool picked, const char* description = nullptr);
   void approvalPage(int index, const approval::Review& review, const std::string* labels, int pick);
+  void questionPage(int slot, const questions::Items& items, const questions::Form& form,
+                    bool continued, bool voice);
   void indexes();
   void track(int index, uint16_t color, float weight, float reveal, int level,
              motion::Glint glint = {}, uint16_t highlight = white);

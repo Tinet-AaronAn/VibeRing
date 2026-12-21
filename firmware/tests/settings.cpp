@@ -73,6 +73,11 @@ int main() {
     assert(settings::scroll(7, 12, Event::Newer) == 7);
     assert(settings::scroll(7, 12, Event::Older) == 6);
     assert(settings::scroll(8, 4, Event::Newer) == 0);
+    assert(settings::readingPosition(7, 4, 6, 20, true) == 9);
+    assert(settings::readingPosition(7, 6, 4, 20, true) == 5);
+    assert(settings::readingPosition(7, 4, 6, 20, false) == 0);
+    assert(settings::readingPosition(0, 3, 8, 20, true) == 0);
+    assert(settings::readingPosition(3, -1, -1, 7, true) == 2);
     for (int count : {0, 4, 5, 6, 12}) {
         int offset = 0;
         assert(!settings::atBottom(offset, count));

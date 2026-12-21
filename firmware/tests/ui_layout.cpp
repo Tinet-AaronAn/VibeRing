@@ -27,6 +27,15 @@ int main() {
       int approvalHits = approvalBack.contains(x, y);
       for (auto b : approvalOptions) approvalHits += b.contains(x, y);
       if (approvalHits) assert(approvalHits == 1 && r2 < 192*192 && y >= -1);
+      int choices = 0;
+      for (int i = 0; i < 3; ++i) choices += answerRow(i).contains(x, y);
+      for (int i = 0; i < 2; ++i) choices += answerAction(i).contains(x, y);
+      if (choices) assert(choices == 1 && r2 < 192*192);
+      for (int count = 2; count <= 3; ++count) {
+        int reading = answerText.contains(x, y);
+        for (int i = 0; i < count; ++i) reading += readerAction(i, count).contains(x, y);
+        if (reading) assert(reading == 1 && r2 < 192*192);
+      }
       int displayRows = 0;
       for (int i = 0; i < 4; ++i) displayRows += menuRow(4, i).contains(x, y);
       if (displayRows) assert(displayRows == 1 && !menuBack.contains(x, y) && r2 < 192*192);
