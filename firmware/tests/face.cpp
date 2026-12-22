@@ -1,5 +1,6 @@
 // Desktop M5GFX: the same rendering code, font files and RGB565 buffer as the watch.
 #include "dial.h"
+#include "photo_render.h"
 #include "settings.h"
 #include <algorithm>
 #include <cassert>
@@ -97,6 +98,15 @@ int main(int argc, char** argv) {
     if (preview) return 0;
   }
   if (argc == 2 && std::string(argv[1]) == "test") {
+    // Wake photos arrive as little-endian RGB565; pushing them through the
+    // uint16_t* overload byte-swaps the channels. Verify the photo helper keeps
+    // pure red, green, blue and white intact on a 16-bit surface.
+    for (uint16_t expected : {uint16_t{0xf800}, uint16_t{0x07e0}, uint16_t{0x001f}, uint16_t{0xffff}}) {
+      uint16_t pixel = expected;
+      frame.fillScreen(0);
+      photo::pushImage(frame, 0, 0, 1, 1, &pixel);
+      assert(frame.readPixel(0, 0) == expected);
+    }
     auto pixel = [&](int dx, int dy) { return frame.readPixel(face.x+dx, face.y+dy); };
     // Successive updates must fully overwrite the wave window, with no
     // blank seams between strips or writes into the surrounding dial.

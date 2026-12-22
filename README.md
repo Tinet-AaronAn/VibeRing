@@ -7,7 +7,7 @@
   <img src="docs/images/v2.0.4/choice.png" width="290" alt="点开待办：选中 CSV 文件，等待长按 B 确认">
 </p>
 
-**开发固件 v2.1.0** · [图文使用指南](docs/介绍.md) · [圆弧动效演示](docs/images/v2.0.4/tasks.gif) · [Wi-Fi 与热点](docs/wifi.md) · [交互设计](docs/interaction-design.md)
+**开发固件 v2.1.1** · [图文使用指南](docs/介绍.md) · [圆弧动效演示](docs/images/v2.0.4/tasks.gif) · [Wi-Fi 与热点](docs/wifi.md) · [交互设计](docs/interaction-design.md)
 
 绑定 VibeRing 时可在工作台上传本人识别照片；息屏后主动亮屏会先显示照片 2 秒，再进入任务首页。也可通过 USB 运行 `uv run --locked python -m bridge photo <PORT> set <照片>` 更新照片。
 

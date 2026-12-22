@@ -13,6 +13,7 @@
 #include "dictation.h"
 #include "ota.h"
 #include "photo.h"
+#include "photo_render.h"
 #include "settings.h"
 #include "sound_events.h"
 #include "transport.h"
@@ -792,11 +793,11 @@ void render(uint32_t now) {
     const auto* image = photo::pixels();
     if (image && (dirty || !splashDrawn)) {
       if (buffered) {
-        frame.pushImage(0, 0, cx*2, cy*2, image);
+        photo::pushImage(frame, 0, 0, cx*2, cy*2, image);
         frame.pushSprite(&lcd, 0, 0);
       } else {
         lcd.startWrite();
-        lcd.pushImage(0, 0, cx*2, cy*2, image);
+        photo::pushImage(lcd, 0, 0, cx*2, cy*2, image);
         lcd.endWrite();
       }
       splashDrawn = true;
