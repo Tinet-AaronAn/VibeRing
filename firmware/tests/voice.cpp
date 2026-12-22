@@ -469,6 +469,31 @@ void protocol() {
   cancel();
   assert(!active() && messages.size() == 2);
 
+  // A long recording stall must not permanently lose upload pacing: catch
+  // up on following loops instead of resetting the frame clock to now.
+  openStream();
+  duringCapture = [] {
+    for (int i = 0; i < 40; ++i) M5.Mic.complete();
+    assert(receive(streamId, "ready", ""));
+    poll(false);
+    assert(frames == 1);
+    now += 600;  // e.g. a full-screen redraw during recording
+    poll(false);
+    assert(frames == 2);
+    for (int i = 0; i < 29; ++i) poll(false);
+    assert(frames == 31);
+    for (int i = 0; i < 9; ++i) {
+      now += 20;
+      poll(false);
+    }
+    assert(frames == 40 && messages.size() == 2 && messages.back()["type"] == "audio.end");
+  };
+  drain();
+  assert(!allocated && messages.size() == 2 && messages.back()["frames"] == 40);
+  cancel();
+  assert(!active());
+
+  // Upload timeout keeps the captured audio and offers an explicit retry.
   openStream();
   duringCapture = [] {
     for (int i = 0; i < 3; ++i) M5.Mic.complete();
@@ -486,11 +511,76 @@ void protocol() {
     poll(false);
     assert(protectedInput() && messages.size() == 1);
     ++now;
-    assert(poll(false) && !protectedInput());
+    assert(poll(false) && protectedInput() && retrying());
   };
   drain();
-  assert(!strcmp(resultMessage(), "上传超时，请重录"));
+  assert(retrying() && protectedInput() && active() && !reviewing());
+  assert(resultMessage() == nullptr);
+  assert(voice::ready() && allocated && voice::samples() == 3 * voice::frameSamples);
+  assert(messages.size() == 2 && messages.back()["type"] == "audio.cancel" &&
+         messages.back()["id"] == streamId);
+  {
+    dial::Face face;
+    draw(face, "01 会话");
+    assert(face.body.find("上传超时") != String::npos);
+    assert(face.body.find("长按 B 重试上传") != String::npos);
+    assert(face.body.find("长按 A 放弃") != String::npos);
+  }
+  assert(!receive(streamId, "draft", "late"));
+  settings::Keys retryKeys;
+  assert(gesture(retryKeys, now, false, false, false, 0, 0) == Event::None);
+  now += 100;
+  assert(gesture(retryKeys, now, false, true, false, 0, 0) == Event::None);
+  for (int i = 0; i < 7; ++i) {
+    now += 100;
+    assert(gesture(retryKeys, now, false, true, false, 0, 0) == Event::None);
+  }
+  now += 100;
+  assert(gesture(retryKeys, now, false, true, false, 0, 0) == Event::Confirm);
+  retry();
+  assert(!retrying() && protectedInput());
+  assert(messages.size() == 3 && messages.back()["type"] == "audio.start");
+  const String retryId = messages.back()["id"].as<String>();
+  assert(retryId != streamId && messages.back()["task"] == "s-1" &&
+         messages.back()["turn"] == "T_2");
+  assert(receive(retryId, "ready", ""));
+  for (int i = 0; i < 3; ++i) {
+    poll(false);
+    now += 20;
+  }
+  drain();
+  assert(!allocated && messages.size() == 4 && messages.back()["type"] == "audio.end" &&
+         messages.back()["id"] == retryId && messages.back()["frames"] == 3);
+  assert(!receive(streamId, "draft", "stale"));
+  assert(receive(retryId, "draft", "重试成功") && reviewing());
+  cancel();
+  assert(!active() && !allocated);
+
+  // Releasing before ready still keeps the recording when upload times out,
+  // and long A discards it from the retry screen.
+  openStream();
+  duringCapture = [] {
+    for (int i = 0; i < 2; ++i) M5.Mic.complete();
+    poll(false);
+    now += 20000;
+    assert(poll(false) && protectedInput() && retrying());
+  };
+  drain();
+  assert(voice::ready() && allocated);
   assert(messages.size() == 2 && messages.back()["type"] == "audio.cancel");
+  settings::Keys discardKeys;
+  assert(gesture(discardKeys, now, false, false, false, 0, 0) == Event::None);
+  now += 100;
+  assert(gesture(discardKeys, now, true, false, false, 0, 0) == Event::None);
+  for (int i = 0; i < 5; ++i) {
+    now += 100;
+    assert(gesture(discardKeys, now, true, false, false, 0, 0) == Event::None);
+  }
+  now += 100;
+  assert(gesture(discardKeys, now, true, false, false, 0, 0) == Event::LongA);
+  cancel();
+  drain();
+  assert(!active() && !allocated && !retrying());
 
   dictate();
   press(false,false,false);
@@ -529,7 +619,11 @@ void protocol() {
     rejectType.clear();
   };
   drain();
-  assert(!allocated && frames == 1 && messages.size() == 2 && messages[1]["type"] == "audio.cancel");
+  assert(allocated && retrying() && frames == 1 && messages.size() == 2 &&
+         messages[1]["type"] == "audio.cancel");
+  cancel();
+  drain();
+  assert(!allocated && !active());
   openStream();
   duringCapture = [] {
     assert(receive(streamId, "ready", ""));

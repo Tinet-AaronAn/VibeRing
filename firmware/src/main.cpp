@@ -1222,7 +1222,8 @@ void input(uint32_t now) {
       dictation::cancel();
       keys.block();
       sound::play(Cue::Cancel);
-    } else if (event == Event::Confirm && canDictate()) dictation::confirm();
+    } else if (event == Event::Confirm && dictation::retrying()) dictation::retry();
+    else if (event == Event::Confirm && canDictate()) dictation::confirm();
     else if (dictation::reviewing()) dictation::scroll(event);
     dirty = true;
     return;

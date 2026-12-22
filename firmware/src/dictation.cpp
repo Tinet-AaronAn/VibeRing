@@ -13,7 +13,7 @@
 namespace dictation {
 namespace {
 using sound::Cue;
-enum Phase { Idle, Starting, Streaming, Recognizing, Review, Sending, Checking, Result };
+enum Phase { Idle, Starting, Streaming, Recognizing, Review, Sending, Checking, Result, Retry };
 Phase phase = Idle;
 String task, turn, id, draft;
 const char* message = "";
@@ -27,7 +27,7 @@ bool stopped;
 size_t sent;
 int offset;
 std::vector<std::string> lines;
-bool tooLong, answering;
+bool tooLong, answering, cancelled;
 
 void enter(Phase next) {
   phase = next;
@@ -71,6 +71,7 @@ bool send(const char* type) {
 void reset() {
   voice::clear();
   answering = false;
+  cancelled = false;
   task = turn = id = draft = "";
   lines.clear();
   message = "";
@@ -92,6 +93,14 @@ void abortStream(const char* status) {
   finish(send("audio.cancel") ? status : "录音已停，请重新连接");
 }
 
+void uploadFailed(const char* status) {
+  // Keep the captured PCM so the user can retry without speaking again.
+  cancelled = send("audio.cancel");
+  message = status;
+  enter(Retry);
+  sound::play(Cue::Failed);
+}
+
 // Upload and transcription have separate deadlines. The upload budget starts
 // when capture stops; transcription starts once audio.end is sent.
 bool timedOut(uint32_t now) {
@@ -105,7 +114,7 @@ bool timedOut(uint32_t now) {
   }
   if (stopped) {
     if (now - stoppedAt >= uploadMs) {
-      abortStream("上传超时，请重录");
+      uploadFailed("上传超时");
       return true;
     }
     return false;
@@ -189,7 +198,8 @@ bool atEnd() { return offset + settings::historyRows >= int(lines.size()); }
 
 bool active() { return phase != Idle; }
 bool reviewing() { return phase == Review; }
-bool protectedInput() { return streamOpen() || reviewing(); }
+bool retrying() { return phase == Retry; }
+bool protectedInput() { return streamOpen() || reviewing() || retrying(); }
 bool canSend() {
   return !answering && reviewing() && millis()-since < settings::draftMs && atEnd() && !tooLong;
 }
@@ -197,15 +207,18 @@ bool canSend() {
 settings::Event gesture(settings::Keys& keys, uint32_t now, bool a, bool b, bool touch, int x, int y) {
   using settings::Event;
   // Don't let a chord open Settings or become a send/cancel on release.
-  if ((a && b) || (!reviewing() && b)) {
+  const bool interactive = reviewing() || retrying();
+  if ((a && b) || (!interactive && b)) {
     keys.block();
     return Event::None;
   }
-  const Event event = keys.poll(now, a, b, reviewing() && touch, false, canSend(), x, y);
+  const Event event = keys.poll(now, a, b, reviewing() && touch, false,
+      reviewing() ? canSend() : retrying(), x, y);
   if (event == Event::LongA) return event;
   if (reviewing() && (event == Event::Confirm || event == Event::ClickB ||
       event == Event::Older || event == Event::Newer ||
       event == Event::PrevPage || event == Event::NextPage)) return event;
+  if (retrying() && event == Event::Confirm) return event;
   return Event::None;
 }
 const char* answerDraft() { return answering && reviewing() ? draft.c_str() : nullptr; }
@@ -220,6 +233,30 @@ void cancel() {
 
 void leaveSession() { reset(); }
 
+void retry() {
+  if (phase != Retry || !voice::ready()) return;
+  if (!cancelled) {
+    if (!send("audio.cancel")) {
+      message = "连接不可用";
+      sound::play(Cue::Failed);
+      return;
+    }
+    cancelled = true;
+  }
+  if (!newId('a') || !send("audio.start")) {
+    message = "连接不可用";
+    sound::play(Cue::Failed);
+    return;
+  }
+  sent = 0;
+  stopped = true;
+  lastFrame = millis() - voice::frameMs;
+  stoppedAt = millis();
+  message = "";
+  enter(Starting);
+  sound::play(Cue::Lock);
+}
+
 void start(const String& selectedTask, const String& selectedTurn, bool forAnswer) {
   if (active() || !validKey(selectedTask) || !validKey(selectedTurn)) return;
   answering = forAnswer;
@@ -230,6 +267,7 @@ void start(const String& selectedTask, const String& selectedTurn, bool forAnswe
   if (!send("audio.start")) return finish("连接不可用");
   sent = 0;
   stopped = false;
+  cancelled = false;
   lastDraw = millis();
   enter(Starting);
 }
@@ -276,15 +314,18 @@ bool poll(bool held) {
         uint8_t frame[voice::frameBytes];
         if (voice::readFrame(sent, frame)) {
           if (!transportAudio(frame, sizeof(frame))) {
-            abortStream("网络拥塞，已取消");
+            if (voice::ready()) uploadFailed("网络拥塞，请重试");
+            else abortStream("网络拥塞，已取消");
             return true;
           }
           ++sent;
-          lastFrame = gap >= 2 * voice::frameMs ? now : lastFrame + voice::frameMs;
+          // Keep the original schedule and catch up on following loops after
+          // a redraw or capture stall instead of staying permanently behind.
+          lastFrame += voice::frameMs;
         }
       }
       if (voice::ready() && sent * voice::frameSamples >= voice::samples()) {
-        if (!send("audio.end")) abortStream("网络拥塞，已取消");
+        if (!send("audio.end")) uploadFailed("网络拥塞，请重试");
         else {
           voice::clear();
           enter(Recognizing);
@@ -352,6 +393,13 @@ void draw(dial::Face& face, const char* title) {
       face.text("长按 B 发送", 0, 106, cyan, 240);
       face.text("长按 A 取消", 0, 139, muted, 200, 17);
     }
+    return;
+  }
+  if (retrying()) {
+    face.text(title, 0, -146, cyan, 206);
+    face.text(message ? message : "上传超时", 0, -50, orange, 280, 38);
+    face.text("长按 B 重试上传", 0, 4, cyan, 260);
+    face.text("长按 A 放弃", 0, 58, muted, 220, 17);
     return;
   }
   face.text(title, 0, -146, cyan, 206);

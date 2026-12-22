@@ -10,7 +10,8 @@ namespace dial { struct Face; }
 namespace dictation {
 bool active();
 bool reviewing();
-bool protectedInput();  // Recording, uploading, recognizing or reviewing a draft.
+bool retrying();
+bool protectedInput();  // Recording, uploading, recognizing, reviewing or retrying upload.
 settings::Event gesture(settings::Keys& keys, uint32_t now, bool a, bool b, bool touch, int x, int y);
 bool canSend();
 void start(const String& task, const String& turn, bool forAnswer = false);
@@ -20,6 +21,7 @@ const char* resultMessage();
 void cancel();       // Local input cannot retract an already submitted prompt.
 void leaveSession(); // Discard state when the original session is gone.
 void confirm();
+void retry();
 void scroll(settings::Event event);
 bool poll(bool held);
 bool receive(const String& id, const String& code, const String& text);
