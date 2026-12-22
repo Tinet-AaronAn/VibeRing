@@ -264,7 +264,7 @@ wheels = [
 
 [[package]]
 name = "vibering"
-version = "2.1.6"
+version = "2.1.7"
 source = { virtual = "." }
 dependencies = [
     { name = "cryptography" },

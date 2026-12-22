@@ -421,10 +421,11 @@ void protocol() {
   assert(receive(streamId, "draft", "    \n") && !reviewing());
   dictate();
   assert(receive(streamId, "draft", "abc😀") && !reviewing());
-  // The final second of draining PCM counts towards the same ten seconds.
+  // Transcription has its own deadline after audio.end; past 20 s from stop
+  // is fine while still waiting for the draft.
   now = UINT32_MAX - 1500;
   dictate();
-  now += 8999;
+  now += 34979;
   poll(false);
   assert(protectedInput() && messages.size() == 2);
   ++now;
@@ -434,7 +435,7 @@ void protocol() {
   assert(!strcmp(resultMessage(), "转写超时，请重录"));
 
   dictate();
-  now += 9000;
+  now += 34980;
   assert(receive(streamId, "draft", "late before poll") && !reviewing());
   assert(messages.size() == 3 && messages.back()["type"] == "audio.cancel");
 
@@ -481,7 +482,10 @@ void protocol() {
     poll(false);
     assert(frames == 1 && messages.size() == 1);
     assert(gesture(keys, now, false, false, true, 0, 145) == Event::None);
-    now += 5500;
+    now += 15499;
+    poll(false);
+    assert(protectedInput() && messages.size() == 1);
+    ++now;
     assert(poll(false) && !protectedInput());
   };
   drain();

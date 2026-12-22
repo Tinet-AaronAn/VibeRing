@@ -18,7 +18,10 @@ Phase phase = Idle;
 String task, turn, id, draft;
 const char* message = "";
 uint32_t since, lastDraw, lastFrame;
-constexpr uint32_t waitMs = 10000;
+constexpr uint32_t connectMs = 10000;
+constexpr uint32_t uploadMs = 20000;
+// The gateway aborts ASR at 30 s. Keep a margin so its own reply wins the race.
+constexpr uint32_t recognizeMs = 35000;
 uint32_t stoppedAt;
 bool stopped;
 size_t sent;
@@ -89,15 +92,25 @@ void abortStream(const char* status) {
   finish(send("audio.cancel") ? status : "录音已停，请重新连接");
 }
 
-// Once capture stops, ready, the remaining PCM frames and ASR share one
-// deadline. Check incoming frames too: transportLoop runs before poll().
+// Upload and transcription have separate deadlines. The upload budget starts
+// when capture stops; transcription starts once audio.end is sent.
 bool timedOut(uint32_t now) {
   if (!streamOpen()) return false;
-  if (stopped && now - stoppedAt >= waitMs) {
-    abortStream(phase == Recognizing ? "转写超时，请重录" : "上传超时，请重录");
-    return true;
+  if (phase == Recognizing) {
+    if (now - since >= recognizeMs) {
+      abortStream("转写超时，请重录");
+      return true;
+    }
+    return false;
   }
-  if (!stopped && phase == Starting && now - since >= waitMs) {
+  if (stopped) {
+    if (now - stoppedAt >= uploadMs) {
+      abortStream("上传超时，请重录");
+      return true;
+    }
+    return false;
+  }
+  if (phase == Starting && now - since >= connectMs) {
     abortStream("录音连接超时");
     return true;
   }
