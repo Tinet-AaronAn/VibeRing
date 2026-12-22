@@ -60,6 +60,7 @@ struct Row {
   char name[40]{};
   int live = -1;
   bool hidden = false;
+  uint64_t recent = 0;  // Volatile activity order; widest recent activity first.
   Observation observed;
 };
 
@@ -71,6 +72,7 @@ inline bool terminal(const companion::Task& task) {
 class Deck {
   std::vector<Row> rows;
   std::vector<size_t> visible;
+  uint64_t clock = 0;
 
   Row* find(uint64_t id) {
     for (auto& row : rows) if (row.stamp.id == id) return &row;
@@ -217,10 +219,18 @@ class Deck {
       row->observed.observe(task);
       label(row->name, task.label());
     }
-    // No server timestamps: break same-frame ties in server order. Moving a
-    // task into the protected set never moves its dial position.
+    // No server timestamps: move new tasks and tasks with a new turn, state,
+    // reply, card or activity to the front. Break same-frame ties in server
+    // order. Protection and display both follow this activity recency.
     for (int i = int(next.tasks.size()) - 1; i >= 0; --i)
-      if (updated[i]) promote(*find(key(next.tasks[i].id)));
+      if (updated[i]) {
+        Row& row = *find(key(next.tasks[i].id));
+        promote(row);
+        row.recent = ++clock;
+      }
+    std::stable_sort(rows.begin(), rows.end(), [](const Row& a, const Row& b) {
+      return a.recent > b.recent;
+    });
     trim();
     rebuild(false);
     expire(now);
@@ -228,7 +238,7 @@ class Deck {
 
   Cache cache() const {
     // Prefer protected entries, unfinished work, recent results, then
-    // tombstones. Select backwards but serialize in original dial order.
+    // tombstones. Rows are kept in recent-activity order across reboot.
     size_t counts[4]{};
     auto priority = [](const Row& r) {
       return r.stamp.rank ? 0 : !r.stamp.ended ? 1 : !r.hidden ? 2 : 3;
@@ -290,8 +300,17 @@ class Deck {
       }
       strcpy(row.name, record.name);
     }
+    // Upgrade older caches whose row order was insertion order. Among
+    // unprotected rows preserve serialized order, now already by activity.
+    std::stable_sort(next.rows.begin(), next.rows.end(), [](const Row& a, const Row& b) {
+      const uint32_t ar = a.stamp.rank, br = b.stamp.rank;
+      if (bool(ar) != bool(br)) return ar != 0;
+      return ar && ar < br;
+    });
     next.disconnect();
     if (!next.size() || ranks != (2u << next.size()) - 2) return false;
+    next.clock = next.rows.size();
+    for (size_t i = 0; i < next.rows.size(); ++i) next.rows[i].recent = next.clock - i;
     *this = std::move(next);
     return true;
   }

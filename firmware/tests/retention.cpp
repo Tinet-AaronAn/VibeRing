@@ -70,7 +70,7 @@ static void shrinkAndReconnect() {
   one.tasks[0].turn = "second-turn";
   assert(!reboot.knownTurn(one.tasks[0]));
   reboot.merge(empty, one, start + 151, label);
-  check(reboot, "abcdef");
+  check(reboot, "bacdef");
   assert(reboot.knownTurn(one.tasks[0]));
 }
 
@@ -81,9 +81,10 @@ static void deadlines() {
   deck.merge(empty, old, start, label);
   for (char id : std::string("cdefghijkl")) full.tasks.push_back(task({id}));
   deck.merge(old, full, start + 1, label);
+  check(deck, "cdefghijklab");
   old.tasks[0].reply = "late reply";
   deck.merge(full, old, start + lifetime - 1, label);
-  check(deck, "abcdefghijkl");
+  check(deck, "cdefghijklab");
   assert(deck.expire(start + lifetime));
   check(deck, "cdefghijkl");
   deck.merge(old, old, start + lifetime + 10, label);
@@ -109,16 +110,17 @@ static void recentIsNotPosition() {
   frame.tasks = {task("a", "error")};
   frame.tasks[0].turn = "new";
   deck.merge(empty, frame, now, label);
-  check(deck, "abcdefghijkl");
+  check(deck, "alkjihgfedcb");  // a was active most recently, l..b descend by age.
   assert(!deck.expire(start + lifetime));
+  check(deck, "alkjihgfedcb");
   assert(deck.expire(start + lifetime + 1));
-  check(deck, "acdefghijkl");
+  check(deck, "alkjihgfedc");
   assert(deck.expire(start + lifetime + 2));
-  check(deck, "adefghijkl");
+  check(deck, "alkjihgfed");
   assert(!deck.expire(start + 86400));
   Deck reboot;
   assert(reboot.restore(deck.cache()));
-  check(reboot, "adefghijkl");
+  check(reboot, "alkjihgfed");
 }
 
 static void activeAndPrivacy() {
@@ -194,7 +196,8 @@ static void beyondFive() {
   }
   assert(many.cache().size() == capacity && reboot.restore(many.cache()));
   reboot.merge(empty, empty, start + 10, label);
-  assert(reboot.position(key("active")) == 0 && reboot.size() == int(capacity));
+  assert(reboot.size() == int(capacity));
+  assert(reboot.position(key("active")) == int(capacity) - 1);  // Oldest activity remains last.
 }
 
 static void pendingAndReconnect() {
@@ -239,29 +242,77 @@ static void pendingAndReconnect() {
   assert(reboot.restore(deck.cache()) && !reboot.missed(t, true));
 }
 
-static void appendAfterOldFirstPage() {
+static void recentFirstAcrossPages() {
   Deck deck;
   Projection before, after;
   std::string ids;
   for (char id : std::string("abcdefghij")) {
-    ids += id;
-    after.tasks = {task({id})}; // Even a snapshot with only the newest task.
+    ids = std::string(1, id) + ids;
+    after.tasks = {task({id})};  // Even a snapshot with only the newest task.
     deck.merge(before, after, start + ids.size() * (lifetime + 1), label);
     check(deck, ids);
     assert(deck.pages() == (ids.size() <= 5 ? 1 : 2));
+    assert(deck.position(key("a")) == int(ids.size()) - 1);
     before = after;
   }
   Deck reboot;
   assert(reboot.restore(deck.cache()));
   check(reboot, ids);
-  assert(reboot.pages() == 2 && reboot.at(5)->live == -1);
+  assert(reboot.pages() == 2 && reboot.at(5)->live < 0);
   LegacyCache invalid{};
   invalid.stamps[0] = {key("x"), key("turn"), start, 6};
   assert(!reboot.restore(invalid));
 }
 
+static void activityOrder() {
+  Deck deck;
+  Projection before, after, empty;
+  for (char id : std::string("abcdef")) before.tasks.push_back(task({id}, "running"));
+  deck.merge(empty, before, start, label);
+  check(deck, "abcdef");  // One frame keeps server order.
+  auto reshuffled = before;
+  std::reverse(reshuffled.tasks.begin(), reshuffled.tasks.end());
+  deck.merge(before, reshuffled, start + 1, label);
+  check(deck, "abcdef");  // Repeated content in another wire order does not churn.
+  before = reshuffled;
+  after = before;
+  for (auto& t : after.tasks) if (t.id == "c") t.turn = "second";
+  deck.merge(before, after, start + 2, label);
+  check(deck, "cabdef");
+  before = after;
+  after = before;
+  for (auto& t : after.tasks) if (t.id == "e") t.reply = "new reply";
+  deck.merge(before, after, start + 3, label);
+  check(deck, "ecabdf");
+  before = after;
+  after = before;
+  for (auto& t : after.tasks) {
+    if (t.id == "b" || t.id == "c") t.turn += "-next";
+  }
+  deck.merge(before, after, start + 4, label);
+  check(deck, "cbeadf");  // Same-frame ties follow current wire order: c before b.
+  before = after;
+  after = before;
+  for (auto& t : after.tasks) if (t.id == "d") t.state = "done";
+  deck.merge(before, after, start + 5, label);
+  check(deck, "dcbeaf");
+  before = after;
+  after = before;
+  for (auto& t : after.tasks) if (t.id == "f") t.activity = {"tool activity"};
+  deck.merge(before, after, start + 6, label);
+  check(deck, "fdcbea");
+  Deck reboot;
+  assert(reboot.restore(deck.cache()));
+  check(reboot, "fdcbea");
+  auto next = before;
+  for (auto& t : next.tasks) if (t.id == "a") t.turn = "after-reboot";
+  reboot.merge(empty, next, start + 7, label);
+  check(reboot, "afdcbe");
+}
+
 int main() {
-  appendAfterOldFirstPage();
+  recentFirstAcrossPages();
+  activityOrder();
   shrinkAndReconnect();
   deadlines();
   recentIsNotPosition();
