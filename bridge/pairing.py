@@ -177,8 +177,8 @@ def photo(directory, port, action, path=None):
         prepared, checksum = images.prepare(path)
     with _serial(port) as device:
         status = _status(device)
-        if not status["configured"]:
-            raise ValueError("请先完成 USB 初始化")
+        if not (status["configured"] or status.get("local")):
+            raise ValueError("手表尚未初始化，请先在手表上完成初始化，或通过 USB 初始化")
         if action == "info":
             result = exchange(device, {"type": "photoInfo"}, "photoInfo", 5)
             print(f"照片：{'已设置' if result.get('present') else '未设置'}，"

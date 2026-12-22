@@ -77,7 +77,7 @@ uvx --from esptool==5.7.0 esptool --chip esp32s3 -p "$PORT" write-flash 0x0 fact
 1. 在表上按住 A+B 约 0.8 秒，进入「连接 → Wi-Fi 管理」，连接能访问 Zenava Harness 的 2.4 GHz 网络。
 2. 在「连接」页申请配对码，在工作台「设置 → Zenava → 伴随设备 → 添加设备」输入短码。表上显示「已绑定」「Zenava 在线」后即可拔线使用。
 
-想用电脑查看或整理已保存的网络、通过 USB 设置唤醒照片时，再按 [USB 初始化指南](https://github.com/Tinet-AaronAn/VibeRing/blob/HEAD/docs/desktop-install.md)操作。手表已绑定账号时需先在表上解除绑定。2.1.0 及更早的固件显示「请先完成 USB 初始化」时，仍需先完成这一步。
+想用电脑查看或整理已保存的网络时，再按 [USB 初始化指南](https://github.com/Tinet-AaronAn/VibeRing/blob/HEAD/docs/desktop-install.md)操作。手表已绑定账号时需先在表上解除绑定。2.1.3 及更早的固件通过 USB 设置唤醒照片前仍需完成 USB 初始化；2.1.4 起可直接使用 `bridge photo`。
 
 ## 遇到问题
 

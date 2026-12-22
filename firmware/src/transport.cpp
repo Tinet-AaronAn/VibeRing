@@ -416,8 +416,8 @@ bool command(size_t len) {
                       photo::ready() ? "true" : "false", unsigned(photo::width),
                       unsigned(photo::height), unsigned(photo::payloadSize),
                       unsigned(photo::formatRgb565), unsigned(photo::activeCrc()));
-    } else if (!managed && photoEdit(*doc)) {
-        return false;  // USB photo edits stay limited to USB-initialized watches
+    } else if (!configured && photoEdit(*doc)) {
+        return false;  // USB photo edits need a management identity, USB or watch-created
     } else if ((*doc)["type"] == "photoBegin" && doc->size() == 3 &&
                (*doc)["length"].is<uint32_t>() && (*doc)["crc32"].is<uint32_t>()) {
         const uint32_t length = (*doc)["length"].as<uint32_t>();

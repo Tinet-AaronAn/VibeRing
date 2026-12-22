@@ -97,6 +97,29 @@ class PhotoCommandTests(unittest.TestCase):
         self.assertEqual(self.sent[-1], {"type": "photoCommit"})
         self.assertEqual(len([r for r in self.sent if r["type"] == "photoChunk"]), 189)
 
+    def test_watch_created_identity_can_use_usb_photo(self):
+        # 2.1.2+ watch initialized on the watch itself: local key, no computer key.
+        self.status = dict(type="status", configured=False, local=True, wifi=True, online=True, bound=True)
+        source = Path(self.enterContext(tempfile.TemporaryDirectory())) / "me.png"
+        source.write_bytes(image_bytes((512, 512)))
+        with patch("bridge.pairing.exchange", side_effect=self.exchange), \
+                patch("builtins.print") as output:
+            pairing.photo(self.home, "COM3", "set", str(source))
+            self.assertIn("2 秒", output.call_args.args[0])
+        self.assertEqual(self.sent[-1], {"type": "photoCommit"})
+
+    def test_uninitialized_watch_still_rejected(self):
+        for status in (
+            dict(type="status", configured=False, wifi=False, online=False, bound=False),
+            dict(type="status", configured=False, local=False, wifi=False, online=False, bound=False),
+        ):
+            self.status = status
+            self.sent = []
+            with self.subTest(status=status), patch("bridge.pairing.exchange", side_effect=self.exchange), \
+                    self.assertRaisesRegex(ValueError, "初始化"):
+                pairing.photo(self.home, "COM3", "info")
+            self.assertEqual(self.sent, [{"type": "status"}])
+
     def test_clear_and_invalid_argument(self):
         with patch("bridge.pairing.exchange", side_effect=self.exchange):
             pairing.photo(self.home, "COM3", "clear")
