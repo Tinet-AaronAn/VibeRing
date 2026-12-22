@@ -44,6 +44,7 @@ constexpr Box menuBack = {0, 143, 184, 56, 28};
 constexpr Box historyBack = {0, 142, 166, 52, 26};
 inline Box menuRow(int rows, int i) {
   if (rows == 4) return {0, -61 + 48*i, 292, 44, 19};
+  if (rows == 5) return {0, -66 + 35*i, 292, 32, 16};
   return {0, rows == 1 ? 16 : -46 + 64*i, 300, 54, 20};
 }
 constexpr Box hubBack = {0, 54, 116, 46, 23};

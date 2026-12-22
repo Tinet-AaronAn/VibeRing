@@ -7,7 +7,9 @@
   <img src="docs/images/v2.0.4/choice.png" width="290" alt="点开待办：选中 CSV 文件，等待长按 B 确认">
 </p>
 
-**开发固件 v2.0.8** · [图文使用指南](docs/介绍.md) · [圆弧动效演示](docs/images/v2.0.4/tasks.gif) · [Wi-Fi 与热点](docs/wifi.md) · [交互设计](docs/interaction-design.md)
+**开发固件 v2.1.0** · [图文使用指南](docs/介绍.md) · [圆弧动效演示](docs/images/v2.0.4/tasks.gif) · [Wi-Fi 与热点](docs/wifi.md) · [交互设计](docs/interaction-design.md)
+
+绑定 VibeRing 时可在工作台上传本人识别照片；息屏后主动亮屏会先显示照片 2 秒，再进入任务首页。也可通过 USB 运行 `uv run --locked python -m bridge photo <PORT> set <照片>` 更新照片。
 
 截图由固件原生绘制代码生成，使用虚构的会话和网络数据。实际设备绑定当前部署下的个人云端主会话，不限于一个项目。确认审批、答题和发送续问都会影响真实会话。
 

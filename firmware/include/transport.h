@@ -14,7 +14,7 @@ struct DisplayStatus {
     uint32_t timeoutSeconds;
     bool powerKeyGuard;
     uint8_t cachedSlots;
-    bool vibration, allMessages;
+    bool vibration, allMessages, photoReady, wakePhoto;
     uint16_t vibrationMs;
     uint8_t brightness, voiceSlots, previewSlots;
     uint32_t messageWakes, messageBuzzes, motorErrors;

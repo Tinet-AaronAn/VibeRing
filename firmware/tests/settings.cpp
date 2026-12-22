@@ -444,7 +444,7 @@ int main() {
         assert(menu.onDaily() == (i == settings::Yesterday));
         assert(menu.row == 0 && menu.rows() >= 1 && menu.rows() <= 5);
         if (i == settings::Connection) assert(menu.rows() == settings::wifiRow + 1);
-        if (i == settings::Display) assert(menu.rows() == 4);
+        if (i == settings::Display) assert(menu.rows() == 5);
         if (i == settings::Alerts) assert(menu.rows() == 4);
         if (i == settings::Diagnostics) assert(menu.rows() == 4 && menu.onUpdate());
         for (int j = 0; j < menu.rows(); ++j) {

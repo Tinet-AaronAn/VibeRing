@@ -6,6 +6,7 @@
 #include <Preferences.h>
 #include <WiFi.h>
 #include "ota.h"
+#include "photo.h"
 #include "zenava_auth.h"
 #include "zenava_socket.h"
 #include <esp_wifi.h>
@@ -354,7 +355,7 @@ bool command(size_t len) {
                       "\"phase\":\"%s\",\"wl\":%d,\"reason\":%d,\"attempts\":%u,"
                       "\"snapshots\":%u,\"uptime\":%u,\"cachedSlots\":%u,"
                       "\"rssi\":%d,\"authStage\":\"%s\",\"authHttp\":%d,\"accessRestricted\":%s,"
-                      "\"wifiCapable\":true,\"wifiUi\":true,\"bound\":%s,\"link\":\"%s\"}\n",
+                      "\"photo\":%s,\"wakePhoto\":%s,\"wifiCapable\":true,\"wifiUi\":true,\"bound\":%s,\"link\":\"%s\"}\n",
                       VIBERING_VERSION, configured ? "true" : "false",
                       transportWifi() ? "true" : "false",
                       transportOnline() ? "true" : "false",
@@ -369,10 +370,49 @@ bool command(size_t len) {
                       unsigned(snapshots.load()), unsigned(millis()/1000),
                       unsigned(display.cachedSlots), transportRssi(), refused ? "handshake" : auth.stage(),
                       refused ? refused : auth.http, (refused || auth.restricted) ? "true" : "false",
+                      display.photoReady ? "true" : "false", display.wakePhoto ? "true" : "false",
                       zenava::bound() ? "true" : "false",
                       transportOnline() ? "zenava" : "offline");
     } else if (!ready) {
         return false;
+    } else if ((*doc)["type"] == "photoInfo" && doc->size() == 1) {
+        Serial.printf("{\"type\":\"photoInfo\",\"present\":%s,\"width\":%u,\"height\":%u,"
+                      "\"bytes\":%u,\"format\":%u,\"crc32\":%u}\n",
+                      photo::ready() ? "true" : "false", unsigned(photo::width),
+                      unsigned(photo::height), unsigned(photo::payloadSize),
+                      unsigned(photo::formatRgb565), unsigned(photo::activeCrc()));
+    } else if (!configured) {
+        return false;
+    } else if ((*doc)["type"] == "photoBegin" && doc->size() == 3 &&
+               (*doc)["length"].is<uint32_t>() && (*doc)["crc32"].is<uint32_t>()) {
+        const uint32_t length = (*doc)["length"].as<uint32_t>();
+        const uint32_t crc = (*doc)["crc32"].as<uint32_t>();
+        if (!photo::uploadBegin(length, crc)) return false;
+        Serial.printf("{\"type\":\"photoReady\",\"chunk\":2304,\"bytes\":%u}\n",
+                      unsigned(photo::payloadSize));
+    } else if ((*doc)["type"] == "photoChunk" && doc->size() == 3 &&
+               (*doc)["offset"].is<uint32_t>() && (*doc)["data"].is<const char*>()) {
+        const char* encoded = (*doc)["data"].as<const char*>();
+        const size_t encodedLength = strlen(encoded);
+        if (encodedLength == 0 || encodedLength > 3200) return false;
+        uint8_t decoded[2400];
+        size_t decodedLength = 0;
+        if (mbedtls_base64_decode(decoded, sizeof(decoded), &decodedLength,
+                                  reinterpret_cast<const uint8_t*>(encoded), encodedLength) != 0 ||
+            !decodedLength || !photo::uploadChunk((*doc)["offset"].as<uint32_t>(), decoded, decodedLength))
+            return false;
+        Serial.printf("{\"type\":\"photoChunk\",\"received\":%u}\n",
+                      unsigned(photo::uploadReceived()));
+    } else if ((*doc)["type"] == "photoCommit" && doc->size() == 1) {
+        if (!photo::uploadCommit()) return false;
+        Serial.printf("{\"type\":\"photoSaved\",\"bytes\":%u,\"crc32\":%u}\n",
+                      unsigned(photo::payloadSize), unsigned(photo::activeCrc()));
+    } else if ((*doc)["type"] == "photoAbort" && doc->size() == 1) {
+        photo::uploadAbort();
+        Serial.println("{\"type\":\"photoAborted\"}");
+    } else if ((*doc)["type"] == "photoClear" && doc->size() == 1) {
+        if (!photo::clear()) return false;
+        Serial.println("{\"type\":\"photoCleared\"}");
     } else if ((*doc)["type"] == "wifiChallenge" && doc->size() == 1) {
         if (!wifiReady) return false;
         esp_fill_random(challenge, sizeof(challenge));

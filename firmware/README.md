@@ -1,4 +1,4 @@
-# VibeRing v2.0.8 固件
+# VibeRing v2.1.0 固件
 
 每次交付新的固件改动（包括本地真机测试）都要先递增版本号，默认升补丁位，同步 `pyproject.toml` 和 `uv.lock` 后重新构建。刷写后通过 USB 回读 `version`，确认与本次构建一致。
 
@@ -48,6 +48,10 @@ make test
 **OTA 之后不要假定活动分区仍在 `0x10000`。** 先核对分区表、当前启动槽和镜像大小。不能确定时优先使用表端更新。保留配置需要保留原 NVS 分区和 USB 管理身份，不要整片擦除。
 
 首次从旧架构迁移时，只保留原配网记录中的 Wi-Fi 列表、首选项和 USB 管理密钥，清除旧首页标签、旧服务地址与选路。此迁移单向执行，刷回旧应用不能恢复旧配置。
+
+## 唤醒照片
+
+`photo.h` 定义 466×466 RGB565 小端格式、64 字节头、CRC32 和双槽存储；`photo.cpp` 使用现有 `spiffs` 数据分区（3.375 MiB，槽位各 512 KiB），不修改分区表。`make test` 运行 `tests/photo.cpp` 验证 CRC、损坏回退和 2 秒状态机。桌面工具 `uv run --locked python -m bridge photo <PORT> set <图片>` 支持 JPEG/PNG/WebP、≤8 MiB、边长 256–4096，自动裁切缩放后分块上传。绑定 VibeRing 时工作台也要求上传同规格照片，并通过 WSS 的 `welcome.photoRev` 与 `photo.get` 同步。
 
 ## 刷写后验证
 

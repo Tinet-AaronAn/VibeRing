@@ -21,7 +21,7 @@ class NotConfigured(ValueError):
 def exchange(device, request, expected, seconds):
     deadline = time.monotonic() + seconds
     ask_again = 0
-    probe = request["type"] in ("wifiChallenge", "wifi", "pair")
+    probe = request["type"] in ("wifiChallenge", "wifi", "pair", "photoBegin", "photoChunk", "photoCommit", "photoClear")
     partial = b""
     while time.monotonic() < deadline:
         if time.monotonic() >= ask_again:
@@ -59,7 +59,8 @@ def _status(device):
     if not all(type(status.get(k)) is bool for k in ("configured", "wifi", "online", "bound")):
         raise ValueError("无法确认手表状态，请检查 USB 端口并更新至 VibeRing 2.0 固件")
     flags = ("configured", "wifi", "online", "bound", "wifiCapable", "wifiUi",
-             "screenOff", "powerKeyGuard", "vibration", "allMessages", "accessRestricted")
+             "screenOff", "powerKeyGuard", "vibration", "allMessages", "accessRestricted",
+             "photo", "wakePhoto")
     numbers = ("screenOffSeconds", "cachedSlots", "brightness", "vibrationMs", "messageWakes",
                "messageBuzzes", "motorErrors", "previewSlots", "voiceSlots", "wl", "reason", "attempts",
                "snapshots", "uptime", "rssi", "authHttp")
@@ -156,6 +157,48 @@ def pair(directory, port):
             raise ValueError("手表已初始化，请在手表上管理 Wi-Fi")
         print(f"仅在确认 {port} 是自己的手表后继续。初始化只写入 USB 管理密钥，不发送 Wi-Fi 名称或密码。")
         exchange(device, dict(type="pair", token=usb_token(directory, create=True)), "paired", 12)
+
+
+def photo(directory, port, action, path=None):
+    import base64
+    import zlib
+    from . import photo as images
+    if action == "set" and not path:
+        raise ValueError("请指定要上传的照片文件路径")
+    if action != "set" and path:
+        raise ValueError("只有 set 接受照片文件")
+    prepared = None
+    if action == "set":
+        prepared, checksum = images.prepare(path)
+    with _serial(port) as device:
+        status = _status(device)
+        if not status["configured"]:
+            raise ValueError("请先完成 USB 初始化")
+        if action == "info":
+            result = exchange(device, {"type": "photoInfo"}, "photoInfo", 5)
+            print(f"照片：{'已设置' if result.get('present') else '未设置'}，"
+                  f"{result.get('width')}×{result.get('height')}，{result.get('bytes')} 字节")
+            return
+        if action == "clear":
+            exchange(device, {"type": "photoClear"}, "photoCleared", 8)
+            print("已清除手表上的唤醒照片。")
+            return
+        data, checksum = prepared, zlib.crc32(prepared) & 0xffffffff
+        exchange(device, {"type": "photoBegin", "length": len(data), "crc32": checksum},
+                 "photoReady", 10)
+        for offset in range(0, len(data), images.CHUNK_BYTES):
+            piece = data[offset:offset + images.CHUNK_BYTES]
+            result = exchange(device, {
+                "type": "photoChunk", "offset": offset,
+                "data": base64.b64encode(piece).decode("ascii"),
+            }, "photoChunk", 8)
+            if result.get("received") != offset + len(piece):
+                exchange(device, {"type": "photoAbort"}, "photoAborted", 3)
+                raise ValueError("手表照片接收偏移不一致，已取消上传")
+        result = exchange(device, {"type": "photoCommit"}, "photoSaved", 12)
+        if result.get("crc32") != checksum:
+            raise ValueError("手表照片校验值不一致，请重试")
+        print("唤醒照片已上传，息屏后再次亮屏会先显示 2 秒。")
 
 
 def usb(directory, port, action):

@@ -12,6 +12,7 @@
 #include "motion.h"
 #include "dictation.h"
 #include "ota.h"
+#include "photo.h"
 #include "settings.h"
 #include "sound_events.h"
 #include "transport.h"
@@ -60,13 +61,16 @@ settings::Pulse messagePulse, testPulse;
 uint32_t messageWakes = 0, messageBuzzes = 0, motorErrors = 0;
 Preferences uiPrefs;
 enum Option { Brightness, DimTime, ScreenOff, Animation, Vibration, Hidden, AllMessages, BuzzTime,
-              SoundMode, Volume, Options };
+              SoundMode, Volume, WakePhoto, Options };
 constexpr const char* optionKeys[] = {"brightness", "dim", "off", "motion", "buzz", "private", "buzzAll",
-                                      "buzzTime", "sound", "volume"};
+                                      "buzzTime", "sound", "volume", "wakePhoto"};
 constexpr uint8_t brightnessLevels[] = {72, 142, 220};
 constexpr uint32_t dimTimes[] = {motion::idleMs, 30000, 60000};
 uint8_t values[Options] = {1, 0, settings::defaultOffTime, 1, 1, 0, 1, settings::defaultBuzzTime,
-                           sound::Full, sound::defaultVolume};
+                           sound::Full, sound::defaultVolume, 1};
+photo::Splash wakeSplash;
+bool photoSyncing = false;
+uint32_t photoSyncOffset = 0;
 int choices(int option) {
   if (option == ScreenOff) return settings::offChoices;
   if (option == BuzzTime) return settings::buzzChoices;
@@ -212,6 +216,8 @@ void finish(const char* message, Cue cue = Cue::Failed) {
 
 void invalidate() {
   const bool uncertain = receipt.pending() || dictation::directPending();
+  photo::uploadAbort();
+  photoSyncing = false;
   dictation::leaveSession();
   if (session.synced && session.caps.preview && !values[Hidden]) resuming = true;
   session = {};
@@ -615,7 +621,7 @@ void orbit(uint32_t now, bool animate) {
 }
 
 constexpr const char* options[] = {"亮度", "闲置降亮", "自动熄屏", "动效", "震动", "隐藏任务内容",
-                                   "所有消息", "震动时长", "声音", "音量"};
+                                   "所有消息", "震动时长", "声音", "音量", "唤醒照片"};
 const char* menuError = nullptr;
 
 const char* linkState() { return transportStatus().title; }
@@ -626,6 +632,10 @@ int menuOption(int row) {
     return rows[row];
   }
   if (menu.section == settings::Privacy) return Hidden;
+  if (menu.section == settings::Display) {
+    constexpr int rows[] = {Brightness, DimTime, ScreenOff, Animation, WakePhoto};
+    return rows[row];
+  }
   return row;
 }
 
@@ -776,6 +786,25 @@ void render(uint32_t now) {
   static uint32_t lastFrame = 0, lastWave = 0;
   const uint32_t powerMs = powerKey.duration(now);
   const bool powerPrompt = shuttingDown || powerMs >= 400;
+  static bool splashDrawn = false;
+  const bool splashNow = wakeSplash.showing(now) && photo::ready() && !powerPrompt;
+  if (splashNow) {
+    const auto* image = photo::pixels();
+    if (image && (dirty || !splashDrawn)) {
+      if (buffered) {
+        frame.pushImage(0, 0, cx*2, cy*2, image);
+        frame.pushSprite(&lcd, 0, 0);
+      } else {
+        lcd.startWrite();
+        lcd.pushImage(0, 0, cx*2, cy*2, image);
+        lcd.endWrite();
+      }
+      splashDrawn = true;
+      dirty = false;
+    }
+    return;
+  }
+  splashDrawn = false;
   if (powerPrompt && !shuttingDown && now-lastFrame >= 50) dirty = true;
   if (menu.open && menu.section == settings::Connection && now-lastFrame >= 1000) dirty = true;
   if (menu.open && menu.section == settings::Diagnostics && now-lastFrame >= 250) dirty = true;
@@ -1105,6 +1134,7 @@ void input(uint32_t now) {
   const bool capturing = dictation::protectedInput() && !dictation::reviewing();
   const auto change = screen.update(now, offMs(), interaction || updating || capturing, notify || showDaily);
   if (change == settings::Screen::Sleep) {
+    wakeSplash.skip();
     dictation::cancel();
     wifi_panel::close();
     keys.drain();
@@ -1119,6 +1149,7 @@ void input(uint32_t now) {
     keys.drain();  // Single keys only wake. A+B can continue into settings.
     lcd.wakeup();
     if (notify) ++messageWakes;
+    if (interaction && values[WakePhoto] && photo::ready()) wakeSplash.start(now);
   }
   if (notify || change == settings::Screen::Wake) {
     lcd.setBrightness(brightnessLevels[values[Brightness]]);
@@ -1171,6 +1202,12 @@ void input(uint32_t now) {
   dirty |= confirming != keys.confirming() || recordingHold != keys.recordingHold() ||
            center != keys.centerHold();
   if (event == Event::None) return;
+  if (wakeSplash.showing(now)) {
+    wakeSplash.skip();
+    keys.block();
+    dirty = true;
+    return;
+  }
   if (dictation::protectedInput()) {
     if (event == Event::LongA) {
       dictation::cancel();
@@ -1344,6 +1381,8 @@ DisplayStatus displayStatus() {
   out.powerKeyGuard = powerKeyEnabled;
   out.vibration = values[Vibration];
   out.allMessages = values[AllMessages];
+  out.wakePhoto = values[WakePhoto];
+  out.photoReady = photo::ready();
   out.vibrationMs = settings::buzzTimes[values[BuzzTime]];
   out.brightness = screen.asleep ? 0 : lcd.getBrightness();
   out.cachedSlots = cachedSlots;
@@ -1364,6 +1403,28 @@ void onCompanionScopeReset() {
   clearHome();
 }
 
+void abortPhotoSync() {
+  photo::uploadAbort();
+  photoSyncing = false;
+}
+
+void requestPhotoChunk() {
+  char request[128];
+  snprintf(request, sizeof(request),
+           "{\"type\":\"photo.get\",\"id\":\"photo-%u\",\"offset\":%u}",
+           unsigned(photoSyncOffset), unsigned(photoSyncOffset));
+  if (!transportSend(request)) abortPhotoSync();
+}
+
+void startPhotoSync() {
+  abortPhotoSync();
+  if (!session.photoRev || session.photoRev == photo::activeCrc()) return;
+  if (!photo::uploadBegin(photo::payloadSize, session.photoRev)) return;
+  photoSyncing = true;
+  photoSyncOffset = 0;
+  requestPhotoChunk();
+}
+
 bool onCompanionMessage(const String& text) {
   JsonDocument doc;
   if (!deserializeJson(doc, text) && doc.is<JsonObject>()) {
@@ -1373,7 +1434,33 @@ bool onCompanionMessage(const String& text) {
       invalidate();
       const bool ok = session.welcome(root);
       if (!session.caps.preview) clearHome();
+      if (ok) startPhotoSync();
       return ok;
+    }
+    if (type == "photo.chunk") {
+      if (!photoSyncing || !photo::uploadActive() || !root["offset"].is<uint32_t>() ||
+          !root["data"].is<const char*>()) {
+        abortPhotoSync();
+        return true;
+      }
+      const char* data = root["data"].as<const char*>();
+      if (!photo::uploadBase64(root["offset"].as<uint32_t>(), data, strlen(data))) {
+        abortPhotoSync();
+        return true;
+      }
+      if (photo::uploadReceived() == photo::payloadSize) {
+        photo::uploadCommit();
+        photoSyncing = false;
+        dirty = true;
+      } else {
+        photoSyncOffset = photo::uploadReceived();
+        requestPhotoChunk();
+      }
+      return true;
+    }
+    if (type == "photo.error") {
+      abortPhotoSync();
+      return true;
     }
     if (type == "ack" && available()) receiveAck(root);
     if (type != "snapshot" || snapshot(root)) return true;
@@ -1400,6 +1487,7 @@ void setup() {
   buffered = psramFound() && frame.createSprite(lcd.width(), lcd.height());
   if (buffered) surface = &frame;
   face.init(*surface, captionData, bodyData, titleData);
+  photo::begin();
   transportBegin();
   restoreHome();
   launchAt = screen.activeAt = millis();
@@ -1416,6 +1504,10 @@ void loop() {
   static bool wasBound = false, wasConfigured = false;
   const bool bound = zenava::bound(), configured = transportConfigured();
   if (bound != wasBound || configured != wasConfigured) dirty = true;
+  if (!bound && wasBound) {
+    photo::clear();
+    wakeSplash.skip();
+  }
   if (!bound && (wasBound || cachedSlots || deck.size())) clearHome();
   wasBound = bound;
   wasConfigured = configured;
@@ -1477,6 +1569,7 @@ void loop() {
     dirty = true;
   }
   feedback(millis());
+  if (wakeSplash.expire(millis())) dirty = true;
   if (!screen.asleep) render(millis());
   delay(screen.asleep ? 15 : 5);
 }

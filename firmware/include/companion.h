@@ -264,6 +264,7 @@ struct Projection {
   std::vector<Task> tasks;
   uint64_t rev = 0;
   bool synced = false;
+  uint32_t photoRev = 0;  // CRC32 of the owner photo, when the workbench has one.
 
   int pages() const { return (int(tasks.size()) + pageSize - 1) / pageSize; }
   int find(const std::string& id) const {
@@ -272,9 +273,12 @@ struct Projection {
   }
   bool welcome(JsonObjectConst root) {
     *this = {};
-    if (caps.negotiate(root)) return true;
-    caps = {};
-    return false;
+    if (!caps.negotiate(root)) {
+      caps = {};
+      return false;
+    }
+    if (root["photoRev"].is<uint32_t>()) photoRev = root["photoRev"].as<uint32_t>();
+    return true;
   }
 
   // Parse into a candidate so malformed or partial frames can never expose a

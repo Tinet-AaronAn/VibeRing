@@ -2,7 +2,7 @@
 
 以[部署方的伴随设备接入协议 v1](https://zenava-harness-dev.hs-sh.tinetcloud.com/doc/contributing/companion-protocol.html)为准。设备类型是 `vibering`。账号授权覆盖本部署个人云端当前加载的主会话，不按项目隔离。本文说明设备实现范围，不替代网关契约。
 
-**适用固件：v2.0.4。** 协议版本仍为 v1。界面行为见[交互设计](interaction-design.md)，USB 状态字段见[诊断顺序](INTERNAL_README.md#usb-诊断顺序)。文中界面为原生绘制的测试样例，不代表真实账号授权或已发布的镜像。
+**适用固件：v2.1.0。** 协议版本仍为 v1。界面行为见[交互设计](interaction-design.md)，USB 状态字段见[诊断顺序](INTERNAL_README.md#usb-诊断顺序)。文中界面为原生绘制的测试样例，不代表真实账号授权或已发布的镜像。
 
 ## 授权与连接
 
@@ -38,6 +38,19 @@
 - 普通问题使用 `answer`，提交题目 ID 与原始选项标签。支持快捷单选、分页、多选、多题、语音自填和明确跳过，详见[扩展约定](#普通提问扩展)。专用授权卡仍在工作台处理。返回或断线不代表跳过或同意。
 - 语音通过 `audio.start` 开启，收到 `ready` 才能发音频。二进制帧为 640 字节、16 kHz、16 位小端单声道 PCM，最多 1500 帧。`audio.end` 返回的 `draft` 不是指令。用户核对后用新命令 ID 向原 `task`、`turn` 发送 `prompt`。
 - 写入没有明确回执时，4 秒后用原命令 ID 发送 `result` 查询；不修改 ID 重发指令。`accepted` 和 `queued` 不代表任务执行成功。发生 `stale` 时请求新快照，未知结果在工作台核实。
+
+### 主人唤醒照片
+
+绑定 VibeRing 时，工作台在 `POST /api/companions` 的 `decide` 请求中要求携带 `photo`：466×466 RGB565 小端原始位图的规范 Base64，解码后固定 434312 字节，CRC32 为 IEEE 结果。非法照片返回 `invalid_photo`，VibeRing 未上传返回 `photo_required`。其他客户端（模拟表）可不带照片。
+
+存在照片时，`welcome` 顶层增加 `photoRev`（照片 CRC32，无符号整数）。表端本地照片 CRC 与之不同时，按 `photo.get` / `photo.chunk` / `photo.error` 逐块拉取：
+
+- `photo.get`：`{"type":"photo.get","id":"photo-0","offset":0}`，id 符合通用标识限制，offset 为已接收字节数。
+- `photo.chunk`：返回同 id、offset、total=434312、crc 和 `data`（最多 16384 字节原始数据的 Base64，约 22 KiB JSON）。
+- 表端按 offset 顺序解码写入 PSRAM 暂存，累计校验 CRC32；完整后先写非活动槽并回读校验，再发布头部，最后替换内存中的显示图。任何失败丢弃暂存，保留原照片。
+- `photo.error` 的 code 为 `invalid` 或 `missing`，表端停止本次同步。缺少 `photoRev` 时保留本地照片；解绑时清除本地照片。
+
+照片同步不占用 caps，不影响快照、续问、审批、答题和语音。表端 USB 工具仍可用 `photoInfo`、`photoBegin`、`photoChunk`、`photoCommit`、`photoAbort`、`photoClear` 更新同一存储，分块为 2304 字节原始数据，Base64 放在单行 JSON 中。
 
 ### 普通提问扩展
 

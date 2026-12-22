@@ -4,7 +4,7 @@ USB := uv run --locked python -m bridge
 JSON := firmware/.pio/libdeps/m5stack-stopwatch/ArduinoJson/src
 HOST_CASES := $(filter-out firmware/tests/face.cpp firmware/tests/wifi_panel.cpp firmware/tests/zenava_storage.cpp,$(wildcard firmware/tests/*.cpp))
 
-.PHONY: test firmware pair status unpair wifi-gui wifi-list wifi-prefer wifi-remove
+.PHONY: test firmware pair status unpair wifi-gui wifi-list wifi-prefer wifi-remove photo-info photo-set photo-clear
 test:
 	uv run --locked python -m unittest discover -s tests -v
 	@test -f $(JSON)/ArduinoJson.h || { echo "请先用 make firmware 安装固件依赖"; exit 1; }
@@ -47,3 +47,9 @@ wifi-list:
 
 wifi-prefer wifi-remove:
 	$(USB) wifi "$(PORT)" $(@:wifi-%=%) "$(INDEX)"
+
+photo-info photo-clear:
+	$(USB) photo "$(PORT)" $(@:photo-%=%)
+
+photo-set:
+	$(USB) photo "$(PORT)" set "$(FILE)"

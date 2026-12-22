@@ -19,7 +19,7 @@ class InstallerTests(unittest.TestCase):
         lock = tomllib.loads((ROOT / "uv.lock").read_text(encoding="utf-8"))
         locked = next(p for p in lock["package"] if p["name"] == project["name"])
         self.assertEqual(project["version"], locked["version"])
-        self.assertEqual(project["dependencies"], ["cryptography>=45,<49", "pyserial==3.5"])
+        self.assertEqual(project["dependencies"], ["cryptography>=45,<49", "pyserial==3.5", "pillow>=11,<13"])
         for script, launcher, port in ((MAC, "WiFi.command", "/dev/cu.usbmodem101"),
                                        (WINDOWS, "WiFi.cmd", "COM3")):
             text = script.read_text(encoding="utf-8-sig")

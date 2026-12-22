@@ -272,6 +272,7 @@ struct Menu {
 
     int rows() const {
         if (section == Connection) return wifiRow + 1;
+        if (section == Display) return 5;
         return section == Privacy || section == Yesterday ? 1 : 4;
     }
     bool onDaily() const { return open && inside && section == Yesterday; }

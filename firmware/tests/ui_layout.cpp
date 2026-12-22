@@ -37,7 +37,7 @@ int main() {
         if (reading) assert(reading == 1 && r2 < 192*192);
       }
       int displayRows = 0;
-      for (int i = 0; i < 4; ++i) displayRows += menuRow(4, i).contains(x, y);
+      for (int i = 0; i < 5; ++i) displayRows += menuRow(5, i).contains(x, y);
       if (displayRows) assert(displayRows == 1 && !menuBack.contains(x, y) && r2 < 192*192);
       int controls = 0;
       for (auto b : connectionControls) controls += b.contains(x, y);

@@ -112,8 +112,9 @@ int main() {
     assert(!model.welcome(parse(json).as<JsonObjectConst>()));
     assert(!model.caps.status);
   }
-  const auto minimal = parse(R"({"v":1,"caps":["status","future"]})");
+  const auto minimal = parse(R"({"v":1,"caps":["status","future"],"photoRev":123})");
   assert(model.welcome(minimal.as<JsonObjectConst>()));
+  assert(model.photoRev == 123);
   assert(!model.synced && !model.obsolete(empty.as<JsonObjectConst>()));
   assert(model.snapshot(empty.as<JsonObjectConst>(), fits, advance));
   assert(model.synced && model.tasks.empty() && model.obsolete(empty.as<JsonObjectConst>()));
@@ -134,6 +135,7 @@ int main() {
   assert(model.obsolete(frame.as<JsonObjectConst>()) && model.obsolete(empty.as<JsonObjectConst>()));
   const auto full = parse(R"({"v":1,"caps":["status","preview","prompt","pcm","approval","answer"]})");
   assert(model.welcome(full.as<JsonObjectConst>()));
+  assert(model.photoRev == 0);
   assert(model.tasks.empty() && !model.synced && !model.obsolete(empty.as<JsonObjectConst>()));
   assert(model.snapshot(frame.as<JsonObjectConst>(), fits, advance));
   assert(model.tasks[0].title == "文档" && model.tasks[0].activity.at(1) == "b");

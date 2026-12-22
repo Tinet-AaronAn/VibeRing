@@ -19,6 +19,10 @@ def main():
         if name == "wifi":
             cmd.add_argument("action", choices=("list", "remove", "prefer"))
             cmd.add_argument("index", nargs="?", type=int, help="已保存网络的序号，从 1 开始")
+    photo = commands.add_parser("photo", help="设置、查看或清除息屏唤醒照片")
+    photo.add_argument("port", metavar="PORT", help="USB 串口，如 COM3 或 /dev/cu.usbmodem101")
+    photo.add_argument("action", choices=("info", "set", "clear"))
+    photo.add_argument("file", nargs="?", help="set 时的 JPEG、PNG 或 WebP 照片")
     commands.add_parser("wifi-gui", help="打开 USB Wi-Fi 配网窗口")
     args = parser.parse_args()
     if args.command == "wifi-gui":
@@ -29,6 +33,10 @@ def main():
         if indexed != (args.index is not None) or (indexed and args.index < 1):
             parser.error("remove 和 prefer 需要正整数序号；list 不接受额外参数")
         pairing.wifi(local.HOME, args.port, args.action, args.index)
+    elif args.command == "photo":
+        if (args.action == "set") != (args.file is not None):
+            parser.error("photo set 需要照片路径；info 和 clear 不接受额外参数")
+        pairing.photo(local.HOME, args.port, args.action, args.file)
     else:
         pairing.usb(local.HOME, args.port, args.command)
 
