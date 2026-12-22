@@ -74,6 +74,24 @@ class PairingTests(unittest.TestCase):
         self.name.assert_not_called()
         self.assertFalse(self.home.exists())
 
+    def test_watch_created_identity_can_be_adopted_only_while_unbound(self):
+        self.status.update(local=True)
+        self.respond({"type": "paired"})
+        self.run_cli("pair", "COM3")
+        self.assertEqual(self.requests()[-1], {"type": "pair", "token": local.usb_token(self.home)})
+        self.device.write.reset_mock()
+        self.status.update(bound=True)
+        self.respond()
+        with self.assertRaisesRegex(ValueError, "解除绑定"):
+            self.run_cli("pair", "COM3")
+        self.assertEqual(self.requests(), [{"type": "status"}])
+        for local_flag in (1, "true", None):
+            self.status.update(local=local_flag, bound=False)
+            self.respond()
+            with patch("builtins.print") as out:
+                self.run_cli("status", "COM3")
+            self.assertNotIn("local", out.call_args.args[0])
+
     def test_status_is_allowlisted_and_bound_must_be_boolean(self):
         self.status.update(version="2.0", screenOff=True, screenOffSeconds=30, powerKeyGuard=True, bound=True,
                            authHttp=403, accessRestricted=True, rssi=-55, voiceSlots=1, previewSlots=2)

@@ -43,13 +43,27 @@ struct Screen {
     enum Change { None, Sleep, Wake };
     uint32_t activeAt = 0;
     bool asleep = false;
+    bool manual = false, held = false;
+
+    // Sleep now, even with the timeout set to "never". The key that asked
+    // for it is still down: it must be released before input can wake.
+    void sleepNow() { manual = held = true; }
 
     // Only local interaction and a new message extend the timeout. Network
     // traffic, idle dimming and reconnects must not keep the panel awake.
     Change update(uint32_t now, uint32_t timeout, bool interaction, bool request) {
-        if (interaction || request) activeAt = now;
+        if (!interaction) held = false;
+        const bool input = interaction && !held;
+        if (input || request) activeAt = now;
+        if (manual) {
+            manual = false;
+            if (!asleep && !request) {
+                asleep = true;
+                return Sleep;
+            }
+        }
         if (asleep) {
-            if (!interaction && !request) return None;
+            if (!input && !request) return None;
             asleep = false;
             return Wake;
         }

@@ -44,6 +44,9 @@ enum class Work { None, Scan, Scanned, ScanError, Join, Testing, Verified, Rollb
 std::atomic<Work> work{Work::None};
 std::atomic<uint32_t> ipEvents{0};
 bool configured = false;
+// A computer installed the management key. A key the watch created itself
+// leaves USB initialization open; see createLocal().
+bool managed = false;
 bool ready = false;
 std::atomic<bool> pending{false};
 std::atomic<uint32_t> rejectedSession{0}, retryDelay{0};
@@ -127,6 +130,11 @@ bool validIdentity(const JsonDocument& doc) {
 
 bool validPair(const JsonDocument& doc) {
     return doc.size() == 2 && validIdentity(doc);
+}
+
+bool photoEdit(const JsonDocument& doc) {
+    const char* type = doc["type"] | "";
+    return !strncmp(type, "photo", 5) && strcmp(type, "photoInfo");
 }
 
 // The original pair blob is a one-entry list. Write the whole updated list
@@ -217,6 +225,7 @@ void apply(const JsonDocument& doc, const Profiles& saved) {
     manualActive = false;
     reconnectRequested.store(false);
     configured = !doc.isNull();
+    managed = configured && !wifi_profiles::localIdentity(doc);
     challenged = false;
     mbedtls_platform_zeroize(requestKey, sizeof(requestKey));
     mbedtls_platform_zeroize(replyKey, sizeof(replyKey));
@@ -227,6 +236,30 @@ void apply(const JsonDocument& doc, const Profiles& saved) {
     displayedSession = 0;
     publish(saved, true);
     pending.store(true);
+}
+
+// Boot only, before the network task owns the radio. A watch that was never
+// initialized over USB gets a private management key, so Wi-Fi and binding
+// work on the watch alone. It is stored like a USB pair record: the binding
+// key derivation and older firmware are unaffected. Leave the watch
+// uninitialized on any failure; USB initialization still works.
+void createLocal() {
+    WiFi.persistent(false);
+    WiFi.setHostname(deviceName);
+    if (!WiFi.mode(WIFI_STA)) return;  // the hardware RNG is only guaranteed with RF on
+    uint8_t raw[32];
+    esp_fill_random(raw, sizeof(raw));
+    WiFi.mode(WIFI_OFF);
+    char token[65];
+    for (size_t i = 0; i < sizeof(raw); ++i) snprintf(token + 2*i, 3, "%02x", raw[i]);
+    mbedtls_platform_zeroize(raw, sizeof(raw));
+    JsonDocument doc;
+    doc["type"] = "pair";
+    doc["token"] = token;
+    doc["local"] = true;
+    mbedtls_platform_zeroize(token, sizeof(token));
+    Profiles saved{};
+    if (writeSaved(doc, saved)) apply(doc, saved);
 }
 
 // Request = client IV || ciphertext || tag, bound to the one-use device
@@ -347,7 +380,8 @@ bool command(size_t len) {
         const auto display = displayStatus();
         const auto auth = zenava::diagnostic();
         const int refused = upgradeRefusal.load();
-        Serial.printf("{\"type\":\"status\",\"version\":\"%s\",\"configured\":%s,\"wifi\":%s,\"online\":%s,"
+        // "configured" keeps its USB meaning: a computer holds the management key.
+        Serial.printf("{\"type\":\"status\",\"version\":\"%s\",\"configured\":%s,\"local\":%s,\"wifi\":%s,\"online\":%s,"
                       "\"screenOff\":%s,\"screenOffSeconds\":%u,\"powerKeyGuard\":%s,"
                       "\"brightness\":%u,\"vibration\":%s,\"allMessages\":%s,\"vibrationMs\":%u,"
                       "\"messageWakes\":%u,\"messageBuzzes\":%u,"
@@ -356,7 +390,8 @@ bool command(size_t len) {
                       "\"snapshots\":%u,\"uptime\":%u,\"cachedSlots\":%u,"
                       "\"rssi\":%d,\"authStage\":\"%s\",\"authHttp\":%d,\"accessRestricted\":%s,"
                       "\"photo\":%s,\"wakePhoto\":%s,\"wifiCapable\":true,\"wifiUi\":true,\"bound\":%s,\"link\":\"%s\"}\n",
-                      VIBERING_VERSION, configured ? "true" : "false",
+                      VIBERING_VERSION, managed ? "true" : "false",
+                      configured && !managed ? "true" : "false",
                       transportWifi() ? "true" : "false",
                       transportOnline() ? "true" : "false",
                       display.asleep ? "true" : "false", unsigned(display.timeoutSeconds),
@@ -381,8 +416,8 @@ bool command(size_t len) {
                       photo::ready() ? "true" : "false", unsigned(photo::width),
                       unsigned(photo::height), unsigned(photo::payloadSize),
                       unsigned(photo::formatRgb565), unsigned(photo::activeCrc()));
-    } else if (!configured) {
-        return false;
+    } else if (!managed && photoEdit(*doc)) {
+        return false;  // USB photo edits stay limited to USB-initialized watches
     } else if ((*doc)["type"] == "photoBegin" && doc->size() == 3 &&
                (*doc)["length"].is<uint32_t>() && (*doc)["crc32"].is<uint32_t>()) {
         const uint32_t length = (*doc)["length"].as<uint32_t>();
@@ -431,10 +466,15 @@ bool command(size_t len) {
     } else {
         // USB initialization installs the management key only. Wi-Fi names and
         // passwords are entered later on the watch and are never accepted here.
-        if (configured || job.busy() || !zenava::canClearUsb() || !validPair(*doc)) return false;
-        Profiles saved{};
-        if (!writeSaved(*doc, saved)) return false;
-        apply(*doc, saved);
+        // It may replace a key the watch created itself, but only while the
+        // watch is unbound: the binding record is sealed under the old key.
+        // Networks added on the watch stay; their passwords never leave it.
+        if (managed || job.busy() || !zenava::canClearUsb() || !validPair(*doc)) return false;
+        Profiles saved = networks;
+        const bool stored = writeSaved(*doc, saved);
+        if (stored) apply(*doc, saved);
+        mbedtls_platform_zeroize(&saved, sizeof(saved));
+        if (!stored) return false;
         Serial.println("{\"type\":\"paired\"}");
     }
     return true;
@@ -759,6 +799,9 @@ void transportBegin() {
         const bool legacy = wifi_profiles::stripEndpoint(doc);
         if (validIdentity(doc) && (!legacy || writeSaved(doc, saved))) apply(doc, saved);
     }
+    // Never replace a record that exists but cannot be read: the binding
+    // is sealed under its key.
+    if (!configured && !prefs.isKey(kKey)) createLocal();
     zenava::begin();  // restore only after apply() has loaded the USB identity
     ready = xTaskCreate(networkTask, "watch-net", 24576, nullptr, 1, nullptr) == pdPASS;
     mbedtls_platform_zeroize(line, sizeof(line));

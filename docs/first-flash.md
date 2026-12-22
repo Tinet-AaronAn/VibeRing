@@ -5,7 +5,7 @@
 **先看手表开机画面，选对方式：**
 
 - 原厂系统或从未安装过 VibeRing：按下文用 USB 首刷。首刷会覆盖引导程序、分区表、启动记录和 NVS，原有配置会丢失。
-- 已能进入 VibeRing：按住 A+B 约 0.8 秒进入「设置 → 系统」，选中首行后短按 B 检查，核对版本后长按 B 约 0.8 秒安装。正常 OTA 保留配置。**即使显示「USB 初始化」，也表示固件已经在运行**，可直接跳到第 4 步。
+- 已能进入 VibeRing：按住 A+B 约 0.8 秒进入「设置 → 系统」，选中首行后短按 B 检查，核对版本后长按 B 约 0.8 秒安装。正常 OTA 保留配置。**2.1.0 及更早版本即使显示「USB 初始化」，也表示固件已经在运行**，可直接跳到第 4 步。
 - 已初始化但无法 OTA：不要用首刷包。先检查网络和 Harness 是否已发布更高版本，再按[开发调试说明](https://github.com/Tinet-AaronAn/VibeRing/blob/HEAD/firmware/README.md#首次烧录与开发调试)核对活动分区。OTA 后启动地址不一定是 `0x10000`。
 
 ## 1. 下载并校验首刷包
@@ -70,12 +70,14 @@ uvx --from esptool==5.7.0 esptool --chip esp32s3 -p "$PORT" write-flash 0x0 fact
 
 `factory.bin` 已包含引导程序、分区表、OTA 启动记录和应用，起始地址是 **`0x0`**。无需另行擦除 Flash。写入和校验期间不要断电、拔线或按键。看到 `Hash of data verified` 并自动重启后，确认能进入 VibeRing。设置首页底部的版本号应与下载版本一致。
 
-## 4. 初始化 USB、联网和绑定
+## 4. 联网和绑定
 
-1. 从同一个 Release 下载 `Source code (zip)` 并解压，在**源码根目录**（有 `pyproject.toml` 的目录）按 [USB 初始化指南](https://github.com/Tinet-AaronAn/VibeRing/blob/HEAD/docs/desktop-install.md)安装桌面工具。Mac 打开 `macos/WiFi.command`，Windows 打开 `windows/WiFi.cmd`。
-2. 选中手表端口，点击「读取手表」。仅新表提示时点击「初始化手表」。这一步写入 USB 管理密钥，已初始化的设备跳过。
-3. 在表上按住 A+B 约 0.8 秒，进入「连接 → Wi-Fi 管理」，连接能访问 Zenava Harness 的 2.4 GHz 网络。
-4. 在「连接」页申请配对码，在工作台「设置 → Zenava → 伴随设备 → 添加设备」输入短码。表上显示「已绑定」「Zenava 在线」后即可拔线使用。
+从 2.1.2 起，新表首次开机会自行生成管理密钥，联网和绑定都在表上完成，不需要电脑。
+
+1. 在表上按住 A+B 约 0.8 秒，进入「连接 → Wi-Fi 管理」，连接能访问 Zenava Harness 的 2.4 GHz 网络。
+2. 在「连接」页申请配对码，在工作台「设置 → Zenava → 伴随设备 → 添加设备」输入短码。表上显示「已绑定」「Zenava 在线」后即可拔线使用。
+
+想用电脑查看或整理已保存的网络、通过 USB 设置唤醒照片时，再按 [USB 初始化指南](https://github.com/Tinet-AaronAn/VibeRing/blob/HEAD/docs/desktop-install.md)操作。手表已绑定账号时需先在表上解除绑定。2.1.0 及更早的固件显示「请先完成 USB 初始化」时，仍需先完成这一步。
 
 ## 遇到问题
 

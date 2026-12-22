@@ -1,13 +1,13 @@
 # VibeRing · Zenava Harness 伴随设备
 
-在 466 × 466 的圆屏上同时查看五个会话。点橙色待办处理选择，或打开会话阅读最新回复、按住 B 说话。VibeRing 基于 M5Stack StopWatch，通过 2.4 GHz Wi-Fi 直连 Zenava Harness。初始化后可以拔掉 USB，不需要电脑常驻程序或手机 App。
+在 466 × 466 的圆屏上同时查看五个会话。点橙色待办处理选择，或打开会话阅读最新回复、按住 B 说话。VibeRing 基于 M5Stack StopWatch，通过 2.4 GHz Wi-Fi 直连 Zenava Harness。联网和绑定都在表上完成，不需要电脑常驻程序或手机 App。
 
 <p align="center">
   <img src="docs/images/v2.0.4/overview.png" width="290" alt="总览：语音回复正在进行，导出会话有一项待办">
   <img src="docs/images/v2.0.4/choice.png" width="290" alt="点开待办：选中 CSV 文件，等待长按 B 确认">
 </p>
 
-**开发固件 v2.1.1** · [图文使用指南](docs/介绍.md) · [圆弧动效演示](docs/images/v2.0.4/tasks.gif) · [Wi-Fi 与热点](docs/wifi.md) · [交互设计](docs/interaction-design.md)
+**开发固件 v2.1.2** · [图文使用指南](docs/介绍.md) · [圆弧动效演示](docs/images/v2.0.4/tasks.gif) · [Wi-Fi 与热点](docs/wifi.md) · [交互设计](docs/interaction-design.md)
 
 绑定 VibeRing 时可在工作台上传本人识别照片；息屏后主动亮屏会先显示照片 2 秒，再进入任务首页。也可通过 USB 运行 `uv run --locked python -m bridge photo <PORT> set <照片>` 更新照片。
 
@@ -17,7 +17,7 @@
 
 先确认账号有伴随设备权限，**手表所连的网络能访问[开发工作台](https://zenava-harness-dev.hs-sh.tinetcloud.com)**。如果服务仅对公司内网开放，手机热点即使有互联网也可能无法同步。
 
-1. **准备手表。** 原厂新表按[首次烧录指南](docs/first-flash.md)下载最新首刷包。已能进入 VibeRing 的手表无需重刷，只在提示时用可信电脑[初始化 USB 管理密钥](docs/desktop-install.md)。
+1. **准备手表。** 原厂新表按[首次烧录指南](docs/first-flash.md)下载最新首刷包。已能进入 VibeRing 的手表无需重刷。从 2.1.2 起新表不需要电脑初始化；想用电脑查看或整理已保存的网络时，再用可信电脑[初始化 USB 管理密钥](docs/desktop-install.md)。
 2. **连接 Wi-Fi。** 同时按住 A+B 约 0.8 秒，进入「连接 → Wi-Fi 管理」。选中加密网络，在表上输入密码。短按 A 移动选框，短按 B 执行，或直接触屏。密码会完整显示。
 3. **绑定账号。** 在「连接」页申请配对码。在工作台「设置 → Zenava → 伴随设备 → 添加设备」输入短码，核对账号和授权范围后确认。已显示「已绑定」时无需再申请。
 4. **查看会话。** 连接页显示「Zenava 在线」后返回首页。每页 5 个位置，左右滑动翻页。若显示「等待新会话」，在工作台主会话中开始一轮任务。
@@ -42,7 +42,7 @@
 - 支持语音时，在会话详情中按住 B 录音，松开后最多等 10 秒查看转写。短按 B 向下滚动，读到底后重新长按 B 约 0.8 秒发送。等待和核对时，长按 A 约 0.6 秒取消，短按 A 或误触屏幕不会退出。排队或受理不等于任务已经完成。
 - 手表丢失时，请直接在工作台解绑。清除 USB 配网不等于撤销云端授权。
 
-普通开发板使用 USB 管理密钥和本机标识加密保存刷新凭据。管理密钥也在设备上，无法抵御整片未加密 Flash 被读取的风险。
+普通开发板使用管理密钥和本机标识加密保存刷新凭据。管理密钥由电脑在 USB 初始化时写入，未初始化的手表首次开机时自行生成。管理密钥也在设备上，无法抵御整片未加密 Flash 被读取的风险。
 
 ## 开发与验收
 

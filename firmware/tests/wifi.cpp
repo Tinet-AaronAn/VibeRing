@@ -46,6 +46,26 @@ static void storage() {
     doc["extra"][0]["ssid"] = "旧网";
     restored = {};
     assert(!unpack(doc, restored));
+
+    // A watch-created identity is an ordinary pair record plus a marker.
+    // The marker survives every network edit and is absent from a USB pair.
+    JsonDocument own;
+    assert(!deserializeJson(own, R"({"type":"pair","token":"test","local":true})"));
+    Profiles mine{};
+    assert(localIdentity(own) && unpack(own, mine) && !mine.count);
+    assert(mine.put("home", "example1") == 1 && mine.put("手机", "example2") == 2);
+    assert(pack(own, mine) && localIdentity(own) && own["token"] == "test");
+    blob.clear();
+    serializeJson(own, blob);
+    assert(!deserializeJson(own, blob, DeserializationOption::NestingLimit(3)));
+    restored = {};
+    assert(unpack(own, restored) && restored.count == 2 && localIdentity(own));
+    assert(restored.remove(1) && restored.remove(1) && pack(own, restored));
+    assert(localIdentity(own) && own.size() == 3 && !stripEndpoint(own));
+    JsonDocument usb;
+    assert(!deserializeJson(usb, R"({"type":"pair","token":"test"})") && !localIdentity(usb));
+    assert(!deserializeJson(usb, R"({"type":"pair","token":"test","local":"true"})"));
+    assert(!localIdentity(usb));
 }
 #endif
 

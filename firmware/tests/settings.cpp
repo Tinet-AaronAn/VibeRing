@@ -153,6 +153,34 @@ int main() {
     assert(dimmed.update(46000, 30000, false, false) == Screen::Sleep);
     assert(dimmed.update(48000, 30000, false, true) == Screen::Wake);
     assert(dimmed.activeAt == 48000 && !dimmed.asleep);
+    {
+        // Long A on the dial: sleep at once, even with the timeout off. The
+        // key that asked for it cannot wake the panel until it is released.
+        Screen manual;
+        manual.update(1000, 0, true, false);
+        manual.sleepNow();
+        assert(manual.update(1005, 0, true, false) == Screen::Sleep && manual.asleep);
+        assert(manual.update(1500, 0, true, false) == Screen::None && manual.asleep);
+        assert(manual.activeAt == 1000);
+        assert(manual.update(1600, 0, false, false) == Screen::None && manual.asleep);
+        assert(manual.update(1700, 0, true, false) == Screen::Wake && !manual.asleep);
+        assert(manual.activeAt == 1700);
+        // The threshold can be crossed on the release sample.
+        manual.update(1800, 30000, false, false);
+        manual.sleepNow();
+        assert(manual.update(1805, 30000, false, false) == Screen::Sleep);
+        assert(manual.update(1900, 30000, true, false) == Screen::Wake);
+        // A message arriving with the gesture keeps the panel on, and still
+        // wakes a panel whose key has not been released yet.
+        manual.sleepNow();
+        assert(manual.update(2005, 30000, true, true) == Screen::None && !manual.asleep);
+        manual.sleepNow();
+        assert(manual.update(2010, 30000, true, false) == Screen::Sleep);
+        assert(manual.update(2020, 30000, true, true) == Screen::Wake && !manual.asleep);
+        // An ordinary timeout sleep is unchanged: any key wakes immediately.
+        assert(manual.update(2020+30000, 30000, false, false) == Screen::Sleep);
+        assert(manual.update(2021+30000, 30000, true, false) == Screen::Wake);
+    }
     settings::Pulse pulse;
     const uint32_t received = UINT32_MAX - 80;
     pulse.start(received, true);

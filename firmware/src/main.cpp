@@ -1107,6 +1107,14 @@ void pollPower(uint32_t now, bool otherInput) {
   dirty |= wasHolding != powerKey.holding() || wasArmed != powerKey.armed();
 }
 
+// Long A on the dial. The panel goes dark on the next input pass, through
+// the same path as the idle timeout.
+void sleepDial() {
+  sound::play(Cue::Lock);
+  screen.sleepNow();
+  keys.block();
+}
+
 void input(uint32_t now) {
   using settings::Event;
   const bool a = M5.BtnA.isPressed(), b = M5.BtnB.isPressed();
@@ -1244,6 +1252,9 @@ void input(uint32_t now) {
   }
   if (menu.open) return menuAction(event, keys.touchX, keys.touchY);
   if (receipt.pending()) return;
+  // Works offline and with no session: the dial is the only view where
+  // long A has no other meaning. A detail page uses it to go back.
+  if (!detail && event == Event::LongA && !available()) return sleepDial();
   if (!detail && (event == Event::NextPage || event == Event::PrevPage)) {
     // Page navigation is read-only, including when showing cached names offline.
     const int pages = deck.pages();
@@ -1299,6 +1310,9 @@ void input(uint32_t now) {
   } else if (event == Event::Tap) tap(keys.touchX, keys.touchY);
   else if (event == Event::LongA && detail) {
     moveTo(indexOf(focus), false);  // Leave without submitting, even with a selection.
+  } else if (event == Event::LongA) {
+    sleepDial();
+    return;
   } else if (event == Event::ClickA) {
     if (!detail && deck.size()) moveTo((indexOf(focus)+1) % deck.size(), false);
     else if (!ready()) moveTo(indexOf(focus), false);

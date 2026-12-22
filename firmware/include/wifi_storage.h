@@ -13,6 +13,13 @@ inline bool stripEndpoint(JsonDocument& doc) {
     return before != doc.size();
 }
 
+// A watch that no computer initialized creates its own management token.
+// The marker survives network edits and keeps USB initialization available.
+// Older firmware ignores it and reads the record as an ordinary pair.
+inline bool localIdentity(const JsonDocument& doc) {
+    return doc["local"] | false;
+}
+
 // USB initialization stores only the management token. Networks already on
 // the watch stay readable; a record with no SSID is a valid empty list.
 inline bool unpack(JsonDocument& doc, Profiles& saved) {

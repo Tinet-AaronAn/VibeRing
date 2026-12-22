@@ -58,7 +58,7 @@ def _status(device):
     status = exchange(device, {"type": "status"}, "status", 8)
     if not all(type(status.get(k)) is bool for k in ("configured", "wifi", "online", "bound")):
         raise ValueError("无法确认手表状态，请检查 USB 端口并更新至 VibeRing 2.0 固件")
-    flags = ("configured", "wifi", "online", "bound", "wifiCapable", "wifiUi",
+    flags = ("configured", "local", "wifi", "online", "bound", "wifiCapable", "wifiUi",
              "screenOff", "powerKeyGuard", "vibration", "allMessages", "accessRestricted",
              "photo", "wakePhoto")
     numbers = ("screenOffSeconds", "cachedSlots", "brightness", "vibrationMs", "messageWakes",
@@ -153,8 +153,13 @@ def wifi(directory, port, action, index=None):
 
 def pair(directory, port):
     with _serial(port) as device:
-        if _status(device)["configured"]:
+        status = _status(device)
+        if status["configured"]:
             raise ValueError("手表已初始化，请在手表上管理 Wi-Fi")
+        # A watch set up without a computer holds its own key. Replacing it
+        # would orphan the saved binding, so the watch refuses while bound.
+        if status.get("local") and status["bound"]:
+            raise ValueError("手表已绑定账号。要用这台电脑管理，请先在手表上解除绑定，再初始化 USB")
         print(f"仅在确认 {port} 是自己的手表后继续。初始化只写入 USB 管理密钥，不发送 Wi-Fi 名称或密码。")
         exchange(device, dict(type="pair", token=usb_token(directory, create=True)), "paired", 12)
 

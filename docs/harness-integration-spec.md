@@ -2,7 +2,7 @@
 
 以[部署方的伴随设备接入协议 v1](https://zenava-harness-dev.hs-sh.tinetcloud.com/doc/contributing/companion-protocol.html)为准。设备类型是 `vibering`。账号授权覆盖本部署个人云端当前加载的主会话，不按项目隔离。本文说明设备实现范围，不替代网关契约。
 
-**适用固件：v2.1.0。** 协议版本仍为 v1。界面行为见[交互设计](interaction-design.md)，USB 状态字段见[诊断顺序](INTERNAL_README.md#usb-诊断顺序)。文中界面为原生绘制的测试样例，不代表真实账号授权或已发布的镜像。
+**适用固件：v2.1.2。** 协议版本仍为 v1。界面行为见[交互设计](interaction-design.md)，USB 状态字段见[诊断顺序](INTERNAL_README.md#usb-诊断顺序)。文中界面为原生绘制的测试样例，不代表真实账号授权或已发布的镜像。
 
 ## 授权与连接
 
