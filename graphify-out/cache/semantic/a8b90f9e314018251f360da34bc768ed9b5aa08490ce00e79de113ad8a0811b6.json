@@ -1,0 +1,1 @@
+{"nodes": [{"id": "tools_version_vibering_version", "label": "\u56fa\u4ef6 VIBERING_VERSION \u53d6\u81ea\u6839\u9879\u76ee pyproject.toml \u7684\u53d1\u884c\u7248\u672c", "file_type": "concept", "source_file": "firmware/tools/version.py", "source_location": "L1-L9", "source_url": null, "captured_at": null, "author": null, "contributor": null}], "edges": [], "hyperedges": []}

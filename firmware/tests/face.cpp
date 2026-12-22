@@ -107,6 +107,19 @@ int main(int argc, char** argv) {
       photo::pushImage(frame, 0, 0, 1, 1, &pixel);
       assert(frame.readPixel(0, 0) == expected);
     }
+    // A full-size splash must keep the 466-pixel source row stride. The dial
+    // center drifts by a pixel during idle shifts; that must never resize it.
+    {
+      std::vector<uint16_t> image(photo::width * photo::height);
+      for (int y = 0; y < photo::height; ++y)
+        for (int x = 0; x < photo::width; ++x)
+          image[y * photo::width + x] = uint16_t(((x & 31) << 11) | ((y & 63) << 5) | ((x + y) & 31));
+      frame.fillScreen(0);
+      photo::drawSplash(frame, image.data());
+      for (auto [x, y] : {std::pair{0, 0}, std::pair{1, 0}, std::pair{232, 100}, std::pair{465, 200},
+                          std::pair{0, 465}, std::pair{233, 233}, std::pair{465, 465}})
+        assert(frame.readPixel(x, y) == image[y * photo::width + x]);
+    }
     auto pixel = [&](int dx, int dy) { return frame.readPixel(face.x+dx, face.y+dy); };
     // Successive updates must fully overwrite the wave window, with no
     // blank seams between strips or writes into the surrounding dial.

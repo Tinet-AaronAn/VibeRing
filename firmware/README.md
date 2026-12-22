@@ -1,4 +1,4 @@
-# VibeRing v2.1.2 固件
+# VibeRing v2.1.3 固件
 
 每次交付新的固件改动（包括本地真机测试）都要先递增版本号，默认升补丁位，同步 `pyproject.toml` 和 `uv.lock` 后重新构建。刷写后通过 USB 回读 `version`，确认与本次构建一致。
 

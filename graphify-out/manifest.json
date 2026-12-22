@@ -1,0 +1,457 @@
+{
+  "bridge/__main__.py": {
+    "mtime": 1797573860.0281136,
+    "ast_hash": "d98a832710677ef1748ce68de0dee9e7",
+    "semantic_hash": "d98a832710677ef1748ce68de0dee9e7"
+  },
+  "bridge/local.py": {
+    "mtime": 1797572927.6954587,
+    "ast_hash": "5bfeaeebb25417e1fca956b8c4eb879b",
+    "semantic_hash": "5bfeaeebb25417e1fca956b8c4eb879b"
+  },
+  "bridge/pairing.py": {
+    "mtime": 1797600524.2738023,
+    "ast_hash": "4521bc196128d3a752e844803761103b",
+    "semantic_hash": "4521bc196128d3a752e844803761103b"
+  },
+  "bridge/wifi_client.py": {
+    "mtime": 1797573864.3008482,
+    "ast_hash": "8aaea0435dc89e978b7dcdf3823ee0b2",
+    "semantic_hash": "8aaea0435dc89e978b7dcdf3823ee0b2"
+  },
+  "bridge/wifi_gui.py": {
+    "mtime": 1797573945.2381656,
+    "ast_hash": "bdfe83b18b98b314ec917bc349330dbc",
+    "semantic_hash": "bdfe83b18b98b314ec917bc349330dbc"
+  },
+  "firmware/include/companion.h": {
+    "mtime": 1797642231.1499264,
+    "ast_hash": "c840ffaf2ca7acb7e01f9184d18c718d",
+    "semantic_hash": "c840ffaf2ca7acb7e01f9184d18c718d"
+  },
+  "firmware/include/companion_wire.h": {
+    "mtime": 1797573619.3156507,
+    "ast_hash": "cc63536dd40558308af4dcf49bddc2b0",
+    "semantic_hash": "cc63536dd40558308af4dcf49bddc2b0"
+  },
+  "firmware/include/connection.h": {
+    "mtime": 1797600356.3070767,
+    "ast_hash": "107cdfaa76956d5beb8aa62bab49f4b5",
+    "semantic_hash": "107cdfaa76956d5beb8aa62bab49f4b5"
+  },
+  "firmware/include/daily.h": {
+    "mtime": 1797642224.6757789,
+    "ast_hash": "5de015995982585fa65da8ab0a465207",
+    "semantic_hash": "5de015995982585fa65da8ab0a465207"
+  },
+  "firmware/include/dial.h": {
+    "mtime": 1797642245.6410313,
+    "ast_hash": "a2771964c322f5353eb93b08847a10fe",
+    "semantic_hash": "a2771964c322f5353eb93b08847a10fe"
+  },
+  "firmware/include/dictation.h": {
+    "mtime": 1797584232.515163,
+    "ast_hash": "b760564325a9ce01a7736d4e58a4ae9b",
+    "semantic_hash": "b760564325a9ce01a7736d4e58a4ae9b"
+  },
+  "firmware/include/motion.h": {
+    "mtime": 1797601299.9100084,
+    "ast_hash": "a5b1494ada25709220bc79c53f7975cf",
+    "semantic_hash": "a5b1494ada25709220bc79c53f7975cf"
+  },
+  "firmware/include/ota.h": {
+    "mtime": 1797587256.8451562,
+    "ast_hash": "39df496a9c4180ca958a1839db6971f4",
+    "semantic_hash": "39df496a9c4180ca958a1839db6971f4"
+  },
+  "firmware/include/ota_logic.h": {
+    "mtime": 1797587260.3284125,
+    "ast_hash": "a1bd29453ba6ae82adfa1f856b23129c",
+    "semantic_hash": "a1bd29453ba6ae82adfa1f856b23129c"
+  },
+  "firmware/include/settings.h": {
+    "mtime": 1797669815.0121167,
+    "ast_hash": "51ca58021d23bd2f804da067f4aeb635",
+    "semantic_hash": "51ca58021d23bd2f804da067f4aeb635"
+  },
+  "firmware/include/transport.h": {
+    "mtime": 1797600511.888829,
+    "ast_hash": "001ff46c8b366162e2865eada1913fe8",
+    "semantic_hash": "001ff46c8b366162e2865eada1913fe8"
+  },
+  "firmware/include/ui_layout.h": {
+    "mtime": 1797642238.4817023,
+    "ast_hash": "2d89db0fb94fe77f5b412faff41afa76",
+    "semantic_hash": "2d89db0fb94fe77f5b412faff41afa76"
+  },
+  "firmware/include/voice.h": {
+    "mtime": 1797572949.1451566,
+    "ast_hash": "c50716db01be5a00e38b618da6fe7c93",
+    "semantic_hash": "c50716db01be5a00e38b618da6fe7c93"
+  },
+  "firmware/include/wifi_panel.h": {
+    "mtime": 1797601529.8569148,
+    "ast_hash": "6ffbfe12dd144458149edeeb4c056bc7",
+    "semantic_hash": "6ffbfe12dd144458149edeeb4c056bc7"
+  },
+  "firmware/include/wifi_profiles.h": {
+    "mtime": 1797573718.231017,
+    "ast_hash": "2ee3f8abe3414cdf397552b1010f5921",
+    "semantic_hash": "2ee3f8abe3414cdf397552b1010f5921"
+  },
+  "firmware/include/wifi_radio.h": {
+    "mtime": 1797572314.682695,
+    "ast_hash": "9b9541057c7d2b8daaa09ac2dd65c820",
+    "semantic_hash": "9b9541057c7d2b8daaa09ac2dd65c820"
+  },
+  "firmware/include/wifi_storage.h": {
+    "mtime": 1797574097.8439553,
+    "ast_hash": "b4ea8aa050e7d74cfe15230c4220ac96",
+    "semantic_hash": "b4ea8aa050e7d74cfe15230c4220ac96"
+  },
+  "firmware/include/zenava_auth.h": {
+    "mtime": 1797600343.5868292,
+    "ast_hash": "f7eb74ae8ae1a3c09cf0765250e3b37e",
+    "semantic_hash": "f7eb74ae8ae1a3c09cf0765250e3b37e"
+  },
+  "firmware/include/zenava_auth_logic.h": {
+    "mtime": 1797600422.4402149,
+    "ast_hash": "03b4c97dea78f1571f659f0969e426f9",
+    "semantic_hash": "03b4c97dea78f1571f659f0969e426f9"
+  },
+  "firmware/include/zenava_ca.h": {
+    "mtime": 1797572997.0786755,
+    "ast_hash": "69bd6d4f82d2d99bb7e25b85daea84cb",
+    "semantic_hash": "69bd6d4f82d2d99bb7e25b85daea84cb"
+  },
+  "firmware/include/zenava_socket.h": {
+    "mtime": 1797600501.487414,
+    "ast_hash": "7c69bd436a4071cee5a55c99920e1454",
+    "semantic_hash": "7c69bd436a4071cee5a55c99920e1454"
+  },
+  "firmware/include/zenava_storage.h": {
+    "mtime": 1797586607.098895,
+    "ast_hash": "37979136635f03c72f35e31ccf0ee8ad",
+    "semantic_hash": "37979136635f03c72f35e31ccf0ee8ad"
+  },
+  "firmware/src/dial.cpp": {
+    "mtime": 1797642386.6144793,
+    "ast_hash": "cd8f8738adb0b7c5cbeea9dfefa5f2f2",
+    "semantic_hash": "cd8f8738adb0b7c5cbeea9dfefa5f2f2"
+  },
+  "firmware/src/dictation.cpp": {
+    "mtime": 1797584244.0586686,
+    "ast_hash": "94c091c5decaf270cd22561b18c50281",
+    "semantic_hash": "94c091c5decaf270cd22561b18c50281"
+  },
+  "firmware/src/main.cpp": {
+    "mtime": 1797669821.25005,
+    "ast_hash": "94d1cd218e3e748f2bd59ff6e04db2ed",
+    "semantic_hash": "94d1cd218e3e748f2bd59ff6e04db2ed"
+  },
+  "firmware/src/ota.cpp": {
+    "mtime": 1797587262.5999067,
+    "ast_hash": "7a989676da20a05cfe3ddfbcdbebdffb",
+    "semantic_hash": "7a989676da20a05cfe3ddfbcdbebdffb"
+  },
+  "firmware/src/transport.cpp": {
+    "mtime": 1797600517.4713047,
+    "ast_hash": "a2629d364f74b208b585ea9c6a108d96",
+    "semantic_hash": "a2629d364f74b208b585ea9c6a108d96"
+  },
+  "firmware/src/voice.cpp": {
+    "mtime": 1797572958.350251,
+    "ast_hash": "595c09561abc1db799369f20ddac16ba",
+    "semantic_hash": "595c09561abc1db799369f20ddac16ba"
+  },
+  "firmware/src/wifi_panel.cpp": {
+    "mtime": 1797601538.4809473,
+    "ast_hash": "3a1f9ede3f8139a9b48a9bb466bd129f",
+    "semantic_hash": "3a1f9ede3f8139a9b48a9bb466bd129f"
+  },
+  "firmware/src/zenava_auth.cpp": {
+    "mtime": 1797600340.9700546,
+    "ast_hash": "073fc0b05d5f70d6077fd90397f3f95a",
+    "semantic_hash": "073fc0b05d5f70d6077fd90397f3f95a"
+  },
+  "firmware/src/zenava_socket.cpp": {
+    "mtime": 1797600505.358054,
+    "ast_hash": "0b0b567c7fbb4aef4dc64c2a4ed88614",
+    "semantic_hash": "0b0b567c7fbb4aef4dc64c2a4ed88614"
+  },
+  "firmware/tests/companion.cpp": {
+    "mtime": 1797573347.6746469,
+    "ast_hash": "ae708656273d6a08f1275c8626bc2ffa",
+    "semantic_hash": "ae708656273d6a08f1275c8626bc2ffa"
+  },
+  "firmware/tests/companion_wire.cpp": {
+    "mtime": 1797573625.1763968,
+    "ast_hash": "5c15b11cdcf64dbd4f744e19448a9475",
+    "semantic_hash": "5c15b11cdcf64dbd4f744e19448a9475"
+  },
+  "firmware/tests/daily.cpp": {
+    "mtime": 1797642328.6030698,
+    "ast_hash": "196ac4ae5a069597e52e3b8ec1a1ed62",
+    "semantic_hash": "196ac4ae5a069597e52e3b8ec1a1ed62"
+  },
+  "firmware/tests/face.cpp": {
+    "mtime": 1797642375.4955075,
+    "ast_hash": "794c3853c285af1b7a6cfcb0c508f9e6",
+    "semantic_hash": "794c3853c285af1b7a6cfcb0c508f9e6"
+  },
+  "firmware/tests/motion.cpp": {
+    "mtime": 1797601360.846241,
+    "ast_hash": "0c2d7c54a6ed359a6581da6d0b83cabe",
+    "semantic_hash": "0c2d7c54a6ed359a6581da6d0b83cabe"
+  },
+  "firmware/tests/ota.cpp": {
+    "mtime": 1797587274.4887786,
+    "ast_hash": "18f5278364f08040054b79a0d3ef4070",
+    "semantic_hash": "18f5278364f08040054b79a0d3ef4070"
+  },
+  "firmware/tests/settings.cpp": {
+    "mtime": 1797669826.3944387,
+    "ast_hash": "6b03703ced4970930df5e686c0c7dd25",
+    "semantic_hash": "6b03703ced4970930df5e686c0c7dd25"
+  },
+  "firmware/tests/ui_layout.cpp": {
+    "mtime": 1797642363.8276067,
+    "ast_hash": "9f67d57cea61f7aba68ba492625cd8d4",
+    "semantic_hash": "9f67d57cea61f7aba68ba492625cd8d4"
+  },
+  "firmware/tests/voice.cpp": {
+    "mtime": 1797584278.901355,
+    "ast_hash": "b104a45180a4678afd2e8e080d9c2720",
+    "semantic_hash": "b104a45180a4678afd2e8e080d9c2720"
+  },
+  "firmware/tests/wifi.cpp": {
+    "mtime": 1797574102.9863033,
+    "ast_hash": "1e380d7c6fbe8e037325883faa607034",
+    "semantic_hash": "1e380d7c6fbe8e037325883faa607034"
+  },
+  "firmware/tests/wifi_keyboard.cpp": {
+    "mtime": 1797601562.431181,
+    "ast_hash": "7e3ad6e62fff6d2636ace202221660e8",
+    "semantic_hash": "7e3ad6e62fff6d2636ace202221660e8"
+  },
+  "firmware/tests/wifi_panel.cpp": {
+    "mtime": 1797601588.0490317,
+    "ast_hash": "841528f39783fa3bb4bf73cd1c16f66f",
+    "semantic_hash": "841528f39783fa3bb4bf73cd1c16f66f"
+  },
+  "firmware/tests/wifi_radio.cpp": {
+    "mtime": 1797572329.3252163,
+    "ast_hash": "1f8ee0070dc0af4a3026cc34aadde3bd",
+    "semantic_hash": "1f8ee0070dc0af4a3026cc34aadde3bd"
+  },
+  "firmware/tests/zenava_auth.cpp": {
+    "mtime": 1797600440.1147707,
+    "ast_hash": "df0f832c77961a3485fb8abdb965ae10",
+    "semantic_hash": "df0f832c77961a3485fb8abdb965ae10"
+  },
+  "firmware/tests/zenava_storage.cpp": {
+    "mtime": 1797586674.3570151,
+    "ast_hash": "b408136bc64ea37edeaf641aaf00faeb",
+    "semantic_hash": "b408136bc64ea37edeaf641aaf00faeb"
+  },
+  "firmware/tools/dial_type.py": {
+    "mtime": 1797573034.317848,
+    "ast_hash": "4a9aa01f2a75b16921f0da4db3d1225d",
+    "semantic_hash": "4a9aa01f2a75b16921f0da4db3d1225d"
+  },
+  "firmware/tools/version.py": {
+    "mtime": 1797397967.7201521,
+    "ast_hash": "6a281011f2f38db198dda848cedcc6d7",
+    "semantic_hash": "6a281011f2f38db198dda848cedcc6d7"
+  },
+  "macos/install.sh": {
+    "mtime": 1797572986.4205852,
+    "ast_hash": "72977dd7a436286f1c85955380801355",
+    "semantic_hash": "72977dd7a436286f1c85955380801355"
+  },
+  "tests/test_installers.py": {
+    "mtime": 1797601597.1690812,
+    "ast_hash": "5ec15a9f20d70c838c763753fdfdab9e",
+    "semantic_hash": "5ec15a9f20d70c838c763753fdfdab9e"
+  },
+  "tests/test_local.py": {
+    "mtime": 1797573018.8158436,
+    "ast_hash": "5c76c900bd037aa651df78cc0e149a1c",
+    "semantic_hash": "5c76c900bd037aa651df78cc0e149a1c"
+  },
+  "tests/test_pairing.py": {
+    "mtime": 1797600444.798153,
+    "ast_hash": "621d43b9b4a567103e2f309499cdf40a",
+    "semantic_hash": "621d43b9b4a567103e2f309499cdf40a"
+  },
+  "tests/test_wifi.py": {
+    "mtime": 1797573959.0967824,
+    "ast_hash": "59221e7fefc384692ae1502cca969932",
+    "semantic_hash": "59221e7fefc384692ae1502cca969932"
+  },
+  "tests/test_wifi_client.py": {
+    "mtime": 1797573962.2908874,
+    "ast_hash": "8f6ff403a1f78a45b1b34b792d0bc85b",
+    "semantic_hash": "8f6ff403a1f78a45b1b34b792d0bc85b"
+  },
+  "tests/test_wifi_gui.py": {
+    "mtime": 1797574099.684755,
+    "ast_hash": "64048b799fb9d69b664f6b9cc44f1aab",
+    "semantic_hash": "64048b799fb9d69b664f6b9cc44f1aab"
+  },
+  "windows/Install.ps1": {
+    "mtime": 1797573131.385237,
+    "ast_hash": "c5e118ce9ab4dd7eae63487dcc327844",
+    "semantic_hash": "c5e118ce9ab4dd7eae63487dcc327844"
+  },
+  "README.md": {
+    "mtime": 1797669829.9123936,
+    "ast_hash": "3e1f6b88d4e4de62ae90d740ea6dd31b",
+    "semantic_hash": "3e1f6b88d4e4de62ae90d740ea6dd31b"
+  },
+  "docs/INTERNAL_README.md": {
+    "mtime": 1797602363.7608314,
+    "ast_hash": "59076cf370d11a0e934050fc82391d1c",
+    "semantic_hash": "59076cf370d11a0e934050fc82391d1c"
+  },
+  "docs/desktop-install.md": {
+    "mtime": 1797602420.5653393,
+    "ast_hash": "f35ec0f8f278f1c645fa30ee99f8be35",
+    "semantic_hash": "f35ec0f8f278f1c645fa30ee99f8be35"
+  },
+  "docs/harness-daily-stats-request.md": {
+    "mtime": 1797643213.348107,
+    "ast_hash": "3ce13ec8b9d2c1a29f048e5ed745f31a",
+    "semantic_hash": "3ce13ec8b9d2c1a29f048e5ed745f31a"
+  },
+  "docs/harness-integration-spec.md": {
+    "mtime": 1797642437.3642907,
+    "ast_hash": "adb90bd6eb2423b4df752170f61b388d",
+    "semantic_hash": "adb90bd6eb2423b4df752170f61b388d"
+  },
+  "docs/interaction-design.md": {
+    "mtime": 1797669843.7807307,
+    "ast_hash": "7e46724825b832fb8d822cc6b4351651",
+    "semantic_hash": "7e46724825b832fb8d822cc6b4351651"
+  },
+  "docs/wifi.md": {
+    "mtime": 1797602412.561123,
+    "ast_hash": "97ca04e3a3aa6d3faa972450803995d9",
+    "semantic_hash": "97ca04e3a3aa6d3faa972450803995d9"
+  },
+  "docs/\u4ecb\u7ecd.md": {
+    "mtime": 1797669833.8280573,
+    "ast_hash": "50cbc1ad14cc1d9a8f0919d1a093a1be",
+    "semantic_hash": "50cbc1ad14cc1d9a8f0919d1a093a1be"
+  },
+  "firmware/README.md": {
+    "mtime": 1797669837.9235082,
+    "ast_hash": "5a5cc263736a5f5392359df799a8e3c2",
+    "semantic_hash": "5a5cc263736a5f5392359df799a8e3c2"
+  },
+  "firmware/assets/OFL.txt": {
+    "mtime": 1797642288.7956347,
+    "ast_hash": "4538a5afdd18ccebd224405ffe3dee4b",
+    "semantic_hash": "4538a5afdd18ccebd224405ffe3dee4b"
+  },
+  "docs/images/choice.png": {
+    "mtime": 1797400926.2798529,
+    "ast_hash": "35191023db509259f632f2857d6d6202",
+    "semantic_hash": "35191023db509259f632f2857d6d6202"
+  },
+  "docs/images/connection.png": {
+    "mtime": 1797400926.2855651,
+    "ast_hash": "7ba004a84debde393935807eff616293",
+    "semantic_hash": "7ba004a84debde393935807eff616293"
+  },
+  "docs/images/overview.png": {
+    "mtime": 1797408945.461777,
+    "ast_hash": "47991f2646a3f8e0f6eaea46776d4f55",
+    "semantic_hash": "47991f2646a3f8e0f6eaea46776d4f55"
+  },
+  "docs/images/reply.png": {
+    "mtime": 1797408945.4646375,
+    "ast_hash": "570bbed638dbd35afc108215a7fb9a76",
+    "semantic_hash": "570bbed638dbd35afc108215a7fb9a76"
+  },
+  "docs/images/v2.0.4/choice.png": {
+    "mtime": 1797602173.9767597,
+    "ast_hash": "56b3771d9ffaf9285fe980ddc55dc867",
+    "semantic_hash": "56b3771d9ffaf9285fe980ddc55dc867"
+  },
+  "docs/images/v2.0.4/connect.png": {
+    "mtime": 1797602173.977639,
+    "ast_hash": "9da941a5ec609d6ef122ae2fd0d81151",
+    "semantic_hash": "9da941a5ec609d6ef122ae2fd0d81151"
+  },
+  "docs/images/v2.0.4/display.png": {
+    "mtime": 1797602173.978722,
+    "ast_hash": "9f382428861af9737a4009a7201f1ff9",
+    "semantic_hash": "9f382428861af9737a4009a7201f1ff9"
+  },
+  "docs/images/v2.0.4/keyboard.png": {
+    "mtime": 1797602173.97959,
+    "ast_hash": "5ecc65165948ffc2a927ab9094258ee1",
+    "semantic_hash": "5ecc65165948ffc2a927ab9094258ee1"
+  },
+  "docs/images/v2.0.4/nearby.png": {
+    "mtime": 1797602173.980505,
+    "ast_hash": "83e3147fc3b58439ea030e52a0bbd0ed",
+    "semantic_hash": "83e3147fc3b58439ea030e52a0bbd0ed"
+  },
+  "docs/images/v2.0.4/online.png": {
+    "mtime": 1797602173.9815433,
+    "ast_hash": "b2b90a920b011eec6cee07b531dfc58a",
+    "semantic_hash": "b2b90a920b011eec6cee07b531dfc58a"
+  },
+  "docs/images/v2.0.4/overview.png": {
+    "mtime": 1797602173.9829147,
+    "ast_hash": "028eec244fe9d2f314508209936ce375",
+    "semantic_hash": "028eec244fe9d2f314508209936ce375"
+  },
+  "docs/images/v2.0.4/pair.png": {
+    "mtime": 1797602173.9839897,
+    "ast_hash": "5ba574cdd92f638082a1b14dd025e071",
+    "semantic_hash": "5ba574cdd92f638082a1b14dd025e071"
+  },
+  "docs/images/v2.0.4/reply.png": {
+    "mtime": 1797602173.9851713,
+    "ast_hash": "07784ba86ebb11778f1e529a95718717",
+    "semantic_hash": "07784ba86ebb11778f1e529a95718717"
+  },
+  "docs/images/v2.0.4/restricted-home.png": {
+    "mtime": 1797602173.9861913,
+    "ast_hash": "023782f47da6a0b5f62133a6241e1256",
+    "semantic_hash": "023782f47da6a0b5f62133a6241e1256"
+  },
+  "docs/images/v2.0.4/restricted.png": {
+    "mtime": 1797602173.9872513,
+    "ast_hash": "2f0e469a0c6b354049105c7ce079ed18",
+    "semantic_hash": "2f0e469a0c6b354049105c7ce079ed18"
+  },
+  "docs/images/v2.0.4/settings.png": {
+    "mtime": 1797602173.9882667,
+    "ast_hash": "82531a2cd93de055ba954f3afb99b5ce",
+    "semantic_hash": "82531a2cd93de055ba954f3afb99b5ce"
+  },
+  "docs/images/v2.0.4/symbols.png": {
+    "mtime": 1797602173.9890988,
+    "ast_hash": "2a866be147f0eab492fc0a993eaa3226",
+    "semantic_hash": "2a866be147f0eab492fc0a993eaa3226"
+  },
+  "docs/images/v2.0.4/system.png": {
+    "mtime": 1797602173.9901183,
+    "ast_hash": "1af349005b8813dca7863e8e5ffb78ee",
+    "semantic_hash": "1af349005b8813dca7863e8e5ffb78ee"
+  },
+  "docs/images/v2.0.4/tasks.gif": {
+    "mtime": 1797602174.1230586,
+    "ast_hash": "08074b3b50c1a6ae9d74a80682c9da22",
+    "semantic_hash": "08074b3b50c1a6ae9d74a80682c9da22"
+  },
+  "docs/images/v2.0.4/update.png": {
+    "mtime": 1797602174.1283724,
+    "ast_hash": "c888f91a3756d7773383ef5addcad59c",
+    "semantic_hash": "c888f91a3756d7773383ef5addcad59c"
+  }
+}

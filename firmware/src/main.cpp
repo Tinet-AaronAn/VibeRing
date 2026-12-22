@@ -793,11 +793,11 @@ void render(uint32_t now) {
     const auto* image = photo::pixels();
     if (image && (dirty || !splashDrawn)) {
       if (buffered) {
-        photo::pushImage(frame, 0, 0, cx*2, cy*2, image);
+        photo::drawSplash(frame, image);
         frame.pushSprite(&lcd, 0, 0);
       } else {
         lcd.startWrite();
-        photo::pushImage(lcd, 0, 0, cx*2, cy*2, image);
+        photo::drawSplash(lcd, image);
         lcd.endWrite();
       }
       splashDrawn = true;
