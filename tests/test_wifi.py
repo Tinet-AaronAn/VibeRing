@@ -25,6 +25,20 @@ class Watch:
         self.counter = 0
         self.modify = lambda result: result
         self.tamper = False
+        self.local = False
+
+    def result(self, command):
+        action = command["action"]
+        result = dict(action=action, count=2, preferred=1, current=2)
+        if action == "list":
+            result["names"] = ["办公室", "小安的 iPhone"]
+        elif action == "prefer":
+            result.update(preferred=command["index"], index=command["index"])
+        elif action == "remove":
+            result.update(count=1, current=0, index=command["index"])
+        elif action == "unpair":
+            result = {"action": action}
+        return result
 
     def write(self, data):
         self.frames.append(data)
@@ -46,21 +60,17 @@ class Watch:
                 self.response = {"type": "error"}
                 return
             self.received.append(command)
-            action = command["action"]
-            result = dict(action=action, count=2, preferred=1, current=2)
-            if action == "list":
-                result["names"] = ["办公室", "小安的 iPhone"]
-            elif action == "prefer":
-                result.update(preferred=command["index"], index=command["index"])
-            elif action == "remove":
-                result.update(count=1, current=0, index=command["index"])
-            elif action == "unpair":
-                result = {"action": action}
-            plain = json.dumps(self.modify(result), ensure_ascii=False).encode()
+            plain = json.dumps(self.modify(self.result(command)), ensure_ascii=False).encode()
             reply = self.reply.encrypt(self.nonce, plain, client)
             if self.tamper:
                 reply = reply[:-1] + bytes([reply[-1] ^ 1])
             self.response = dict(type="wifiResult", bundle=base64.b64encode(reply).decode())
+        elif kind == "wifiLocal":
+            assert self.local
+            command = dict(msg)
+            del command["type"]
+            self.received.append(command)
+            self.response = dict(type="wifiLocalResult", result=self.modify(self.result(command)))
         else:
             raise AssertionError(kind)
 
@@ -140,6 +150,22 @@ class WifiTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "初始化"):
             self.wifi("list")
         self.assertEqual(self.watch.counter, 0)
+
+    def test_watch_created_identity_manages_wifi_without_usb_key(self):
+        self.watch.local = True
+        self.watch.status.update(configured=False, local=True)
+        self.wifi("list")
+        self.wifi("prefer", 2)
+        self.wifi("remove", 2)
+        self.assertEqual(self.watch.received,
+                         [dict(action="list"), dict(action="prefer", index=2), dict(action="remove", index=2)])
+        types = [json.loads(frame)["type"] for frame in self.watch.frames
+                 if isinstance(frame, bytes) and frame.startswith(b"{") and frame.endswith(b"\n")]
+        self.assertIn("wifiLocal", types)
+        self.assertNotIn("wifiChallenge", types)
+        text = self.out.getvalue()
+        self.assertIn("1. '办公室' 首选", text)
+        self.assertIn("2. '小安的 iPhone' 已连接", text)
 
     def test_authenticated_unpair_preserves_local_management_key(self):
         pairing.usb(self.directory, "COM12", "unpair")

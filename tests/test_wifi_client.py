@@ -30,6 +30,20 @@ class WifiClientTests(unittest.TestCase):
                 wifi.scan(*self.args)
         self.request.assert_not_called()
 
+    def test_local_identity_scans_and_lists_without_usb_key(self):
+        self.status.return_value = dict(configured=False, local=True, wifiUi=True, wifiCapable=True)
+        self.request.side_effect = [dict(state="scanning", job=7),
+                                    dict(state="scanned", job=7, networks=[["Home", -55, True, True]])]
+        self.assertEqual(wifi.scan(*self.args),
+                         [dict(ssid="Home", rssi=-55, secure=True, supported=True)])
+        self.assertTrue(all(call.kwargs == {"local": True} for call in self.request.call_args_list))
+        self.request.reset_mock()
+        self.request.side_effect = None
+        self.request.return_value = dict(names=["Home"], count=1, current=1, preferred=1)
+        self.assertEqual(wifi.saved(*self.args),
+                         dict(configured=True, names=["Home"], current=1, preferred=1))
+        self.assertEqual(self.request.call_args.kwargs, {"local": True})
+
     def test_only_unconfigured_status_allows_initialization(self):
         self.status.return_value["configured"] = False
         self.assertEqual(wifi.saved(*self.args), dict(configured=False, names=[], preferred=0, current=0))

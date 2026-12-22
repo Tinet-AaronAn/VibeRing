@@ -1,4 +1,4 @@
-# VibeRing v2.1.4 固件
+# VibeRing v2.1.5 固件
 
 每次交付新的固件改动（包括本地真机测试）都要先递增版本号，默认升补丁位，同步 `pyproject.toml` 和 `uv.lock` 后重新构建。刷写后通过 USB 回读 `version`，确认与本次构建一致。
 
@@ -51,7 +51,7 @@ make test
 
 ## 唤醒照片
 
-`photo.h` 定义 466×466 RGB565 小端格式、64 字节头、CRC32 和双槽存储；`photo.cpp` 使用现有 `spiffs` 数据分区（3.375 MiB，槽位各 512 KiB），不修改分区表。屏幕绘制须以 `rgb565_t` 传给 M5GFX，不能直接传 `uint16_t*`，否则通道字节序会被颠倒。`make test` 运行 `tests/photo.cpp` 验证 CRC、损坏回退和 2 秒状态机，`tests/face.cpp` 校验照片绘制后的颜色。桌面工具 `uv run --locked python -m bridge photo <PORT> set <图片>` 支持 JPEG/PNG/WebP、≤8 MiB、边长 256–4096，自动裁切缩放后分块上传。2.1.4 起 USB 照片编辑接受电脑管理的身份和表上自建的管理身份（`configured=false`、`local=true`），仅拒绝没有任何管理身份的手表；照片命令没有密钥校验，任何连接 USB 的电脑都能修改照片。绑定 VibeRing 时工作台也要求上传同规格照片，并通过 WSS 的 `welcome.photoRev` 与 `photo.get` 同步。
+`photo.h` 定义 466×466 RGB565 小端格式、64 字节头、CRC32 和双槽存储；`photo.cpp` 使用现有 `spiffs` 数据分区（3.375 MiB，槽位各 512 KiB），不修改分区表。屏幕绘制须以 `rgb565_t` 传给 M5GFX，不能直接传 `uint16_t*`，否则通道字节序会被颠倒。`make test` 运行 `tests/photo.cpp` 验证 CRC、损坏回退和 2 秒状态机，`tests/face.cpp` 校验照片绘制后的颜色。桌面工具 `uv run --locked python -m bridge photo <PORT> set <图片>` 支持 JPEG/PNG/WebP、≤8 MiB、边长 256–4096，自动裁切缩放后分块上传。2.1.4 起 USB 照片编辑接受电脑管理的身份和表上自建的管理身份（`configured=false`、`local=true`），仅拒绝没有任何管理身份的手表；照片命令没有密钥校验，任何连接 USB 的电脑都能修改照片。2.1.5 起表上自建身份的手表也接受明文 `wifiLocal` 管理命令（扫描、列表、切换、设首选、删除），电脑写入过密钥的手表仍使用加密的 `wifiChallenge`/`wifi` 通道。绑定 VibeRing 时工作台也要求上传同规格照片，并通过 WSS 的 `welcome.photoRev` 与 `photo.get` 同步。
 
 ## 刷写后验证
 

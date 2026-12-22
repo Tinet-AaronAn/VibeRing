@@ -1,4 +1,4 @@
-# VibeRing 交互设计 · v2.1.4
+# VibeRing 交互设计 · v2.1.5
 
 适用设备：M5Stack StopWatch，466 × 466 圆形触屏，A、B 两个操作键。本文约定界面如何表达状态、何时允许执行操作，以及如何验证。用户操作步骤见[图文使用指南](介绍.md)，接口和异常处理见[接入与验收](harness-integration-spec.md)。
 

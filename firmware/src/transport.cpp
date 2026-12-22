@@ -307,6 +307,17 @@ bool sendWifi(const JsonDocument& result, const uint8_t* client) {
     return true;
 }
 
+bool sendPlainWifi(const JsonDocument& result) {
+    JsonDocument wrapper;
+    wrapper["type"] = "wifiLocalResult";
+    wrapper["result"].set(result);
+    const size_t len = measureJson(wrapper);
+    if (!len || wrapper.overflowed() || len >= kLineSize || serializeJson(wrapper, line, sizeof(line)) != len)
+        return false;
+    Serial.println(line);
+    return true;
+}
+
 bool wifiJobCommand(const JsonDocument& doc, JsonDocument& result) {
     if (doc["action"] == "scan") {
         if (doc.size() != 1 || !transportWifiScan()) return false;
@@ -336,32 +347,22 @@ bool wifiJobCommand(const JsonDocument& doc, JsonDocument& result) {
     return !result.overflowed();
 }
 
-bool wifiCommand(std::unique_ptr<JsonDocument>& doc) {
-    uint8_t client[12];
-    if (!openWifi(*doc, client)) return false;
-    JsonDocument result;
-    const char* action = (*doc)["action"];
+bool wifiManage(JsonDocument& request, JsonDocument& result) {
+    const char* action = request["action"];
     if (!action) return false;
     result["action"] = action;
     if (!strcmp(action, "scan") || !strcmp(action, "join") || !strcmp(action, "poll"))
-        return wifiJobCommand(*doc, result) && sendWifi(result, client);
-    if (!strcmp(action, "unpair") && doc->size() == 1) {
-        if (job.busy() || !zenava::canClearUsb() || !prefs.clear()) return false;
-        const bool sent = sendWifi(result, client);
-        doc->clear();
-        apply(*doc, {});
-        return sent;
-    }
-    if (!strcmp(action, "list") && doc->size() == 1) {
+        return wifiJobCommand(request, result);
+    if (!strcmp(action, "list") && request.size() == 1) {
         JsonArray names = result["names"].to<JsonArray>();
         for (uint8_t i = 0; i < networks.count; ++i) names.add(networks.entries[i].ssid);
-    } else if ((doc->size() == 2 || doc->size() == 3) && (*doc)["index"].is<uint8_t>()) {
-        const uint8_t index = (*doc)["index"];
+    } else if ((request.size() == 2 || request.size() == 3) && request["index"].is<uint8_t>()) {
+        const uint8_t index = request["index"];
         // A watch-side edit can renumber profiles between the PC's
         // confirmation dialog and this request. Check both fields atomically.
         // Legacy console commands intentionally address a slot only.
-        if (doc->size() == 3 && (!index || !(*doc)["ssid"].is<const char*>() ||
-            networks.find((*doc)["ssid"].as<const char*>()) != index)) return false;
+        if (request.size() == 3 && (!index || !request["ssid"].is<const char*>() ||
+            networks.find(request["ssid"].as<const char*>()) != index)) return false;
         if (!transportWifiManage(action, index)) return false;
         result["index"] = index;
     } else {
@@ -370,7 +371,34 @@ bool wifiCommand(std::unique_ptr<JsonDocument>& doc) {
     result["count"] = networks.count;
     result["preferred"] = networks.preferred;
     result["current"] = transportWifiIndex();
-    return sendWifi(result, client);
+    return true;
+}
+
+bool wifiCommand(std::unique_ptr<JsonDocument>& doc) {
+    uint8_t client[12];
+    if (!openWifi(*doc, client)) return false;
+    JsonDocument result;
+    const char* action = (*doc)["action"];
+    if (!action) return false;
+    if (!strcmp(action, "unpair") && doc->size() == 1) {
+        result["action"] = action;
+        if (job.busy() || !zenava::canClearUsb() || !prefs.clear()) return false;
+        const bool sent = sendWifi(result, client);
+        doc->clear();
+        apply(*doc, {});
+        return sent;
+    }
+    return wifiManage(*doc, result) && sendWifi(result, client);
+}
+
+// The watch-created identity has no key shared with a computer, so keep USB
+// management convenient by accepting plaintext commands only for that identity.
+// Watches initialized over USB keep the authenticated wifiChallenge channel.
+bool localWifiCommand(std::unique_ptr<JsonDocument>& doc) {
+    if (!configured || managed) return false;
+    doc->as<JsonObject>().remove("type");
+    JsonDocument result;
+    return wifiManage(*doc, result) && sendPlainWifi(result);
 }
 
 bool command(size_t len) {
@@ -458,6 +486,8 @@ bool command(size_t len) {
         Serial.println("\"}");
     } else if ((*doc)["type"] == "wifi") {
         return wifiCommand(doc);
+    } else if ((*doc)["type"] == "wifiLocal") {
+        return localWifiCommand(doc);
     } else if (!configured && (*doc)["type"] == "unpair" && doc->size() == 1) {
         if (!zenava::canClearUsb() || !prefs.clear()) return false;
         doc->clear();

@@ -7,7 +7,7 @@
   <img src="docs/images/v2.0.4/choice.png" width="290" alt="点开待办：选中 CSV 文件，等待长按 B 确认">
 </p>
 
-**开发固件 v2.1.4** · [图文使用指南](docs/介绍.md) · [圆弧动效演示](docs/images/v2.0.4/tasks.gif) · [Wi-Fi 与热点](docs/wifi.md) · [交互设计](docs/interaction-design.md)
+**开发固件 v2.1.5** · [图文使用指南](docs/介绍.md) · [圆弧动效演示](docs/images/v2.0.4/tasks.gif) · [Wi-Fi 与热点](docs/wifi.md) · [交互设计](docs/interaction-design.md)
 
 绑定 VibeRing 时可在工作台上传本人识别照片；息屏后主动亮屏会先显示照片 2 秒，再进入任务首页。也可通过 USB 运行 `uv run --locked python -m bridge photo <PORT> set <照片>` 更新照片。
 
@@ -17,7 +17,7 @@
 
 先确认账号有伴随设备权限，**手表所连的网络能访问[开发工作台](https://zenava-harness-dev.hs-sh.tinetcloud.com)**。如果服务仅对公司内网开放，手机热点即使有互联网也可能无法同步。
 
-1. **准备手表。** 原厂新表按[首次烧录指南](docs/first-flash.md)下载最新首刷包。已能进入 VibeRing 的手表无需重刷。从 2.1.2 起新表不需要电脑初始化；想用电脑查看或整理已保存的网络时，再用可信电脑[初始化 USB 管理密钥](docs/desktop-install.md)。
+1. **准备手表。** 原厂新表按[首次烧录指南](docs/first-flash.md)下载最新首刷包。已能进入 VibeRing 的手表无需重刷。从 2.1.2 起新表不需要电脑初始化；想用电脑查看或整理已保存的网络、设置唤醒照片，可直接用 [USB 桌面工具](docs/desktop-install.md)，2.1.5 起表上自行初始化的手表也支持。
 2. **连接 Wi-Fi。** 同时按住 A+B 约 0.8 秒，进入「连接 → Wi-Fi 管理」。选中加密网络，在表上输入密码。短按 A 移动选框，短按 B 执行，或直接触屏。密码会完整显示。
 3. **绑定账号。** 在「连接」页申请配对码。在工作台「设置 → Zenava → 伴随设备 → 添加设备」输入短码，核对账号和授权范围后确认。已显示「已绑定」时无需再申请。
 4. **查看会话。** 连接页显示「Zenava 在线」后返回首页。每页 5 个位置，左右滑动翻页。若显示「等待新会话」，在工作台主会话中开始一轮任务。

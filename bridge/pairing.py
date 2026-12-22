@@ -77,7 +77,15 @@ def _status(device):
     return result
 
 
-def _wifi_request(directory, device, request):
+def _wifi_request(directory, device, request, *, local=False):
+    if local:
+        # A watch-created identity has no shared key with this computer.
+        frame = dict(request, type="wifiLocal")
+        response = exchange(device, frame, "wifiLocalResult", 5)
+        result = response.get("result")
+        if not isinstance(result, dict) or result.get("action") != request["action"]:
+            raise ValueError("设备返回的管理回执无效")
+        return result
     token = usb_token(directory).encode("ascii")
     challenge = exchange(device, {"type": "wifiChallenge"}, "wifiChallenge", 3).get("nonce")
     if not isinstance(challenge, str) or not re.fullmatch(r"[0-9a-f]{24}", challenge):
@@ -109,7 +117,8 @@ def wifi_profiles(directory, port, action, index=None, *, expected_name=None):
         raise ValueError("请使用 list、remove 序号或 prefer 序号")
     with _serial(port) as device:
         status = _status(device)
-        if not status["configured"]:
+        local = status.get("local") is True and not status["configured"]
+        if not status["configured"] and not local:
             raise NotConfigured("请先通过 USB 初始化手表")
         if status.get("wifiCapable") is not True:
             raise ValueError("请先更新支持多 Wi-Fi 的手表固件")
@@ -120,7 +129,7 @@ def wifi_profiles(directory, port, action, index=None, *, expected_name=None):
                 if status.get("wifiUi") is not True:
                     raise ValueError("请先将手表固件升级到 V2.0。")
                 request["ssid"] = expected_name
-        result = _wifi_request(directory, device, request)
+        result = _wifi_request(directory, device, request, local=local)
 
     count, current, preferred = (result.get(k) for k in ("count", "current", "preferred"))
     populated = 1 <= preferred <= count <= 6 and 0 <= current <= count

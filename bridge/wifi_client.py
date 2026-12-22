@@ -50,12 +50,13 @@ def _run(home, port, command):
     pending, done = ("scanning", "scanned") if scan_mode else ("joining", "joined")
     with pairing._serial(port) as device:
         status = pairing._status(device)
-        if not status["configured"]:
-            raise ValueError("请先通过 USB 完成设备配对。")
+        local = status.get("local") is True and not status["configured"]
+        if not status["configured"] and not local:
+            raise ValueError("请先通过 USB 完成设备配对，或在手表上完成初始化。")
         if status.get("wifiUi") is not True:
             raise ValueError("请先把手表固件升级至 V2.0 或更高版本。")
         deadline = time.monotonic() + (35 if scan_mode else 50)
-        result = pairing._wifi_request(home, device, command)
+        result = pairing._wifi_request(home, device, command, local=local)
         job = result.get("job")
         if type(job) is not int or not 0 < job <= 0xffffffff:
             raise ValueError("手表暂时无法开始操作，请稍后再试。")
@@ -71,7 +72,7 @@ def _run(home, port, command):
                 raise ValueError("等待手表超时，结果未确认，请刷新网络列表。")
             time.sleep(0.45)
             # Only read progress. Never retry the join after a lost response.
-            result = pairing._wifi_request(home, device, {"action": "poll", "job": job})
+            result = pairing._wifi_request(home, device, {"action": "poll", "job": job}, local=local)
 
 
 def scan(home, port):
