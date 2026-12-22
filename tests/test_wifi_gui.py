@@ -59,8 +59,11 @@ class FakeWatch:
             raise ValueError("手表已经初始化")
         self.configured = True
 
-    def join(self, home, port, ssid):
-        self.record("join", home, port, ssid)
+    def join(self, home, port, ssid, password=None):
+        if password is None:
+            self.record("join", home, port, ssid)
+        else:
+            self.record("join", home, port, ssid, password)
         if self.join_error:
             raise self.join_error
         if ssid not in self.names:
@@ -203,8 +206,10 @@ class WindowTests(unittest.TestCase):
         self.select(ui.near, 2)
         self.assertTrue(ui.connect.instate(["disabled"]))
         self.select(ui.near, 0)
-        self.assertTrue(ui.connect.instate(["disabled"]))
+        self.assertFalse(ui.connect.instate(["disabled"]))
+        self.assertFalse(ui.entry.instate(["disabled"]))
         self.select(ui.saved, 1)
+        self.assertTrue(ui.entry.instate(["disabled"]))
         ui.connect.invoke()
         self.assertTrue(ui.busy)
         self.assertTrue(ui.port.instate(["disabled"]))
@@ -242,6 +247,29 @@ class WindowTests(unittest.TestCase):
         self.assertEqual(self.watch.calls.count(("remove", HOME, "TEST1", 2)), 1)
         self.select(ui.saved, 0)
         self.assertFalse(ui.remove.instate(["disabled"]))
+
+    def test_new_network_join_accepts_password_and_clears_field(self):
+        self.load()
+        ui = self.ui
+        self.select(ui.near, 0)
+        self.assertFalse(ui.entry.instate(["disabled"]))
+        self.assertEqual(ui.connect.cget("text"), "连接到该网络")
+        ui.password.set("example-pass")
+        ui.connect.invoke()
+        self.wait()
+        self.assertIn(("join", HOME, "TEST1", " 手机 ", "example-pass"), self.watch.calls)
+        self.assertEqual(ui.password.get(), "")
+
+    def test_new_network_join_rejects_short_password_before_write(self):
+        self.load()
+        ui = self.ui
+        self.select(ui.near, 0)
+        ui.password.set("short")
+        ui.connect.invoke()
+        self.assertFalse(ui.busy)
+        self.assertEqual(ui.password.get(), "short")
+        self.assertIn("8–63", ui.status.cget("text"))
+        self.assertFalse(any(c[0] == "join" for c in self.watch.calls))
 
     def test_manual_validation_and_error_privacy(self):
         self.watch.scan_error = ValueError("扫描失败")

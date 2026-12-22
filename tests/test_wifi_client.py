@@ -81,6 +81,17 @@ class WifiClientTests(unittest.TestCase):
         self.assertEqual(wifi.join(*self.args, "家"), 1)
         self.assertEqual(self.request.call_args.args[2], dict(action="join", ssid="家"))
 
+    def test_join_new_network_sends_password_once(self):
+        self.request.side_effect = [dict(state="joined", job=9, index=2)]
+        self.assertEqual(wifi.join(*self.args, "New WiFi", "example-pass"), 2)
+        self.assertEqual(self.request.call_args.args[2],
+                         dict(action="join", ssid="New WiFi", password="example-pass"))
+        self.assertEqual(self.request.call_args.kwargs, {"local": False})
+        for bad in ("short", "x" * 64, "example\0pass", "example\npass", "密码"):
+            with self.subTest(password=bad), self.assertRaises(ValueError):
+                wifi.join(*self.args, "New WiFi", bad)
+        self.request.assert_called_once()
+
     def test_rejected_expired_or_unconfirmed_never_retries_join(self):
         for end in (dict(state="joined", job=3, index=1), dict(state="joined", job=2, index=True),
                     dict(state="scanned", job=2), dict(state="saveError", job=2),

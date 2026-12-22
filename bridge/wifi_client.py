@@ -93,11 +93,14 @@ def scan(home, port):
 
 
 def join(home, port, ssid, password=None):
-    if password is not None:
-        raise ValueError("请在手表上输入 Wi-Fi 密码。")
     if not isinstance(ssid, str) or not ssid.isprintable() or not 1 <= len(ssid.encode()) <= 32:
         raise ValueError("请输入 1–32 个 UTF-8 字节的网络名称。")
     request = {"action": "join", "ssid": ssid}
+    if password is not None:
+        if (not isinstance(password, str) or "\0" in password or "\r" in password or "\n" in password
+                or not 8 <= len(password.encode("utf-8")) <= 63):
+            raise ValueError("请输入 8–63 个字节的 Wi-Fi 密码。")
+        request["password"] = password
     index = _run(home, port, request).get("index")
     if type(index) is not int or not 1 <= index <= 6:
         raise ValueError("手表未确认保存位置，请刷新网络列表。")

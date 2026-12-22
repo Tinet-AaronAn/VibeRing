@@ -322,10 +322,16 @@ bool wifiJobCommand(const JsonDocument& doc, JsonDocument& result) {
     if (doc["action"] == "scan") {
         if (doc.size() != 1 || !transportWifiScan()) return false;
     } else if (doc["action"] == "join") {
-        // Passwords are entered on the watch. USB may only retry a saved network.
+        // Without a password USB only retries a saved network; with one it
+        // adds or updates the profile through the same trial as the watch UI.
         const JsonDocument& request = doc;
-        if (request.size() != 2 || !request["password"].isUnbound() || !request["ssid"].is<const char*>() ||
-            !transportWifiJoin(request["ssid"], nullptr)) return false;
+        if ((request.size() != 2 && request.size() != 3) || !request["ssid"].is<const char*>()) return false;
+        const char* password = nullptr;
+        if (request.size() == 3) {
+            if (!request["password"].is<const char*>()) return false;
+            password = request["password"].as<const char*>();
+        }
+        if (!transportWifiJoin(request["ssid"].as<const char*>(), password)) return false;
     } else if (doc.size() != 2 || !doc["job"].is<uint32_t>() || !job.accepts(doc["job"])) {
         return false;
     }

@@ -1,4 +1,4 @@
-# VibeRing v2.1.5 · 运行架构与研发说明
+# VibeRing v2.1.6 · 运行架构与研发说明
 
 手表通过 Wi-Fi 直连 Zenava Harness。工作台负责设备授权、会话快照、语音转写与命令仲裁；手表负责网络选择、界面、音频采集和本地确认。电脑端只通过 USB 初始化和管理网络，不参与运行时转发。
 
@@ -39,7 +39,7 @@
 
 在可信电脑上运行 `make status PORT=<实际串口>`，把占位符换成端口名。先看 `version`，再定位第一个未满足的条件：
 
-1. `configured=false`：电脑没有管理密钥。`local=true` 时手表使用自己生成的密钥，可以继续往下排查；2.1.5 起电脑通过 USB 明文 `wifiLocal` 通道管理 Wi-Fi，只有希望使用加密 USB 管理通道时才[初始化 USB](desktop-install.md)。两者都为 `false` 说明配网记录不可读或密钥生成失败。
+1. `configured=false`：电脑没有管理密钥。`local=true` 时手表使用自己生成的密钥，可以继续往下排查；2.1.6 起电脑通过 USB 明文 `wifiLocal` 通道管理 Wi-Fi，只有希望使用加密 USB 管理通道时才[初始化 USB](desktop-install.md)。两者都为 `false` 说明配网记录不可读或密钥生成失败。
 2. `wifi=false`：结合 `reason`、`attempts` 排查无线连接。201 为未找到热点，202 为认证失败，204 为连接超时。连上后 `rssi` 单位为 dBm，0 表示未知。
 3. `accessRestricted=true`：对照 `authStage` 和 `authHttp`。`device`、`poll`、`refresh`、`revoke` 和 `handshake` 分别对应申请、确认、刷新、解绑和 WSS 握手。先检查部署访问策略，不能从 403 单独推断用户拒绝授权。
 4. `bound=false`：核对是否首次使用、授权失效或本地记录不可读。显示「安全存储错误」时保留原记录，不要反复初始化。

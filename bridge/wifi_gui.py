@@ -25,7 +25,7 @@ def _worker(results, function, args):
         results.put((value, ""))
 
 
-def _change(client, home, port, names, action, name):
+def _change(client, home, port, names, action, name, password=None):
     # Indices move after removal. Check again after any time spent in the
     # confirmation dialog. Never retry a write on an ambiguous failure.
     if action != "pair" and tuple(client.saved(home, port)["names"]) != names:
@@ -34,7 +34,9 @@ def _change(client, home, port, names, action, name):
         client.pair(home, port)
         return None
     if action == "join":
-        return client.join(home, port, name)
+        if password is None:
+            return client.join(home, port, name)
+        return client.join(home, port, name, password)
     client.manage(home, port, action, names.index(name) + 1, name)
 
 
@@ -104,6 +106,7 @@ class Window:
         self.poll_id = None
         self.source = None
         self.name = tk.StringVar(root)
+        self.password = tk.StringVar(root)
         root.title("VibeRing · 手表 Wi-Fi")
         root.protocol("WM_DELETE_WINDOW", self.close)
         _style(root)
@@ -149,7 +152,7 @@ class Window:
         form = ttk.Frame(page, padding=18)
         form.grid(row=2, column=1, rowspan=2, sticky="nsew", padx=(12, 0), pady=(12, 0))
         form.columnconfigure(0, weight=1)
-        form.rowconfigure(4, weight=1)
+        form.rowconfigure(6, weight=1)
         self.heading = ttk.Label(form, style="Header.TLabel")
         self.heading.grid(row=0, column=0, sticky="w")
         ttk.Label(form, text="当前选择").grid(row=1, column=0, sticky="w", pady=(16, 5))
@@ -157,16 +160,20 @@ class Window:
         self.selected.grid(row=2, column=0, sticky="w")
         self.hint = ttk.Label(form, style="Note.TLabel", wraplength=260, justify="left")
         self.hint.grid(row=3, column=0, sticky="w", pady=(12, 0))
+        ttk.Label(form, text="Wi-Fi 密码（新网络）").grid(row=4, column=0, sticky="w", pady=(12, 5))
+        self.entry = ttk.Entry(form, textvariable=self.password, show="•")
+        self.entry.grid(row=5, column=0, sticky="ew")
         self.connect = ttk.Button(form, style="Join.TButton", command=self.join)
-        self.connect.grid(row=5, column=0, sticky="ew", pady=(16, 10))
-        ttk.Label(form, text="网络名称和密码只在手表上输入，并完整显示。\n请使用 2.4 GHz 个人网络。",
-                  style="Note.TLabel").grid(row=6, column=0, sticky="sw")
+        self.connect.grid(row=7, column=0, sticky="ew", pady=(16, 10))
+        ttk.Label(form, text="已保存的网络直接用表中密码切换。\n新网络的密码只用于本次 USB 连接；请使用 2.4 GHz 个人网络。",
+                  style="Note.TLabel").grid(row=8, column=0, sticky="sw")
 
         self.status = ttk.Label(page, wraplength=720, background=BG, justify="left")
         self.status.grid(row=4, column=0, columnspan=2, sticky="ew", pady=(12, 8))
         self.progress = ttk.Progressbar(page, mode="indeterminate", length=1)
         self.progress.grid(row=5, column=0, columnspan=2, sticky="ew")
         self.name.trace_add("write", lambda *_: self._controls())
+        self.password.trace_add("write", lambda *_: self._controls())
         self._controls()
         root.update_idletasks()
         root.minsize(root.winfo_reqwidth(), root.winfo_reqheight())
@@ -221,6 +228,7 @@ class Window:
                 tree.selection_remove(*tree.selection())
         self.source = source
         self.name.set(name)
+        self.password.set("")
 
     def _selection(self, event):
         tree = event.widget
@@ -255,36 +263,41 @@ class Window:
         name = self.name.get()
         known = name in names
         selected = ready and self.source == self.saved and known
+        nearby = ready and self.source == self.near and self._matches_selection()
         self.port.configure(state="disabled" if self.busy else "readonly")
         for widget, enabled in (
             (self.read_button, not self.busy and bool(self.target)),
             (self.refresh_button, not self.busy), (self.scan_button, ready and not initial),
             (self.prefer, selected and names.index(name) + 1 != self.data["preferred"]),
             (self.remove, selected),
-            (self.connect, initial or selected),
+            (self.entry, ready and not initial and nearby),
+            (self.connect, initial or selected or nearby),
         ):
             widget.state(["!disabled" if enabled else "disabled"])
         for tree in (self.saved, self.near):
             tree.configure(selectmode="browse" if ready else "none")
         self.heading.configure(text="USB 初始化" if initial else "已保存网络" if known else "手表上的网络")
-        self.connect.configure(text="初始化手表" if initial else "切换到此网络")
+        self.connect.configure(text="初始化手表" if initial else "连接到该网络" if nearby else "切换到此网络")
         if self.busy:
             hint = "请保持 USB 连接，等待手表响应。"
         elif not ready:
             hint = "请用 USB 数据线连接手表，确认端口后点击「读取手表」。"
         elif initial:
-            hint = "初始化只保存 USB 管理密钥。Wi-Fi 名称和密码请在手表上输入。"
-        elif not names:
-            hint = "手表还没有保存网络。请在手表的 Wi-Fi 管理中选择附近网络并输入密码。"
+            hint = "初始化只保存 USB 管理密钥。Wi-Fi 也可以在表上或此处配置。"
+        elif nearby:
+            hint = "输入 8–63 位 WPA2 密码后连接；密码只用于本次 USB 连接。"
         elif selected:
-            hint = "使用手表中已保存的密码切换。修改密码也在手表上完成。"
+            hint = "使用手表中已保存的密码切换，无需重新输入密码。"
+        elif not names:
+            hint = "手表还没有保存网络。请选择附近网络并输入密码，或在表上配置。"
         else:
-            hint = "新网络请在手表上输入密码。这里只显示手表扫描到的 2.4 GHz 网络。"
+            hint = "选择附近网络输入密码连接，或选择已保存网络切换。"
         self.hint.configure(text=hint)
 
     def _reset(self):
         self.data = None
         self.networks = []
+        self.password.set("")
         self.saved.delete(*self.saved.get_children())
         self.near.delete(*self.near.get_children())
         self._select(None, "")
@@ -395,9 +408,18 @@ class Window:
             if self.data is snapshot and self._ready() and not self.data.get("configured"):
                 self._write("pair", "")
             return
-        if self.source != self.saved or not self._matches_selection():
-            return
-        self._write("join", self.name.get())
+        if self.source == self.saved and self._matches_selection():
+            self._write("join", self.name.get())
+        elif self.source == self.near and self._matches_selection():
+            password = self.password.get()
+            try:
+                if (not 8 <= len(password.encode("utf-8")) <= 63 or "\0" in password
+                        or "\r" in password or "\n" in password):
+                    raise ValueError
+            except (UnicodeError, ValueError):
+                self._status("请输入 8–63 位 WPA2 密码。", True)
+                return
+            self._write("join", self.name.get(), password)
 
     def manage(self, action):
         if self.source != self.saved or not self._matches_selection():
@@ -414,11 +436,13 @@ class Window:
         if self.data is snapshot and self.source == self.saved and self.name.get() == name and self._matches_selection():
             self._write(action, name)
 
-    def _write(self, action, name):
+    def _write(self, action, name, password=None):
         self.writing = True
+        self.password.set("")
 
         def written(index, error):
             self.writing = False
+            self.password.set("")
             result = error or {"pair": "已完成 USB 初始化。请在手表上配置 Wi-Fi。",
                                "join": f"手表已切换到网络 {index}。",
                                "remove": "已从手表删除网络。",
@@ -428,7 +452,7 @@ class Window:
 
         self._start("手表正在切换，请勿拔线…" if action == "join" else "正在更新手表，请勿拔线…",
                     written, _change, self.client, self.home, self.target,
-                    tuple(self.data["names"]), action, name)
+                    tuple(self.data["names"]), action, name, password)
 
 
 def run(home: Path):
