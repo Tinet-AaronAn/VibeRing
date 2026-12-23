@@ -97,6 +97,12 @@ int main() {
   ack["code"] = "forbidden";
   assert(receive() && s.state == State::Denied && !s.shouldFetch(true, true, false));
   request();
+  ack["code"] = "not_ready";
+  assert(receive() && s.state == State::NotReady && !s.shouldFetch(false, true, false));
+  assert(!s.shouldFetch(true, true, false));
+  s.reset(); // the B-button handler resets before the explicit retry
+  assert(s.shouldFetch(true, true, false));
+  request();
   ack["code"] = "ok";
   for (auto key : {"interactions", "interventions", "completedTasks", "activeTasks", "totalTokens"})
     ack[key] = 0;

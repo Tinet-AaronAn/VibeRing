@@ -20,7 +20,7 @@ inline void millions(char (&out)[32], uint64_t tokens) {
            unsigned(hundredths % 100));
 }
 
-enum class State { Idle, Loading, Ready, Failed, Denied };
+enum class State { Idle, Loading, Ready, Failed, Denied, NotReady };
 
 // One UI-loop owner. Only the day actually shown survives a reboot. Reports
 // and outstanding queries belong to a single authenticated WSS connection.

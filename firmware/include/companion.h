@@ -55,6 +55,8 @@ inline bool dailyAck(daily::Summary& summary, JsonObjectConst root, uint32_t now
   const auto code = field(root["code"]);
   if (code == "forbidden" || code == "unsupported") {
     summary.state = daily::State::Denied;
+  } else if (code == "not_ready") {
+    summary.state = daily::State::NotReady;
   } else if (code == "ok" && field(root["date"]) == summary.date &&
              field(root["tz"]) == "Asia/Shanghai" &&
              root["activeTasks"].is<uint32_t>() && root["interactions"].is<uint32_t>() &&

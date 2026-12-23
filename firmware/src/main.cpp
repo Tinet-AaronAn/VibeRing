@@ -733,6 +733,7 @@ const char* dailyMessage() {
   if (!session.caps.dailyStats) return "工作台暂未提供统计";
   if (!yesterday.date[0]) return "等待校时";
   if (yesterday.state == daily::State::Denied) return "统计不可用，请核对授权";
+  if (yesterday.state == daily::State::NotReady) return "昨日数据尚未就绪";
   if (yesterday.state == daily::State::Failed) return "获取失败，按 B 重试";
   return "正在获取昨日统计";
 }
@@ -992,7 +993,9 @@ void menuInput(settings::Event event, int x, int y) {
         (event == Event::Tap && dial::dailyBack.contains(x, y))) {
       menu = {};
       moveTo(indexOf(focus), false);
-    } else if (event == Event::ClickB && yesterday.state == daily::State::Failed) yesterday.reset();
+    } else if (event == Event::ClickB &&
+               (yesterday.state == daily::State::Failed || yesterday.state == daily::State::NotReady))
+      yesterday.reset();
     return;
   }
   if (wifi_panel::active()) return wifi_panel::input(event, x, y, millis());
