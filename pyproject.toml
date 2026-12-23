@@ -1,6 +1,6 @@
 [project]
 name = "vibering"
-version = "2.1.9"
+version = "2.1.10"
 requires-python = ">=3.11"
 dependencies = [
     "cryptography>=45,<49",

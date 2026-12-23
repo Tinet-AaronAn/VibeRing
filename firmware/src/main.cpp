@@ -70,6 +70,7 @@ constexpr uint32_t dimTimes[] = {motion::idleMs, 30000, 60000};
 uint8_t values[Options] = {1, 0, settings::defaultOffTime, 1, 1, 0, 1, settings::defaultBuzzTime,
                            sound::Full, sound::defaultVolume, 1};
 photo::Splash wakeSplash;
+bool photoNeeded = false;  // welcome advertised a photo for this connection
 bool photoSyncing = false;
 uint32_t photoSyncOffset = 0;
 int choices(int option) {
@@ -218,6 +219,7 @@ void finish(const char* message, Cue cue = Cue::Failed) {
 void invalidate() {
   const bool uncertain = receipt.pending() || dictation::directPending();
   photo::uploadAbort();
+  photoNeeded = false;
   photoSyncing = false;
   dictation::leaveSession();
   if (session.synced && session.caps.preview && !values[Hidden]) resuming = true;
@@ -1436,8 +1438,13 @@ void requestPhotoChunk() {
 }
 
 void startPhotoSync() {
-  abortPhotoSync();
-  if (!session.photoRev || session.photoRev == photo::activeCrc()) return;
+  // transportSend() requires the current connection to have delivered its
+  // first snapshot. Synchronise after that snapshot, never inside welcome.
+  if (!photoNeeded || photoSyncing || !available()) return;
+  if (!session.photoRev || session.photoRev == photo::activeCrc()) {
+    photoNeeded = false;
+    return;
+  }
   if (!photo::uploadBegin(photo::payloadSize, session.photoRev)) return;
   photoSyncing = true;
   photoSyncOffset = 0;
@@ -1453,7 +1460,7 @@ bool onCompanionMessage(const String& text) {
       invalidate();
       const bool ok = session.welcome(root);
       if (!session.caps.preview) clearHome();
-      if (ok) startPhotoSync();
+      photoNeeded = ok && session.photoRev != 0;
       return ok;
     }
     if (type == "photo.chunk") {
@@ -1468,8 +1475,9 @@ bool onCompanionMessage(const String& text) {
         return true;
       }
       if (photo::uploadReceived() == photo::payloadSize) {
-        photo::uploadCommit();
+        const bool saved = photo::uploadCommit();
         photoSyncing = false;
+        photoNeeded = !saved;
         dirty = true;
       } else {
         photoSyncOffset = photo::uploadReceived();
@@ -1479,10 +1487,15 @@ bool onCompanionMessage(const String& text) {
     }
     if (type == "photo.error") {
       abortPhotoSync();
+      photoNeeded = false;
       return true;
     }
     if (type == "ack" && available()) receiveAck(root);
-    if (type != "snapshot" || snapshot(root)) return true;
+    if (type != "snapshot") return true;
+    if (snapshot(root)) {
+      startPhotoSync();  // A snapshot marks this connection online; resume/start here.
+      return true;
+    }
   }
   invalidate();
   return false;
