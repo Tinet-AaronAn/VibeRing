@@ -54,6 +54,8 @@ inline Status describe(bool configured, bool reconnecting, bool wifi, bool onlin
     if (!strcmp(phase, "version")) return {"协议不兼容", "请更新固件", 0};
     if (!strcmp(phase, "retry") && seconds)
         return {"链路已断开", "Wi-Fi 已连接", seconds};
+    // An update check holds the only socket, so the link is down on purpose.
+    if (!strcmp(phase, "ota")) return {"检查更新中", "链路已暂停，检查完成后自动恢复", 0};
     if (!strcmp(phase, "hello") || !strcmp(phase, "sync")) return {"同步中", "Wi-Fi 已连接", 0};
     return {"Zenava 连接中", "Wi-Fi 已连接", 0};
 }

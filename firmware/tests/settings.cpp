@@ -512,5 +512,7 @@ int main() {
     assert(!strcmp(describe(true, false, true, false, false, "idle", 0, 0).title, "未绑定"));
     assert(!strcmp(describe(true, false, true, false, true, "sync", 0, 0).title, "同步中"));
     assert(!strcmp(describe(true, false, true, true, true, "online", 0, 0).title, "Zenava 在线"));
+    assert(!strcmp(describe(true, false, true, false, true, "ota", 0, 0).title, "检查更新中"));
+    assert(!strcmp(describe(true, false, true, false, true, "tls", 0, 0).title, "Zenava 连接中"));
     assert(describe(true, false, true, false, true, "retry", 0, 2).retrySeconds == 2);
 }
