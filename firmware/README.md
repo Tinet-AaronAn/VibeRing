@@ -25,7 +25,7 @@ make test
 2. 在验收过的提交上打标签并推送。例：项目版本为 `2.0.5` 时，执行 `git tag -a v2.0.5 -m "VibeRing v2.0.5"`，再执行 `git push origin v2.0.5`。不要重推或移动已发布的标签。
 3. 从 [Releases](https://github.com/Tinet-AaronAn/VibeRing/releases) 下载附件并核对 `SHA256SUMS`。`*-factory.zip` 包含从 `0x0` 写入的合并镜像、包内校验文件和首刷说明；`*-ota.bin` 是未经修改的 PlatformIO 应用镜像，供 Harness 分发。
 
-`ota.json` 记录应用的 `version`、`file`、`size`（字节）和 `sha256`，**不是手表可直接使用的清单**。Harness 需托管 `*-ota.bin`，在 [latest 接口](../docs/harness-integration-spec.md#固件-ota-更新)提供对应的同源 `url`、版本、大小与摘要，不可跳转 GitHub。GitHub Actions 不会向 Harness 上传或启用 OTA。发布到 Harness 前务必核对环境；手表开机联网后可能自动升级。
+`ota.json` 记录应用的 `version`、`file`、`size`（字节）和 `sha256`，**不是手表可直接使用的清单**。Harness 需托管 `*-ota.bin`，在 [latest 接口](../docs/harness-integration-spec.md#固件-ota-更新)提供对应的同源 `url`、版本、大小与摘要，不可跳转 GitHub。本仓库的 GitHub Actions 不负责上架：分支或合并后它只编译、测试并留档构建产物，正式版按标签发布 GitHub Release；把 `*-ota.bin` 与清单发布到 Harness 的是仓库外另一条 CI/CD 流水线，不需要人工上传，触发时机以那条流水线为准。上架是否生效以 latest 接口返回的 `version` 为准，不要手工改清单。发布到 Harness 前务必核对环境；手表开机联网后可能自动升级。
 
 本地复现：在仓库根目录依次运行 `make firmware`、`make test`、`uv run --locked python firmware/tools/package_release.py`。输出在 `firmware/.build/release/`；可加 `--tag vX.Y.Z` 模拟标签校验。该流程不连接手表。
 

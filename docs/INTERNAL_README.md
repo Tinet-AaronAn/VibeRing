@@ -47,6 +47,21 @@
 
 排查记录只保留必要的状态字段。不要输出令牌、配对短码、密码、原始任务、音频或完整审批参数。
 
+## 发布与上架
+
+1. **分支推送。** [firmware.yml](../.github/workflows/firmware.yml) 在任意分支推送或手动运行时，于 ubuntu-24.04 执行 `make firmware` 和 `make test`，再用 `firmware/tools/package_release.py` 打出 `VibeRing-v<版本>-factory.zip`、`VibeRing-v<版本>-ota.bin`、`ota.json` 和 `SHA256SUMS`，作为 `vibering-stopwatch` 产物保留 14 天。分支产物可用于验证，但不会发布。
+2. **合并与版本。** 每个交付版本先递增 `pyproject.toml` 的补丁位、同步 `uv.lock` 并重新构建，`make firmware` 会把该版本写进镜像。合并到 `main` 后同样再跑一次构建，但合并本身不产生正式版。
+3. **标签发布。** 只有推送与 `pyproject.toml` 一致的 `vX.Y.Z` 标签才创建 GitHub Release：工作流校验 `SHA256SUMS`，用 `gh release create` 附上首刷包和 OTA 镜像。标签不匹配、镜像校验失败、分区布局不符或 OTA 文件超过 6 MiB 都会阻止发布。
+4. **自动上架。** GitHub Release 之后，仓库外还有一条 CI/CD 流水线把 `*-ota.bin` 与清单发布到 Harness，设备只从 latest 接口取清单。这一步不在本仓库配置里，不需要人工上传 `ota.bin`，也不要手工改清单绕过它；触发时机以那条流水线为准，发布后可能有一小段延迟。
+5. **核对。** 用设备当前版本请求清单，返回的 `version` 与 `ota.json` 一致即为已上架，只有严格更高的版本才会让手表提示安装：
+
+```sh
+curl -s -H 'X-VibeRing-Version: <手表当前版本>' \
+  https://zenava-harness-dev.hs-sh.tinetcloud.com/api/companions/firmware/latest
+```
+
+发布前先确认目标环境，再推送标签：手表开机联网后可能自动升级，撤销一次错误上架比阻止一次发布难。
+
 ## 开发与验证
 
 按[固件说明](../firmware/README.md)准备开发环境。`make firmware` 使用 `pyproject.toml` 的版本号；`make test` 运行 Python 用例和固件主机测试。测试不会请求真实账号授权。更新设备静态文案时，使用现有 Noto Sans SC 归档和 `uv run --script firmware/tools/dial_type.py` 刷新 VLW 字形，原始归档校验值见脚本。

@@ -83,4 +83,4 @@ uvx --from esptool==5.7.0 esptool --chip esp32s3 -p "$PORT" write-flash 0x0 fact
 
 - **没有新增端口或连接超时**：换一根数据线，直连电脑 USB 口，关闭占用串口的程序，重新插拔后再确认端口。仍无法连接时，按 [M5Stack StopWatch 官方说明](https://docs.m5stack.com/zh_CN/core/StopWatch)进入下载模式。
 - **写入中断或校验失败**：保持供电，重新校验文件并确认端口，再从第 3 步重试，可在 `write-flash` 前加 `-b 115200` 降速。不要使用 `--force`。
-- **GitHub 有新版，表上仍显示已是最新**：GitHub 发布和 Harness OTA 上架是两步。手表只会安装 Harness 提供的、版本号严格更高的镜像，不会直接下载 GitHub 附件。
+- **GitHub 有新版，表上仍显示已是最新**：GitHub 发布和 Harness OTA 上架是两步，第二步由仓库外的 CI/CD 流水线自动完成，需要等它跑完。手表只会安装 Harness 提供的、版本号严格更高的镜像，不会直接下载 GitHub 附件。核对方法见[发布与上架](INTERNAL_README.md#发布与上架)。
