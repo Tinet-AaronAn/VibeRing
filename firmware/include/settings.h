@@ -6,7 +6,8 @@
 namespace settings {
 constexpr uint32_t holdMs = 800;
 constexpr uint32_t longAMs = 600;
-constexpr uint32_t recordMs = 450;
+constexpr uint32_t recordMs = 450, toggleRecordMs = 2000;
+constexpr uint16_t voiceSeconds[] = {30, 120, 300};
 constexpr uint32_t draftMs = 60000;
 constexpr uint32_t offTimes[] = {15000, 30000, 60000, 300000, 0};
 constexpr uint8_t defaultOffTime = 1;
@@ -140,6 +141,7 @@ class Keys {
     enum State { Wait, Idle, A, B, Confirming, Chord, Touching };
     State state = Wait;
     uint32_t last = 0, since = 0, held = 0, lastBoth = 0;
+    uint32_t recordThreshold = recordMs;
     bool chordArmed = false, recordingKey = false, center = false;
     int dx = 0, dy = 0;
     bool moved = false;
@@ -152,7 +154,7 @@ public:
     bool centerHold() const { return state == Touching && center && !moved; }
     bool recordingHold() const { return state == B && recordingKey; }
     float progress() const {
-        return float(held) / (recordingHold() ? recordMs : holdMs);
+        return float(held) / (recordingHold() ? recordThreshold : holdMs);
     }
     // UI changes invalidate single-key actions, never the settings gesture.
     void drain() { if (!chording()) state = Wait; }
@@ -161,7 +163,7 @@ public:
 
     Event poll(uint32_t now, bool a, bool b, bool touch, bool awaiting, bool canConfirm,
                int x = 0, int y = 0, bool canRecord = false, bool overview = false,
-               bool preview = false) {
+               bool preview = false, bool toggleRecord = false) {
         const uint32_t delta = now - last;
         const bool gap = delta > 180;
         last = now;
@@ -254,6 +256,7 @@ public:
             since = now;
             held = 0;
             recordingKey = canRecord;
+            recordThreshold = toggleRecord ? toggleRecordMs : recordMs;
             if (a) state = A;
             if (b) state = canConfirm ? Confirming : B;
         } else if (!a && !b) {
@@ -265,7 +268,7 @@ public:
                 return Event::ClickB;
         } else if (recordingHold() || confirming()) {
             held += gap ? 100 : delta;
-            if (held >= (recordingHold() ? recordMs : holdMs)) {
+            if (held >= (recordingHold() ? recordThreshold : holdMs)) {
                 const Event action = confirming() ? Event::Confirm : Event::Record;
                 drain();
                 return action;
@@ -275,7 +278,7 @@ public:
     }
 };
 
-enum Section { Connection, Display, Alerts, Privacy, Diagnostics, Yesterday, Sections };
+enum Section { Connection, Display, Alerts, Voice, Diagnostics, Yesterday, Sections };
 constexpr int pairingRow = 0;
 constexpr int reconnectRow = 1;
 constexpr int wifiRow = 2;
@@ -287,7 +290,8 @@ struct Menu {
     int rows() const {
         if (section == Connection) return wifiRow + 1;
         if (section == Display) return 5;
-        return section == Privacy || section == Yesterday ? 1 : 4;
+        if (section == Voice) return 3;
+        return section == Yesterday ? 1 : 4;
     }
     bool onDaily() const { return open && inside && section == Yesterday; }
     bool onPreview() const { return open && inside && section == Alerts && row == 3; }

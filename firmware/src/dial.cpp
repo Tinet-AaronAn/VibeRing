@@ -86,7 +86,7 @@ void Face::settingsHub(int selected, const char* summary, const char* version) {
   static_assert(settings::Yesterday == motion::count, "Five sectors plus one shortcut");
   constexpr int dx[] = {0, 130, 105, -105, -130};
   constexpr int dy[] = {-144, -43, 105, 105, -43};
-  constexpr const char* labels[] = {"连接", "显示", "提醒", "隐私", "系统"};
+  constexpr const char* labels[] = {"连接", "显示", "提醒", "语音", "系统"};
   menuRing(selected);
   for (int i = 0; i < motion::count; ++i)
     text(labels[i], dx[i], dy[i], i == selected ? cyan : white, 72);

@@ -15,10 +15,10 @@ int16_t ram[480000];
 int16_t effects[65536];
 int16_t musicBuffer[48000];
 bool musicAllocated = false;
-size_t used = 0;
+size_t used = 0, audioBytes = 0;
 bool allocated = false, outOfMemory = false;
 void* heap_caps_malloc(size_t bytes, int flags) {
-  if (bytes < sizeof ram) {
+  if (bytes < sizeof ram && bytes != 160000) {
     if (outOfMemory) return nullptr;
     if (bytes == sizeof musicBuffer) {
       assert(!musicAllocated);
@@ -30,13 +30,14 @@ void* heap_caps_malloc(size_t bytes, int flags) {
     assert(used <= sizeof(effects)/sizeof(*effects));
     return effects + offset;
   }
-  assert(!allocated && bytes == sizeof ram && flags == 3);
+  assert(!allocated && (bytes == sizeof ram || bytes == 160000) && flags == 3);
+  audioBytes = bytes;
   if (outOfMemory) return nullptr;
   allocated = true;
   return ram;
 }
 void mbedtls_platform_zeroize(void* ptr, size_t bytes) {
-  assert(allocated && ptr == ram && bytes == sizeof ram);
+  assert(allocated && ptr == ram && bytes == audioBytes);
   std::memset(ptr, 0, bytes);
 }
 void heap_caps_free(void* ptr) {
@@ -46,7 +47,7 @@ void heap_caps_free(void* ptr) {
     return;
   }
   assert(allocated && ptr == ram);
-  for (int16_t sample : ram) assert(sample == 0);
+  for (size_t i = 0; i < audioBytes / 2; ++i) assert(ram[i] == 0);
   allocated = false;
 }
 
@@ -79,7 +80,7 @@ void xTaskNotifyWait(uint32_t, uint32_t, uint32_t* bits, uint32_t timeout) {
     if (!pending) throw Parked{};
     *bits = pending;
   } else {
-    assert(timeout <= 30000);
+    assert(timeout <= 300000);
     duringCapture();
     if (!pending) now += timeout;
   }
@@ -136,7 +137,7 @@ struct {
     bool begin() { running = !fail; return running; }
     bool record(int16_t* ptr, size_t n, uint32_t hz, bool stereo) {
       assert(running && !queued && n == 320 && hz == 16000 && !stereo);
-      assert(ptr >= ram && ptr + n <= ram + 480000);
+      assert(ptr >= ram && ptr + n <= ram + audioBytes / 2);
       if (reject) return false;
       queued = ptr;
       return true;
@@ -218,12 +219,12 @@ bool transportAudio(const uint8_t* data, size_t length) {
 
 namespace {
 String streamId;
-void openStream(bool forAnswer = false) {
+void openStream(bool forAnswer = false, uint16_t seconds = 30, bool automatic = false, bool toggle = false) {
   dictation::cancel();
   drain();
   frames = 0;
   messages.clear();
-  dictation::start("s-1", "T_2", forAnswer);
+  dictation::start("s-1", "T_2", forAnswer, seconds, automatic, toggle);
   assert(messages.size() == 1 && messages[0].size() == 4);
   assert(messages[0]["type"] == "audio.start");
   assert(messages[0]["task"] == "s-1" && messages[0]["turn"] == "T_2");
@@ -231,8 +232,8 @@ void openStream(bool forAnswer = false) {
   assert(!streamId.empty() && streamId.size() <= 64);
 }
 
-void dictate(bool forAnswer = false) {
-  openStream(forAnswer);
+void dictate(bool forAnswer = false, bool automatic = false) {
+  openStream(forAnswer, 30, automatic);
   duringCapture = [] {
     for (int i = 0; i < 50; ++i) M5.Mic.complete();
     assert(!dictation::receive("other", "ready", ""));
@@ -252,6 +253,81 @@ void dictate(bool forAnswer = false) {
   assert(!allocated && messages.size() == 2 && messages[1].size() == 3);
   assert(messages[1]["type"] == "audio.end" && messages[1]["id"] == streamId);
   assert(messages[1]["frames"] == 50);
+}
+
+void extendedVoice() {
+  using namespace dictation;
+  for (uint16_t seconds : {120, 300}) {
+    openStream(false, seconds, true, true);
+    assert(audioBytes == 160000);
+    duringCapture = [] {
+      assert(receive(streamId, "ready", ""));
+      size_t redraws = 0;
+      const size_t total = maxSeconds * 50;
+      for (size_t n = 0; n < total; ++n) {
+        M5.Mic.complete();
+        now += 20;
+        congested = n >= 250 && n < 300;
+        redraws += poll(false);  // Releasing B does not stop toggle mode.
+        if (n == 100) {
+          dial::Face face;
+          draw(face, "录音");
+          assert(face.body.find("2 / ") != String::npos && face.body.find("短按 B 结束") != String::npos);
+        }
+        poll(false);  // Catch up after congestion.
+      }
+      assert(redraws <= maxSeconds + 2u && frames == total);
+    };
+    drain();
+    assert(!allocated && messages.size() == 2 && messages[1]["frames"] == seconds*50);
+    const String text(4096, 'x');
+    now += 36000;
+    assert(receive(streamId, "draft", text) && directPending() && !reviewing());
+    assert(!receive(streamId, "draft", text) && messages.size() == 3);
+    assert(messages[2]["type"] == "prompt" && messages[2]["text"] == text);
+    assert(receive(messages[2]["id"].as<String>(), "accepted", ""));
+    cancel();
+  }
+  openStream(false, 30, false, true);
+  duringCapture = [] {
+    settings::Keys keys;
+    assert(receive(streamId, "ready", ""));
+    auto press = [&](bool a, bool b, bool touch = false) {
+      now += 50;
+      M5.Mic.complete();
+      gesture(keys, now, a, b, touch, 0, 0);
+      poll(b);
+    };
+    press(false,true); press(false,false);
+    press(true,true); press(false,true); press(false,false);
+    press(false,true,true); press(false,false);
+    assert(voice::recording());
+    press(false,true); press(false,false);
+    assert(!voice::recording() && messages.back()["type"] == "audio.end");
+  };
+  drain();
+  assert(receive(streamId, "draft", String(1000, 'a')) && reviewing() && !canSend());
+  for (int i = 0; i < 10; ++i) scroll(settings::Event::NextPage);
+  assert(canSend());
+  cancel();
+  for (const auto& invalid : {String(), String("   "), String(4097,'a'), String("a\0b",3)}) {
+    dictate(false, true);
+    assert(receive(streamId, "draft", invalid) && messages.size() == 2 && !directPending());
+    cancel();
+  }
+  dictate(true, true);
+  assert(receive(streamId, "draft", "答题") && answerDraft() && messages.size() == 2);
+  cancel();
+  openStream(false, 300, true);
+  duringCapture = [] {
+    assert(receive(streamId, "ready", ""));
+    for (int i = 0; i < 250; ++i) M5.Mic.complete();
+    poll(true);
+  };
+  drain();
+  assert(!allocated && !retrying() && messages.back()["type"] == "audio.cancel");
+  assert(!receive(streamId, "draft", "late"));
+  cancel();
 }
 
 void protocol() {
@@ -409,10 +485,7 @@ void protocol() {
   assert(messages.size() == 2 && !active());
 
   dictate();
-  assert(receive(streamId, "draft", String(501, 'x')));
-  for (int i = 0; i < 10; ++i) scroll(Event::NextPage);
-  assert(!canSend() && screen().hint.find("草稿过长") != String::npos);
-  assert(screen().hint.find("发送") == String::npos);
+  assert(receive(streamId, "draft", String(4097, 'x')) && !reviewing());
   confirm();
   assert(messages.size() == 2);
   cancel();
@@ -818,5 +891,26 @@ int main() {
 
 #if __has_include(<ArduinoJson.h>)
   protocol();
+  extendedVoice();
 #endif
+  assert(!begin(0, 60));
+  assert(begin(0, 300));
+  duringCapture = [] {
+    uint8_t data[frameBytes];
+    for (size_t i = 0; i < 15000; ++i) {
+      assert(M5.Mic.queued == ram + (i % 250) * frameSamples);
+      M5.Mic.complete();
+      ram[(i % 250) * frameSamples] = int16_t(i);
+      if (i < 100) continue;
+      const size_t n = i - 100;
+      releaseFrame(n + 1);  // An out-of-order release must not discard n.
+      assert(readFrame(n, data) && data[0] == uint8_t(n) && data[1] == uint8_t(n >> 8));
+      releaseFrame(n);
+      assert(!readFrame(n, data));
+    }
+  };
+  drain(); poll();
+  assert(ready() && !data() && samples() == 300 * sampleRate && !failedCapture());
+  clear(); drain();
+  assert(!allocated);
 }

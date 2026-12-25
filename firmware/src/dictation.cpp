@@ -17,17 +17,21 @@ enum Phase { Idle, Starting, Streaming, Recognizing, Review, Sending, Checking, 
 Phase phase = Idle;
 String task, turn, id, draft;
 const char* message = "";
-uint32_t since, lastDraw, lastFrame;
+uint32_t since, lastFrame;
+uint16_t maxSeconds, shownSeconds;
+bool automatic, latched, stopRequested;
+constexpr size_t promptLimit = 4096;
 constexpr uint32_t connectMs = 10000;
 constexpr uint32_t uploadMs = 20000;
-// The gateway aborts ASR at 30 s. Keep a margin so its own reply wins the race.
-constexpr uint32_t recognizeMs = 35000;
+// Short recordings keep the original deadline; long clips need gateway support.
+uint32_t recognizeMs() { return maxSeconds == 30 ? 35000 : 120000; }
 uint32_t stoppedAt;
 bool stopped;
 size_t sent;
 int offset;
 std::vector<std::string> lines;
-bool tooLong, answering, cancelled;
+bool answering, cancelled;
+uint32_t reviewMs() { return maxSeconds == 30 ? settings::draftMs : 300000; }
 
 void enter(Phase next) {
   phase = next;
@@ -94,6 +98,7 @@ void abortStream(const char* status) {
 }
 
 void uploadFailed(const char* status) {
+  if (maxSeconds != 30) return abortStream("上传失败，请重录");
   // Keep the captured PCM so the user can retry without speaking again.
   cancelled = send("audio.cancel");
   message = status;
@@ -106,7 +111,7 @@ void uploadFailed(const char* status) {
 bool timedOut(uint32_t now) {
   if (!streamOpen()) return false;
   if (phase == Recognizing) {
-    if (now - since >= recognizeMs) {
+    if (now - since >= recognizeMs()) {
       abortStream("转写超时，请重录");
       return true;
     }
@@ -132,7 +137,7 @@ bool wrap(const char* text, size_t& units) {
   auto p = reinterpret_cast<const uint8_t*>(text);
   bool visible = false;
   int width = 0;
-  lines.emplace_back();
+  if (!automatic) lines.emplace_back();
   while (*p) {
     const auto begin = p;
     unsigned cp = *p++;
@@ -146,10 +151,13 @@ bool wrap(const char* text, size_t& units) {
       }
       if (three && cp < 0x800) return false;
     }
-    ++units;
+    if (++units > promptLimit) return false;
     if (cp == '\n' || cp == '\r') {
       if (cp == '\r' && *p == '\n') { ++p; ++units; }
-      lines.emplace_back();
+      if (!automatic) {
+        if (lines.size() >= 512) return false;
+        lines.emplace_back();
+      }
       width = 0;
       continue;
     }
@@ -158,15 +166,25 @@ bool wrap(const char* text, size_t& units) {
         (cp >= 0x2028 && cp <= 0x202f) || (cp >= 0x2060 && cp <= 0x206f) ||
         (cp >= 0xd800 && cp <= 0xdfff) || cp == 0xfffd || cp == 0xfeff ||
         !lgfx::fonts::efontCN_24.updateFontMetric(&metric, cp) || metric.x_advance <= 0) return false;
+    if (cp != ' ' && cp != 0x3000) visible = true;
+    if (automatic) continue;
     if (width + metric.x_advance > 288) {
+      if (lines.size() >= 512) return false;
       lines.emplace_back();
       width = 0;
     }
     lines.back().append(reinterpret_cast<const char*>(begin), p-begin);
     width += metric.x_advance;
-    if (cp != ' ' && cp != 0x3000) visible = true;
   }
   return visible;
+}
+
+void submitPrompt() {
+  if (!newId('p') || !send("prompt")) return finish("未发送");
+  sound::play(Cue::Lock);
+  draft = "";
+  lines.clear();
+  enter(Sending);
 }
 
 void review(const String& text) {
@@ -181,13 +199,14 @@ void review(const String& text) {
     sound::play(Cue::Draft);
     return;
   }
-  if (text.length() > 3 * 500) return finish("草稿过长，请缩短重录");
+  if (text.length() > 3 * promptLimit) return finish("草稿过长，请缩短重录");
   size_t units = 0;
-  if (strlen(text.c_str()) != text.length() || !wrap(text.c_str(), units))
-    return finish("草稿无法完整显示，未发送");
-  tooLong = units > 500;
+  const bool valid = strlen(text.c_str()) == text.length() && wrap(text.c_str(), units);
+  if (units > promptLimit) return finish("草稿过长，请缩短重录");
+  if (!valid) return finish("草稿无效，未发送");
   draft = text;
   if (draft.length() != text.length()) return finish("内存不足，未发送");
+  if (automatic) return submitPrompt();
   offset = 0;
   enter(Review);
   sound::play(Cue::Draft);
@@ -201,19 +220,23 @@ bool reviewing() { return phase == Review; }
 bool retrying() { return phase == Retry; }
 bool protectedInput() { return streamOpen() || reviewing() || retrying(); }
 bool canSend() {
-  return !answering && reviewing() && millis()-since < settings::draftMs && atEnd() && !tooLong;
+  return !answering && reviewing() && millis()-since < reviewMs() && atEnd();
 }
 
 settings::Event gesture(settings::Keys& keys, uint32_t now, bool a, bool b, bool touch, int x, int y) {
   using settings::Event;
   // Don't let a chord open Settings or become a send/cancel on release.
-  const bool interactive = reviewing() || retrying();
-  if ((a && b) || (!interactive && b)) {
+  // Starting B leaves Keys in Wait. Only a fresh, isolated short press
+  // after release may finish a latched recording, never a chord or touch.
+  const bool canStop = latched && (phase == Starting || phase == Streaming) && voice::recording();
+  const bool interactive = reviewing() || retrying() || canStop;
+  if ((a && b) || (!interactive && b) || (canStop && touch)) {
     keys.block();
     return Event::None;
   }
   const Event event = keys.poll(now, a, b, reviewing() && touch, false,
       reviewing() ? canSend() : retrying(), x, y);
+  if (canStop && event == Event::ClickB) stopRequested = true;
   if (event == Event::LongA) return event;
   if (reviewing() && (event == Event::Confirm || event == Event::ClickB ||
       event == Event::Older || event == Event::Newer ||
@@ -257,18 +280,23 @@ void retry() {
   sound::play(Cue::Lock);
 }
 
-void start(const String& selectedTask, const String& selectedTurn, bool forAnswer) {
+void start(const String& selectedTask, const String& selectedTurn, bool forAnswer,
+           uint16_t seconds, bool autoSend, bool toggle) {
   if (active() || !validKey(selectedTask) || !validKey(selectedTurn)) return;
   answering = forAnswer;
+  maxSeconds = answering ? 30 : seconds;
+  automatic = !answering && autoSend;
+  latched = !answering && toggle;
+  stopRequested = false;
   task = selectedTask;
   turn = selectedTurn;
-  if (task != selectedTask || turn != selectedTurn || !newId('a') || !voice::begin(sound::recordVolume()))
+  if (task != selectedTask || turn != selectedTurn || !newId('a') || !voice::begin(sound::recordVolume(), maxSeconds))
     return finish("麦克风不可用");
   if (!send("audio.start")) return finish("连接不可用");
   sent = 0;
   stopped = false;
   cancelled = false;
-  lastDraw = millis();
+  shownSeconds = UINT16_MAX;
   enter(Starting);
 }
 
@@ -282,12 +310,7 @@ void scroll(settings::Event event) {
 }
 
 void confirm() {
-  if (!canSend()) return;
-  if (!newId('p') || !send("prompt")) return finish("未发送");
-  sound::play(Cue::Lock);
-  draft = "";
-  lines.clear();
-  enter(Sending);
+  if (canSend()) submitPrompt();
 }
 
 bool poll(bool held) {
@@ -296,16 +319,19 @@ bool poll(bool held) {
   if (phase == Starting || phase == Streaming) {
     const bool recording = voice::recording();
     voice::poll();
-    if (!held) voice::stop();
+    if (latched ? stopRequested : !held) voice::stop();
     if (recording && voice::ready()) {
       stopped = true;
       stoppedAt = now;
       sound::play(Cue::Stop);
     }
     if (!voice::recording() && !voice::ready()) {
-      abortStream("未录到完整音频");
+      abortStream(voice::failedCapture() ? "录音中断，请重录" : "未录到完整音频");
       return true;
     }
+    const size_t samples = voice::samples();
+    const bool redraw = recording && (stopped || (samples && shownSeconds != samples / voice::sampleRate));
+    if (redraw) shownSeconds = samples / voice::sampleRate;
     if (phase == Streaming) {
       // At most one frame per loop. Do not flood a small WS queue after
       // delayed ready, a redraw or a stalled capture.
@@ -314,10 +340,14 @@ bool poll(bool held) {
         uint8_t frame[voice::frameBytes];
         if (voice::readFrame(sent, frame)) {
           if (!transportAudio(frame, sizeof(frame))) {
+            // Long captures retain this unread frame until the queue has room.
+            // Overflow or the upload deadline aborts instead of sending a gap.
+            if (maxSeconds != 30) return redraw;
             if (voice::ready()) uploadFailed("网络拥塞，请重试");
             else abortStream("网络拥塞，已取消");
             return true;
           }
+          voice::releaseFrame(sent);
           ++sent;
           // Keep the original schedule and catch up on following loops after
           // a redraw or capture stall instead of staying permanently behind.
@@ -333,11 +363,8 @@ bool poll(bool held) {
         return true;
       }
     }
-    if (recording && (stopped || now-lastDraw >= 120)) {
-      lastDraw = now;
-      return true;
-    }
-  } else if (phase == Review && elapsed >= settings::draftMs) {
+    return redraw;
+  } else if (phase == Review && elapsed >= reviewMs()) {
     finish("草稿已过期，请重录");
     return true;
   } else if (directPending() && elapsed >= 4000) {
@@ -383,10 +410,7 @@ void draw(dial::Face& face, const char* title) {
     for (int i = 0; i < visible; ++i)
       face.text(lines[offset+i].c_str(), 0, (2*i-visible+1)*16, white, 302);
     face.scrollbar(offset, count, 0, muted);
-    if (tooLong) {
-      face.text("草稿过长，请缩短重录", 0, 106, orange, 280, 17);
-      face.text("长按 A 取消", 0, 135, muted, 200, 17);
-    } else if (!atEnd()) {
+    if (!atEnd()) {
       face.text("短按 B 下滚，读到底后长按 B 发送", 0, 106, muted, 292, 17);
       face.text("长按 A 取消", 0, 135, muted, 200, 17);
     } else {
@@ -406,12 +430,13 @@ void draw(dial::Face& face, const char* title) {
   if ((phase == Starting || phase == Streaming) && voice::recording()) {
     face.text(voice::samples() ? "正在录音" : "准备录音", 0, -50, red, 240, 38);
     char timer[32];
-    snprintf(timer, sizeof(timer), "%.1f / 30 秒", double(voice::samples())/voice::sampleRate);
+    snprintf(timer, sizeof(timer), "%u / %u 秒", unsigned(voice::samples()/voice::sampleRate), unsigned(maxSeconds));
     face.text(timer, 0, 4, white, 220);
-    face.text("松开 B 查看转写", 0, 58, white, 252);
+    face.text(latched ? "短按 B 结束" : "松开 B 结束", 0, 58, white, 252);
+    face.text(automatic ? "转写后自动发送" : "转写后确认发送", 0, 96, muted, 252, 17);
   } else {
     const char* label = phase == Starting ? "等待上传" : phase == Streaming ? "上传录音中" :
-                        phase == Recognizing ? "转写中" : phase == Sending ? "等待回执" :
+                        phase == Recognizing ? (automatic ? "转写后自动发送" : "转写中") : phase == Sending ? "等待回执" :
                         phase == Checking ? "查询回执" : message;
     face.text(label, 0, -10, white, 310);
   }

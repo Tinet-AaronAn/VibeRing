@@ -61,14 +61,14 @@ companion::Completions completions;
 settings::Pulse messagePulse, testPulse;
 uint32_t messageWakes = 0, messageBuzzes = 0, motorErrors = 0;
 Preferences uiPrefs;
-enum Option { Brightness, DimTime, ScreenOff, Animation, Vibration, Hidden, AllMessages, BuzzTime,
-              SoundMode, Volume, WakePhoto, Options };
-constexpr const char* optionKeys[] = {"brightness", "dim", "off", "motion", "buzz", "private", "buzzAll",
-                                      "buzzTime", "sound", "volume", "wakePhoto"};
+enum Option { Brightness, DimTime, ScreenOff, Animation, Vibration, ToggleRecord, AllMessages, BuzzTime,
+              SoundMode, Volume, WakePhoto, VoiceDuration, AutoSend, Options };
+constexpr const char* optionKeys[] = {"brightness", "dim", "off", "motion", "buzz", "toggleRecord", "buzzAll",
+                                      "buzzTime", "sound", "volume", "wakePhoto", "voiceDuration", "autoSend"};
 constexpr uint8_t brightnessLevels[] = {72, 142, 220};
 constexpr uint32_t dimTimes[] = {motion::idleMs, 30000, 60000};
 uint8_t values[Options] = {1, 0, settings::defaultOffTime, 1, 1, 0, 1, settings::defaultBuzzTime,
-                           sound::Full, sound::defaultVolume, 1};
+                           sound::Full, sound::defaultVolume, 1, 0, 0};
 photo::Splash wakeSplash;
 bool photoNeeded = false;  // welcome advertised a photo for this connection
 bool photoSyncing = false;
@@ -77,14 +77,13 @@ int choices(int option) {
   if (option == ScreenOff) return settings::offChoices;
   if (option == BuzzTime) return settings::buzzChoices;
   if (option == Volume) return sound::volumeLevels;
-  return option <= DimTime || option == SoundMode ? 3 : 2;
+  return option <= DimTime || option == SoundMode || option == VoiceDuration ? 3 : 2;
 }
 uint32_t idleMs() { return dimTimes[values[DimTime]]; }
 uint32_t offMs() { return settings::offTimes[values[ScreenOff]]; }
 
 void loadOptions() {
   if (!uiPrefs.begin("watch-ui", false)) {
-    values[Hidden] = 1;
     values[SoundMode] = sound::Off;
     return;
   }
@@ -93,7 +92,6 @@ void loadOptions() {
     if (!uiPrefs.isKey(optionKeys[i])) continue;
     const auto value = uiPrefs.getUChar(optionKeys[i], 255);
     if (value < choices(i)) values[i] = value;
-    else if (i == Hidden) values[i] = 1;
     else if (i == SoundMode) values[i] = sound::Off;
   }
 }
@@ -140,7 +138,7 @@ bool selectable(const Task& t) {
          !attempted.count(t.card.request) && attempted.size() < 512;
 }
 bool ready() {
-  return !screen.asleep && !menu.open && !values[Hidden] && available() && detail &&
+  return !screen.asleep && !menu.open && available() && detail &&
          !receipt.pending() && selectable(current()) &&
          (current().card.approval ? !review.lines.empty() : form.active());
 }
@@ -152,7 +150,7 @@ bool canSubmit() {
 bool voiceAnswer() { return ready() && form.active() && form.page == questions::Page::Voice; }
 bool voiceAvailable() { return session.caps.prompt && session.caps.pcm && !form.voiceDenied; }
 bool historyOpen() {
-  return detail && !menu.open && !values[Hidden] && available() && !current().waiting() &&
+  return detail && !menu.open && available() && !current().waiting() &&
          !receipt.pending() && !current().id.empty();
 }
 bool canDictate() { return historyOpen() && current().voice(session.caps); }
@@ -192,7 +190,7 @@ void moveTo(int index, bool open) {
   review = {};
   form = {};
   const auto& card = current().card;
-  if (detail && !values[Hidden] && selectable(current())) {
+  if (detail && selectable(current())) {
     if (card.approval) review.open(card.heading, card.body, card.extra, dial::approvalAdvance);
     else form.open(card.items, dial::approvalAdvance, current().answerKey());
   }
@@ -202,7 +200,7 @@ void moveTo(int index, bool open) {
 }
 
 int nextPending() {
-  if (!available() || values[Hidden]) return -1;
+  if (!available()) return -1;
   return deck.pending(session, notified, page, selectable);
 }
 
@@ -222,7 +220,7 @@ void invalidate() {
   photoNeeded = false;
   photoSyncing = false;
   dictation::leaveSession();
-  if (session.synced && session.caps.preview && !values[Hidden]) resuming = true;
+  if (session.synced && session.caps.preview) resuming = true;
   session = {};
   deck.disconnect();
   page = focus = 0;
@@ -265,7 +263,7 @@ void restoreHome() {
   // Same namespace as USB unpair. Never import legacy, unscoped labels.
   if (!homePrefs.begin("watch-net", false)) return;
   if (!homePrefs.isKey(homeKey)) return;
-  if (!values[Hidden] && zenava::bound()) {
+  if (zenava::bound()) {
     const size_t length = homePrefs.getBytesLength(homeKey);
     if (length == sizeof(retention::LegacyCache)) {
       retention::LegacyCache legacy{};
@@ -298,7 +296,7 @@ void saveHome() {
 }
 
 void updateDeck(const companion::Projection& previous, const companion::Projection& next) {
-  if (values[Hidden] || !next.caps.preview || !zenava::bound()) {
+  if (!next.caps.preview || !zenava::bound()) {
     deck.liveOnly(next);
     return;
   }
@@ -341,7 +339,7 @@ bool snapshot(JsonObjectConst root) {
   for (auto& t : next.tasks) {
     const int previous = session.find(t.id);
     const Task* prior = previous >= 0 ? &session.tasks[previous] : nullptr;
-    if (prior && session.caps.preview && !values[Hidden]) t.inheritPreview(*prior);
+    if (prior && session.caps.preview) t.inheritPreview(*prior);
     if (resuming && !prior && deck.missed(t, values[AllMessages])) missed = true;
     if (completions.observe(prior, t)) buzzForCompletion = true;
     if (t.waiting()) {
@@ -445,6 +443,12 @@ void receiveAck(JsonObjectConst root) {
   if (!companion::identifier(id) || code.empty()) return;
   if (!receipt.matches(id)) {
     if (!dictation::active()) return;
+    if (code == "draft" && !voiceAnswer() && !canDictate()) {
+      dictation::cancel();
+      keys.block();
+      dirty = true;
+      return;
+    }
     const auto draft = companion::field(root["text"], 32768);
     if (!dictation::receive(id.c_str(), code.c_str(), draft.c_str())) return;
     if (voiceAnswer()) {
@@ -457,7 +461,7 @@ void receiveAck(JsonObjectConst root) {
         form.voiceDenied = true;
       }
     } else if (code == "forbidden" || code == "unsupported") session.caps.pcm = false;
-    // A delayed ready does not change the waiting gesture. A draft must
+    // A delayed ready does not change the waiting gesture. A manual draft must
     // always be confirmed by a new press after the recording key is up.
     if (code != "ready" || dictation::resultMessage()) keys.drain();
     screen.activeAt = millis();
@@ -483,7 +487,7 @@ State state(const Task& t) {
   if (!available()) return {"未同步", dial::vacant};
   if (t.waiting()) {
     if (attempted.count(t.card.request)) return {"待核对", orange};
-    return {selectable(t) && !values[Hidden] ? "等你" : "待处理", orange};
+    return {selectable(t) ? "等你" : "待处理", orange};
   }
   if (t.state == "error") return {"出错", red};
   if (t.state == "done") return {"已完成", green};
@@ -518,14 +522,14 @@ void overview() {
   dial::Slot ring[pageSize];
   const bool online = available();
   int pending = 0;
-  if (online && !values[Hidden])
+  if (online)
     for (const auto& t : session.tasks) pending += t.waiting();
   for (int i = 0; i < pageSize; ++i) {
     const auto& task = slotAt(i);
     const auto st = slotState(i);
-    const char* shown = online && !values[Hidden] && fits(task.label(), 2048) ? task.label().c_str() : nullptr;
+    const char* shown = online && fits(task.label(), 2048) ? task.label().c_str() : nullptr;
     const auto* row = deck.at(indexOf(i));
-    if (row && row->live < 0 && !values[Hidden] && fits(row->name, 2048)) shown = row->name;
+    if (row && row->live < 0 && fits(row->name, 2048)) shown = row->name;
     ring[i] = {shown, st.label, st.color, st.label};
   }
   const auto& task = current();
@@ -544,8 +548,7 @@ void overview() {
   else if (task.id.empty()) {
     title = ring[focus].name && strcmp(ring[focus].name, "会话") ? ring[focus].name : generic.c_str();
     status = "历史 · 只读";
-  } else if (values[Hidden]) title = "隐私模式";
-  else {
+  } else {
     face.slotName(shortName, ring[focus].name, 196);
     title = *shortName && strcmp(shortName, "会话") ? shortName : generic.c_str();
   }
@@ -559,7 +562,6 @@ const char* unavailableReason(const Task& task) {
   using Block = companion::Card::Block;
   const auto& c = task.card;
   if (receipt.pending()) return "等待回执，请勿重发";
-  if (values[Hidden]) return "请在隐私设置中显示内容";
   if (!available()) return "等待重新同步";
   if (attempted.count(c.request)) return "已提交，请核对结果";
   if (c.block == Block::Missing) return "工作台未下发表端操作";
@@ -575,13 +577,16 @@ void details() {
   const int index = indexOf(focus);
   const auto st = state(task);
   char name[40];
-  face.slotName(name, !values[Hidden] && fits(task.label(), 2048) ? task.label().c_str() : nullptr, 160);
+  face.slotName(name, fits(task.label(), 2048) ? task.label().c_str() : nullptr, 160);
   const String title = number(index) + " " + name;
   if (historyOpen()) {
     if (dictation::active()) return dictation::draw(face, title.c_str());
     String hint = settings::atBottom(historyOffset, history.size()) ? "已到底" :
                   history.size() > settings::historyRows ? "B 滚动" : "";
-    if (canDictate()) hint += hint.isEmpty() ? "按住 B 说话" : " · 按住 B 说话";
+    if (canDictate()) {
+      if (!hint.isEmpty()) hint += " · ";
+      hint += values[ToggleRecord] ? "按 B 两秒录音" : "按住 B 说话";
+    }
     face.history(title.c_str(), st.label, st.color, history, historyOffset, hint.c_str(),
                  session.caps.preview ? "暂无回复" : "未授权预览");
   } else if (ready()) {
@@ -623,8 +628,8 @@ void orbit(uint32_t now, bool animate) {
   }
 }
 
-constexpr const char* options[] = {"亮度", "闲置降亮", "自动熄屏", "动效", "震动", "隐藏任务内容",
-                                   "所有消息", "震动时长", "声音", "音量", "唤醒照片"};
+constexpr const char* options[] = {"亮度", "闲置降亮", "自动熄屏", "动效", "震动", "录音方式",
+                                   "所有消息", "震动时长", "声音", "音量", "唤醒照片", "最长时长", "发送方式"};
 const char* menuError = nullptr;
 
 const char* linkState() { return transportStatus().title; }
@@ -634,7 +639,10 @@ int menuOption(int row) {
     constexpr int rows[] = {Vibration, SoundMode, Volume, AllMessages};
     return rows[row];
   }
-  if (menu.section == settings::Privacy) return Hidden;
+  if (menu.section == settings::Voice) {
+    constexpr int rows[] = {ToggleRecord, VoiceDuration, AutoSend};
+    return rows[row];
+  }
   if (menu.section == settings::Display) {
     constexpr int rows[] = {Brightness, DimTime, ScreenOff, Animation, WakePhoto};
     return rows[row];
@@ -643,6 +651,12 @@ int menuOption(int row) {
 }
 
 String optionValue(int i) {
+  if (i == ToggleRecord) return values[i] ? "长按启动" : "按住说话";
+  if (i == AutoSend) return values[i] ? "自动发送" : "确认发送";
+  if (i == VoiceDuration) {
+    const char* labels[] = {"30 秒", "2 分钟", "5 分钟"};
+    return labels[values[i]];
+  }
   if (i == Brightness || i == Volume) {
     const char* levels[] = {"低", "中", "高", "最大"};
     static_assert(sizeof(levels)/sizeof(*levels) == sound::volumeLevels, "One label per volume level");
@@ -668,7 +682,7 @@ String summary() {
     case settings::Connection: return linkState();
     case settings::Display: return "亮度 " + optionValue(Brightness);
     case settings::Alerts: return "声音 " + optionValue(SoundMode) + (values[Vibration] ? " · 有震动" : " · 无震动");
-    case settings::Privacy: return values[Hidden] ? "已隐藏 · 只读" : "完整显示";
+    case settings::Voice: return optionValue(ToggleRecord) + " · " + optionValue(VoiceDuration);
     case settings::Yesterday: return "昨日统计";
     default: return "更新与诊断";
   }
@@ -719,8 +733,7 @@ void pollDaily(uint32_t now) {
   const auto previous = yesterday.state;
   const auto day = yesterday.day;
   yesterday.tick(time(nullptr), now, available());
-  if (values[Hidden]) yesterday.reset();
-  if (yesterday.shouldFetch(menu.onDaily() && !screen.asleep, available() && session.caps.dailyStats, values[Hidden]) &&
+  if (yesterday.shouldFetch(menu.onDaily() && !screen.asleep, available() && session.caps.dailyStats, false) &&
       !receipt.pending() && !dictation::active() && !ota::pending()) {
     char request[160];
     yesterday.start(now, esp_random(), request);
@@ -730,7 +743,6 @@ void pollDaily(uint32_t now) {
 }
 
 const char* dailyMessage() {
-  if (values[Hidden]) return "隐私模式已隐藏统计";
   if (!available()) return "请先连接 Zenava";
   if (!session.caps.dailyStats) return "工作台暂未提供统计";
   if (!yesterday.date[0]) return "等待校时";
@@ -760,10 +772,15 @@ void drawMenu() {
     return;
   }
   if (menu.section == settings::Diagnostics) return drawSystem();
-  label(menu.section == settings::Display ? "显示" : menu.section == settings::Alerts ? "提醒" : "隐私",
+  label(menu.section == settings::Display ? "显示" : menu.section == settings::Alerts ? "提醒" : "语音",
         0, -150, cyan, large);
   if (menuError) label(menuError, 0, -107, orange);
-  else if (menu.section == settings::Privacy) label("隐藏后仅可在工作台处理", 0, -107, muted);
+  else if (menu.section == settings::Voice && menu.row == 2)
+    label(values[AutoSend] ? "转写后直接发送，不再确认" : "转写后需长按 B 发送", 0, -107, muted);
+  else if (menu.section == settings::Voice && menu.row == 1)
+    label("长录音需工作台支持", 0, -107, muted);
+  else if (menu.section == settings::Voice && values[ToggleRecord])
+    label("按 B 两秒启动，短按结束", 0, -107, muted);
   else if (menu.onPreview()) label("B 试听  长按 B 切换消息范围", 0, -107, muted);
   else label("A 切换  B 修改", 0, -107, muted);
   for (int i = 0; i < menu.rows(); ++i) {
@@ -830,8 +847,8 @@ void render(uint32_t now) {
     }
   } else ambient = false;
   const bool dailyPage = menu.onDaily();
-  const bool hasReport = dailyPage && yesterday.state == daily::State::Ready && available() && !values[Hidden];
-  const bool moving = buffered && values[Animation] &&
+  const bool hasReport = dailyPage && yesterday.state == daily::State::Ready && available();
+  const bool moving = buffered && values[Animation] && !dictation::active() &&
                       (dailyPage ? hasReport && now-screen.activeAt < idleMs() :
                        !menu.open && (fast || ambient || receipt.pending()));
   const uint32_t interval = fast || (!detail && ambient) ? 40 : 66;
@@ -905,7 +922,7 @@ int sector(int x, int y) {
 
 void tap(int x, int y) {
   if (!detail) {
-    if (dial::pending.contains(x, y) && !values[Hidden]) {
+    if (dial::pending.contains(x, y)) {
       const int pending = nextPending();
       if (pending >= 0) return moveTo(pending, true);
       for (int i = 0; i < int(session.tasks.size()); ++i)
@@ -940,10 +957,6 @@ bool saveOption(int i, uint8_t next) {
     return false;
   }
   values[i] = next;
-  if (i == Hidden) {
-    if (!clearHome()) menuError = "缓存清除失败";
-    if (!next && available()) updateDeck({}, session);
-  }
   return true;
 }
 
@@ -1130,7 +1143,7 @@ void input(uint32_t now) {
   const bool interaction = a || b || touched || powerPressed || M5.BtnPWR.wasClicked();
   const bool idle = screen.asleep || (!menu.open && !detail && keys.idle());
   const bool showDaily = yesterday.shouldShow(idle && !interaction && !wakeForMessage &&
-      !receipt.pending() && !dictation::active() && notice.isEmpty() && !values[Hidden] &&
+      !receipt.pending() && !dictation::active() && notice.isEmpty() &&
       available() && !ota::pending());
   if (showDaily) {
     sound::play(Cue::Daily);
@@ -1208,7 +1221,7 @@ void input(uint32_t now) {
                   canSubmit() || revokeConfirm || install || wifi_panel::confirmingDelete() || menu.onPreview(),
                   touch.x-cx, touch.y-cy,
                   (canDictate() || (voiceAnswer() && voiceAvailable())) && !dictation::active(),
-                  !menu.open && !detail, menu.onPreview());
+                  !menu.open && !detail, menu.onPreview(), canDictate() && values[ToggleRecord]);
   if (keys.confirming() || keys.chording() || keys.centerHold())
     sound::play(sound::beat(previous, keys.progress()));
   else if (charging && previous >= .2f && event != Event::Confirm && event != Event::Toggle &&
@@ -1293,7 +1306,8 @@ void input(uint32_t now) {
   const bool wasDetail = detail;
   const int oldPage = page, oldFocus = focus, oldPick = pick;
   if (event == Event::Record && canDictate()) {
-    dictation::start(current().id.c_str(), current().turn.c_str());
+    dictation::start(current().id.c_str(), current().turn.c_str(), false,
+                     settings::voiceSeconds[values[VoiceDuration]], values[AutoSend], values[ToggleRecord]);
     dirty = true;
   } else if (ready() && current().card.approval &&
              (event == Event::ClickB || event == Event::Older || event == Event::Newer)) {
@@ -1334,7 +1348,7 @@ void input(uint32_t now) {
   else if (oldPick != pick) sound::play(pick < 0 ? Cue::Cancel : Cue::Step);
   else if (oldPage != page && event != Event::ClickA) sound::play(Cue::Page);
   else if (oldFocus != focus || oldPage != page)
-    sound::play(current().waiting() && !values[Hidden] ? Cue::FocusPending :
+    sound::play(current().waiting() ? Cue::FocusPending :
                 indexOf(focus) == 0 ? Cue::Wrap : Cue::Step);
   else if (event == Event::ClickB && ready() && pick < 0) sound::play(Cue::Blocked);
 }
@@ -1407,7 +1421,7 @@ DisplayStatus displayStatus() {
   out.vibrationMs = settings::buzzTimes[values[BuzzTime]];
   out.brightness = screen.asleep ? 0 : lcd.getBrightness();
   out.cachedSlots = cachedSlots;
-  if (available() && !values[Hidden]) {
+  if (available()) {
     for (const auto& t : session.tasks) {
       out.voiceSlots += t.voice(session.caps);
       out.previewSlots += session.caps.preview;

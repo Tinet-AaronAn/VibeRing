@@ -14,7 +14,8 @@ bool retrying();
 bool protectedInput();  // Recording, uploading, recognizing, reviewing or retrying upload.
 settings::Event gesture(settings::Keys& keys, uint32_t now, bool a, bool b, bool touch, int x, int y);
 bool canSend();
-void start(const String& task, const String& turn, bool forAnswer = false);
+void start(const String& task, const String& turn, bool forAnswer = false,
+           uint16_t seconds = 30, bool automatic = false, bool toggle = false);
 const char* answerDraft();
 bool directPending();
 const char* resultMessage();

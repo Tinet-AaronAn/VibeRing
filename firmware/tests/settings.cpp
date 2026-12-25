@@ -11,12 +11,12 @@ enum Input { Released = 0, A = 1, B = 2, Both = A | B, Touch = 4 };
 struct Watch {
     settings::Keys keys;
     uint32_t now = UINT32_MAX - 400;
-    bool awaiting = false, selected = false, canRecord = false, overview = false;
+    bool awaiting = false, selected = false, canRecord = false, overview = false, toggle = false;
 
     void sample(uint32_t delta, int buttons, Event expected = Event::None, int x = 0, int y = 0) {
         now += delta;
         const auto event = keys.poll(now, buttons & A, buttons & B, buttons & Touch,
-                                     awaiting, selected, x, y, canRecord, overview);
+                                     awaiting, selected, x, y, canRecord, overview, false, toggle);
         assert(event == expected);
         if (event == Event::Cancel) selected = false;
     }
@@ -43,6 +43,21 @@ int main() {
         ended.sample(100, B);
         ended.sample(50, B, Event::Record);
     }
+    Watch toggle;
+    toggle.canRecord = toggle.toggle = true;
+    toggle.sample(1, Released);
+    toggle.sample(1, B);
+    toggle.hold(B, 1000);
+    assert(toggle.keys.progress() == 0.5f);
+    toggle.sample(1, Released); // Not a scroll, not a recording.
+    toggle.sample(1, B);
+    toggle.hold(B, 1999);
+    toggle.sample(1, B, Event::Record);
+    toggle.sample(1, Released);
+    settings::Menu voiceMenu;
+    voiceMenu.section = settings::Voice;
+    assert(voiceMenu.rows() == 3 && settings::voiceSeconds[0] == 30 &&
+           settings::voiceSeconds[1] == 120 && settings::voiceSeconds[2] == 300);
     Watch voice;
     voice.canRecord = true;
     voice.sample(1, Released);
