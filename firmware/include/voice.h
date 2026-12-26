@@ -5,13 +5,16 @@
 
 #include "sound.h"
 
-// Single loop caller. One worker owns both M5.Mic and M5.Speaker; configure
-// both before M5.begin(), but never start their shared codec concurrently.
+// Single loop caller. The audio worker owns the board's shared codec;
+// capture and playback must never run concurrently.
 namespace voice {
 constexpr uint32_t sampleRate = 16000, frameMs = 20, limitMs = 30000;
 constexpr size_t frameSamples = sampleRate * frameMs / 1000;
 constexpr size_t frameBytes = frameSamples * sizeof(int16_t);
 constexpr size_t maxFrames = limitMs / frameMs;
+// Covers the entire 10 s ready handshake plus scheduling headroom.
+constexpr size_t ringFrames = 12000 / frameMs;
+constexpr uint32_t catchUpMs = 12;
 
 // Accept a new capture only when idle. Hardware starts asynchronously; if it
 // fails, poll() returns to idle without publishing an empty recording.
@@ -28,7 +31,6 @@ bool recording();
 bool ready();
 const int16_t* data();  // Short recordings only, valid from ready() until clear().
 size_t samples();       // Complete int16_t samples, not bytes.
-// While recording, only the immutable prefix published by the mic is readable.
-// Once stopped, pad the final frame if needed. Always signed PCM16-LE.
+// Only complete, published frames are readable. Always signed PCM16-LE.
 bool readFrame(size_t index, uint8_t (&out)[frameBytes]);
 }  // namespace voice

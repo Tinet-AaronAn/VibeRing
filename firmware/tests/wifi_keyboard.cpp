@@ -16,13 +16,17 @@ static void checkButtons(const std::vector<Box>& controls) {
 }
 
 int main() {
-    checkButtons({tabs[0], tabs[1], tabs[2], rows[0], rows[1], rows[2], prev, listBack, next});
-    checkButtons({actions[0], actions[1], actions[2], actions[3], back});
+    checkButtons({tabs[0], tabs[1], tabs[2], rows[0], rows[1], rows[2], prev, next});
+    checkButtons({actions[0], actions[1], actions[2], actions[3]});
+    checkButtons({keepEditing, discardPassword});
+    assert(rows[2].h >= 74 && actions[3].h >= 66 && submit.w >= 210);
     Keyboard keyboard;
+    assert(keyboard.tap(-74, 132) == Keyboard::Result::Stay);
+    keyboard.clear();
     auto tap = [&](Box b) { return keyboard.tap(b.x, b.y); };
     bool seen[128] = {};
     for (int layout = 0; layout < 4; ++layout) {
-        std::vector<Box> controls = {cancel, submit, tools[0], tools[1], tools[2], tools[3]};
+        std::vector<Box> controls = {submit, tools[0], tools[1], tools[2], tools[3]};
         assert(keyboard.upper == bool(layout&1) && keyboard.symbols == bool(layout&2));
         for (int i = 0; i < 3; ++i) {
             const char* keys = keyboard.row(i);
@@ -87,7 +91,7 @@ int main() {
     assert(keyboard.focus == 0);
     for (int i = 0; i < 5; ++i) keyboard.commit();
     assert(tap(submit) == Keyboard::Result::Join && keyboard.selected(Keyboard::Connect));
-    assert(tap(cancel) == Keyboard::Result::Return && keyboard.selected(Keyboard::Back));
+    assert(keyboard.tap(-74, 159) == Keyboard::Result::Join && keyboard.selected(Keyboard::Connect));
 
     // Page switches between the 27- and 25-character symbol layouts.
     assert(keyboard.keyCount() == 27);

@@ -51,6 +51,8 @@ struct Form {
   uint32_t draftAt = 0;
   const char* warning = nullptr;
   bool voiceDenied = false;
+  bool rereading = false;
+  bool discardDraft = false, discardSelected = false;
   approval::Advance advance = nullptr;
 
   bool active() const { return !answers.empty(); }
@@ -83,6 +85,7 @@ struct Form {
     if (active()) edit(items, 0);
   }
   void show(Page next) {
+    discardDraft = discardSelected = false;
     page = next;
     focus = 0;
     warning = nullptr;
@@ -104,6 +107,7 @@ struct Form {
     else choices(items[index]);
   }
   void read(const Items& items, Page next) {
+    rereading = next == Page::Prompt && page == Page::More;
     show(next);
     const auto& q = items[index];
     const auto& a = answers[index];
@@ -205,6 +209,10 @@ struct Form {
     focusNext(q);
   }
   Effect back(const Items& items) {
+    if (page == Page::Prompt && rereading) {
+      choices(items[index]);
+      return Effect::Changed;
+    }
     if (page == Page::Review) edit(items, index);
     else if (page != Page::Choices && page != Page::Prompt) {
       draft.clear();
@@ -236,7 +244,8 @@ struct Form {
       else return Effect::Blocked;
       return Effect::Changed;
     }
-    if (tap && dial::readerAction(0).contains(x,y)) return back(items);
+    if (tap && page == Page::Review && dial::readerAction(0).contains(x,y)) return back(items);
+    const auto forward = page == Page::Review ? dial::readerAction(1) : dial::readerNext;
     if (tap && page == Page::Review && dial::answerText.contains(x,y)) return back(items);
     if (event == Event::Older || event == Event::ClickA) {
       focus = 0;
@@ -247,7 +256,7 @@ struct Form {
       reader.page = reader.pages()-1;
       return Effect::Changed;
     }
-    const bool activate = event == Event::ClickB || (tap && dial::readerAction(1).contains(x,y));
+    const bool activate = event == Event::ClickB || (tap && forward.contains(x,y));
     if (!activate && event != Event::Newer) return Effect::Blocked;
     if (reader.move(1)) return Effect::Changed;
     if (page == Page::Review && !last(items)) {
@@ -269,12 +278,30 @@ struct Form {
   Effect input(const Items& items, settings::Event event, int x = 0, int y = 0) {
     using settings::Event;
     if (!active() || index >= int(items.size())) return Effect::Blocked;
+    if (discardDraft) {
+      if (event == Event::ClickA) {
+        discardSelected = !discardSelected;
+        return Effect::Changed;
+      }
+      if ((event == Event::ClickB && discardSelected) ||
+          (event == Event::Tap && dial::answerRow(1).contains(x,y))) return back(items);
+      if (event == Event::LongA || event == Event::ClickB ||
+          (event == Event::Tap && dial::answerRow(0).contains(x,y))) {
+        discardDraft = discardSelected = false;
+        return Effect::Changed;
+      }
+      return Effect::Blocked;
+    }
+    if (page == Page::Draft && event == Event::LongA) {
+      discardDraft = true;
+      return Effect::Changed;
+    }
+    if (event == Event::NextPage) event = Event::Newer;
     if (event == Event::LongA) return back(items);
     if (reading()) return readerInput(items, event, x, y);
     const auto& q = items[index];
     if (page == Page::Voice) {
-      if (event == Event::ClickA || (event == Event::Tap && dial::historyBack.contains(x,y)))
-        return back(items);
+      if (event == Event::ClickA) return back(items);
       return Effect::Blocked;
     }
     const bool list = page == Page::Choices;
@@ -290,7 +317,8 @@ struct Form {
       return Effect::Changed;
     }
     if (event == Event::ClickA) {
-      focus = (focus+1) % (count + ((list && !fast) || page == Page::More ? 2 : 1));
+      // Only visit visible actions. Long A and a right swipe always go back.
+      focus = (focus+1) % (count + (list ? (fast ? 1 : 2) : 0));
       if (list && focus < size) first = focus/3*3;
       if (fast && focus < size) choose(q, focus);
       return Effect::Changed;
@@ -299,17 +327,14 @@ struct Form {
     if (event == Event::Tap) {
       for (int i = 0; i < rows; ++i)
         if (dial::answerRow(i).contains(x,y)) action = start+i;
-      if (dial::answerAction(0).contains(x,y)) action = count;
-      if ((list || page == Page::More) && dial::answerAction(1).contains(x,y)) action = count+1;
+      if (list) {
+        if ((fast ? dial::singleAction : dial::answerAction(0)).contains(x,y)) action = count;
+        if (!fast && dial::answerAction(1).contains(x,y)) action = count+1;
+      }
     }
     if (action < 0) return Effect::Blocked;
     if (!list) {
-      if (action == count) return back(items);
       if (page == Page::More) {
-        if (action == count+1) {
-          choices(q);
-          return back(items);
-        }
         if (action == 0) read(items, Page::Prompt);
         if (action == 1) show(Page::Voice);
         if (action == 2) skip(q);
@@ -319,7 +344,6 @@ struct Form {
       else if (page == Page::Replace) choose(q, option);
     } else if (action == count) show(Page::More);
     else if (action == count+1) {
-      if (fast) return back(items);
       if (!answers[index].valid(q)) return Effect::Blocked;
       if (!last(items)) edit(items, index+1);
       else if (complete(items)) review(items);

@@ -1,4 +1,5 @@
 #include "settings.h"
+#include "task_reader.h"
 #include "connection.h"
 #include <cassert>
 #include <initializer_list>
@@ -88,11 +89,39 @@ int main() {
     assert(settings::scroll(7, 12, Event::Newer) == 7);
     assert(settings::scroll(7, 12, Event::Older) == 6);
     assert(settings::scroll(8, 4, Event::Newer) == 0);
-    assert(settings::readingPosition(7, 4, 6, 20, true) == 9);
-    assert(settings::readingPosition(7, 6, 4, 20, true) == 5);
-    assert(settings::readingPosition(7, 4, 6, 20, false) == 0);
-    assert(settings::readingPosition(0, 3, 8, 20, true) == 0);
-    assert(settings::readingPosition(3, -1, -1, 7, true) == 2);
+    {
+        dial::TaskReader reader;
+        reader.layout(20);
+        reader.layout(20, 3, 8, true);
+        assert(reader.pixel() == 0);
+        reader.step();
+        assert(reader.pixel() == 30);
+        reader.update(10, true, false, 60, 60, true);
+        reader.update(30, true, true, 60, 11, true);
+        assert(reader.pixel() == 79);
+        reader.update(40, false, false, 0, 0, true);
+        reader.update(60, false, false, 0, 0, true);
+        const int coast = reader.pixel();
+        assert(coast > 79);
+        reader.layout(20, 4, 6, true);
+        assert(reader.pixel() == coast+60 && !reader.moving());
+        reader.layout(20, 6, 4, true);
+        assert(reader.pixel() == coast);
+        reader.layout(20, 4, 6, false);
+        assert(reader.pixel() == 0);
+        reader.update(80, true, true, 30, -18, false);
+        reader.update(90, false, false, 0, 0, false);
+        assert(reader.pixel() == 48 && !reader.moving());
+        reader.layout(8, -1, -1, true);
+        assert(reader.pixel() == 30 && reader.bottom());
+        reader.layout(7, -1, -1, true);
+        assert(!reader.scrollable() && !reader.bottom() && reader.pixel() == 0);
+        reader.update(100, true, true, 20, 70, true);
+        assert(reader.pixel() < 0);
+        reader.update(110, false, false, 0, 0, true);
+        for (int i = 1; i <= 20; ++i) reader.update(110+i*20, false, false, 0, 0, true);
+        assert(!reader.moving() && reader.pixel() == 0);
+    }
     for (int count : {0, 4, 5, 6, 12}) {
         int offset = 0;
         assert(!settings::atBottom(offset, count));
@@ -429,11 +458,25 @@ int main() {
     for (int sign : {-1, 1}) {
         w.sample(1, Touch);
         w.sample(30, Touch, Event::None, sign*90, 12);
-        w.sample(5, Released, sign < 0 ? Event::NextPage : Event::PrevPage);
+        assert(w.keys.backDrag() == (sign > 0 ? 90 : 0));
+        w.sample(5, Released, sign < 0 ? Event::NextPage : Event::LongA);
         w.sample(1, Touch);
         w.sample(30, Touch, Event::None, 12, sign*60);
         w.sample(5, Released, sign < 0 ? Event::Newer : Event::Older);
     }
+    w.sample(1, Touch);
+    w.sample(30, Touch, Event::None, 0, -16);
+    w.sample(30, Touch, Event::None, 110, -40);
+    assert(w.keys.verticalDrag() && !w.keys.backDrag());
+    w.sample(5, Released, Event::Newer);
+    w.sample(1, Touch);
+    w.sample(30, Touch, Event::None, 59, 0);
+    w.sample(5, Released);  // Short horizontal drags do not tap or back out.
+    w.sample(1, Touch);
+    w.sample(30, Touch, Event::None, 60, 0);
+    w.sample(30, Touch, Event::None, 60, 60);
+    assert(!w.keys.backDrag());
+    w.sample(5, Released);
     w.sample(1, Touch);
     w.sample(30, Touch, Event::None, 70, 80);
     w.sample(5, Released);  // Diagonal movement does not tap or change pages.

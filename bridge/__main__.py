@@ -6,11 +6,12 @@ from . import local, pairing
 
 
 def main():
-    parser = argparse.ArgumentParser(prog="python -m bridge", description="VibeRing 2.0 · USB 配网")
+    parser = argparse.ArgumentParser(prog="python -m bridge", description="VibeRing · USB 工具")
     commands = parser.add_subparsers(dest="command", required=True)
     for name, help_text in (
         ("pair", "首次通过 USB 写入管理密钥，Wi-Fi 在手表上配置"),
         ("status", "查看手表连接状态及云端绑定状态"),
+        ("diagnostics", "读取本次开机以来最近的录音和网络事件"),
         ("unpair", "清除手表本地 USB 配对和 Wi-Fi，须先解除云端绑定"),
         ("wifi", "通过 USB 管理手表上的 Wi-Fi"),
     ):

@@ -9,13 +9,12 @@ namespace wifi_panel {
 using dial::Box;
 constexpr int pageSize = 3;
 constexpr Box tabs[] = {{-110,-131,102,45,20}, {0,-131,106,45,20}, {110,-131,102,45,20}};
-constexpr Box rows[] = {{0,-67,350,62,21}, {0,1,350,62,21}, {0,69,350,62,21}};
-constexpr Box listBack = {0,151,110,50,24};
-constexpr Box prev = {-104,142,82,48,21}, next = {104,142,82,48,21};
-constexpr Box actions[] = {{0,-80,286,50,22}, {0,-23,286,50,22},
-                           {0,34,286,50,22}, {0,91,286,50,22}};
-constexpr Box back = {0,157,152,52,24};
-constexpr Box cancel = {-71,159,130,48,20}, submit = {71,159,130,48,20};
+constexpr Box rows[] = {{0,-63,350,74,25}, {0,18,350,74,25}, {0,99,348,74,25}};
+constexpr Box prev = {-70,168,130,50,25}, next = {70,168,130,50,25};
+constexpr Box actions[] = {{0,-72,294,66,27}, {0,1,294,66,27},
+                           {0,74,294,66,27}, {0,147,266,66,27}};
+constexpr Box submit = {0,164,210,64,30};
+constexpr Box keepEditing = {0,0,284,66,30}, discardPassword = {0,84,284,66,30};
 constexpr Box tools[] = {{-130,99,80,44,14}, {-44,99,82,44,14},
                          {44,99,82,44,14}, {130,99,80,44,14}};
 
@@ -101,7 +100,8 @@ struct Keyboard {
     }
     Result tap(int x, int y) {
         for (int i = 0; i < Controls; ++i) {
-            const Box box = i == Back ? cancel : i == Connect ? submit : tools[i];
+            if (i == Back) continue;  // Physical focus only; touch uses a right swipe.
+            const Box box = i == Connect ? submit : tools[i];
             if (box.contains(x,y)) {
                 focus = keyCount() + i;
                 return commit();
@@ -124,6 +124,7 @@ struct Keyboard {
 void open();
 void close();
 bool active();
+bool editingPassword();
 bool confirmingDelete();
 bool tick(uint32_t now);
 void input(settings::Event event, int x, int y, uint32_t now);

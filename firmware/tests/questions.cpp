@@ -71,6 +71,22 @@ int main() {
   assert(f.answers[1].mask == 2049 && !send());
   f.transcribed(items, " 　北京时间　 ");
   assert(f.page == Page::Draft && f.answers[1].custom.empty() && !send());
+  key(Event::LongA);
+  assert(f.discardDraft && !f.discardSelected && !send());
+  key(Event::ClickA);
+  assert(f.discardSelected && !send());
+  key(Event::LongA);  // Swiping back a second time always keeps the draft.
+  assert(!f.discardDraft && f.draft == "北京时间" && !send());
+  key(Event::LongA);
+  key(Event::ClickB);
+  assert(f.page == Page::Draft && !f.discardDraft && f.draft == "北京时间");
+  key(Event::LongA);
+  key(Event::ClickA);
+  key(Event::ClickB);
+  assert(f.page == Page::Choices && f.draft.empty() && f.answers[1].mask == 2049);
+  tap(dial::answerAction(0));
+  tap(dial::answerRow(1));
+  f.transcribed(items, "北京时间");
   key(Event::ClickB);
   assert(!f.expireDraft(61000));
   assert(f.answers[1].custom == "北京时间" && f.answers[1].mask == 2049);
@@ -90,6 +106,7 @@ int main() {
   assert(f.index == 1 && !send());
   key(Event::ClickB);
   assert(f.index == 2 && f.canSubmit(items));
+  assert(tap(dial::readerAction(1)) == Effect::Blocked && f.page == Page::Review);
   key(Event::Older);
   assert(!send());
   key(Event::Newer);
@@ -132,7 +149,16 @@ int main() {
   f.open(longItems, advance, longTask.answerKey());
   f.edit(longItems, 1);
   assert(f.page == Page::Prompt && f.reader.pages() > 1);
+  f.input(longItems, Event::NextPage);
+  assert(f.reader.page == 1 && !f.canSubmit(longItems));
   while (f.page == Page::Prompt) f.input(longItems, Event::ClickB);
+  f.input(longItems, Event::Tap, dial::answerAction(0).x, dial::answerAction(0).y);
+  for (int i = 0; i < 3; ++i) f.input(longItems, Event::ClickA);
+  assert(f.page == Page::More && f.focus == 0);
+  f.input(longItems, Event::ClickB);
+  assert(f.page == Page::Prompt);
+  f.input(longItems, Event::LongA);
+  assert(f.index == 1 && f.page == Page::Choices);
   f.input(longItems, Event::ClickA);
   f.input(longItems, Event::ClickB);
   assert(f.page == Page::OptionText && f.reader.pages() > 1);

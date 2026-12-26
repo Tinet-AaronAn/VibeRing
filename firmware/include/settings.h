@@ -114,6 +114,7 @@ public:
 enum class Event { None, Tap, NextPage, PrevPage, Older, Newer, ClickA, LongA, ClickB,
                    Record, Confirm, Cancel, Toggle };
 
+// Dictation review is still line-based; ordinary task text uses TaskReader.
 constexpr int historyRows = 5;
 inline bool atBottom(int offset, int count) {
     return count > historyRows && offset >= count - historyRows;
@@ -126,15 +127,6 @@ inline int scroll(int offset, int count, Event event) {
     return offset > count - historyRows ? count - historyRows : offset;
 }
 
-// Activity lines precede the reply. Keep the same reply line visible when
-// that prefix grows or shrinks; a new reply starts at the top.
-inline int readingPosition(int offset, int oldStart, int newStart, int count, bool sameReply) {
-    if (!sameReply || !offset) return 0;
-    if (oldStart >= 0 && newStart >= 0 && offset + historyRows > oldStart)
-        offset += newStart - oldStart;
-    return scroll(offset, count, Event::None);
-}
-
 // Sample debounced levels, not independent click callbacks. B navigation only
 // fires on release; an overlapping A always wins over an uncommitted choice.
 class Keys {
@@ -145,9 +137,17 @@ class Keys {
     bool chordArmed = false, recordingKey = false, center = false;
     int dx = 0, dy = 0;
     bool moved = false;
+    enum Axis { Undecided, Horizontal, Vertical };
+    Axis axis = Undecided;
 
 public:
     int touchX = 0, touchY = 0;
+    static constexpr int backThreshold = 60;
+    bool touching() const { return state == Touching; }
+    bool verticalDrag() const { return touching() && axis == Vertical; }
+    int backDrag() const {
+        return touching() && axis == Horizontal && dx*2 > (dy < 0 ? -dy : dy)*3 ? dx : 0;
+    }
     bool idle() const { return state == Idle; }
     bool confirming() const { return state == Confirming; }
     bool chording() const { return state == Chord; }
@@ -222,6 +222,7 @@ public:
                 touchX = x;
                 touchY = y;
                 moved = false;
+                axis = Undecided;
                 center = overview && x*x + y*y < 64*64;
                 held = 0;
                 state = Touching;
@@ -230,7 +231,14 @@ public:
             }
             dx = x - touchX;
             dy = y - touchY;
-            moved |= dx*dx + dy*dy >= 28*28;
+            // Lock the first clear direction. A sideways tail on a long
+            // vertical scroll must not pop a page or activate a button.
+            const int ax = dx < 0 ? -dx : dx, ay = dy < 0 ? -dy : dy;
+            if (!overview && axis == Undecided) {
+                if (ay >= 12 && ay*2 > ax*3) axis = Vertical;
+                else if (ax >= 18 && ax*2 > ay*3) axis = Horizontal;
+            }
+            moved |= axis != Undecided || dx*dx + dy*dy >= (overview ? 28*28 : 14*14);
             if (centerHold() && overview && held >= holdMs) {
                 block();
                 return Event::Toggle;
@@ -242,6 +250,13 @@ public:
             if (!moved) return Event::Tap;
             const int distance = dx < 0 ? -dx : dx;
             const int vertical = dy < 0 ? -dy : dy;
+            if (!overview) {
+                if (axis == Vertical && vertical >= 32)
+                    return dy < 0 ? Event::Newer : Event::Older;
+                if (axis == Horizontal && distance >= backThreshold && distance*2 > vertical*3)
+                    return dx > 0 ? Event::LongA : Event::NextPage;
+                return Event::None;
+            }
             if (vertical >= 36 && vertical > 2 * distance)
                 return dy < 0 ? Event::Newer : Event::Older;
             if (distance >= 64 && distance > 2 * vertical)
@@ -289,12 +304,16 @@ struct Menu {
 
     int rows() const {
         if (section == Connection) return wifiRow + 1;
+#ifdef VIBERING_WS175C
+        if (section == Alerts) return 3;  // Sound, volume, preview.
+        if (section == Diagnostics) return 5;
+#endif
         if (section == Display) return 5;
         if (section == Voice) return 3;
         return section == Yesterday ? 1 : 4;
     }
     bool onDaily() const { return open && inside && section == Yesterday; }
-    bool onPreview() const { return open && inside && section == Alerts && row == 3; }
+    bool onPreview() const { return open && inside && section == Alerts && row == rows()-1; }
     bool onSystem() const { return open && inside && section == Diagnostics; }
     bool onUpdate() const { return onSystem() && row == updateRow; }
     void next() {

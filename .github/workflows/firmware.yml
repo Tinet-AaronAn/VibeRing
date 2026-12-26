@@ -23,12 +23,18 @@ jobs:
         with:
           python-version: '3.12'
       - name: Install build tools
-        run: python -m pip install uv==0.11.21
-      - name: Build StopWatch firmware
+        run: |
+          python -m pip install uv==0.11.21
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends pkg-config libsdl2-dev libmbedtls-dev
+          pkg-config --exists sdl2
+      - name: Build StopWatch and Waveshare 1.75C firmware
         run: make firmware
-      - name: Run host tests
+      - name: Run host and dual-board UI tests
+        env:
+          SDL_VIDEODRIVER: dummy
         run: make test
-      - name: Package factory and OTA images
+      - name: Verify board identities and package StopWatch OTA and separate USB images
         run: |
           args=()
           if [[ "$GITHUB_REF_TYPE" == tag ]]; then
@@ -37,7 +43,7 @@ jobs:
           python firmware/tools/package_release.py "${args[@]}"
       - uses: actions/upload-artifact@v7
         with:
-          name: vibering-stopwatch
+          name: vibering-firmware
           path: firmware/.build/release/
           if-no-files-found: error
           retention-days: 14
@@ -52,7 +58,7 @@ jobs:
     steps:
       - uses: actions/download-artifact@v8
         with:
-          name: vibering-stopwatch
+          name: vibering-firmware
           path: release
       - name: Publish verified images to GitHub Releases
         working-directory: release
@@ -60,7 +66,20 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           sha256sum --check SHA256SUMS
+          docs="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/blob/$GITHUB_REF_NAME"
+          notes=$(cat <<EOF
+          请按设备型号选择下载包，两个型号的固件不能混刷。**首刷会清除设备配置，请先备份。**
+
+          - **M5Stack StopWatch**：新表下载 **VibeRing-$GITHUB_REF_NAME-factory.zip**，已有设备使用 Harness OTA。[首刷说明]($docs/docs/first-flash.md)
+          - **微雪 ESP32-S3-Touch-AMOLED-1.75C**：只下载 **VibeRing-$GITHUB_REF_NAME-waveshare-175c-usb.zip**。首刷使用 factory.bin；已装 VibeRing 且确认分区和 app0 启动槽后，可用 application.bin 保留配置升级。[USB 操作说明]($docs/firmware/waveshare-175c.md)
+
+          两款设备共用任务详情跟手滚动、短文回弹、子页右滑返回、长录音缓冲和 USB 网络诊断。微雪用 BOOT 代替 B 键，不支持震动或 OTA。
+
+          ota.bin 和 ota.json 仅供 StopWatch 的 Harness 分发流程使用。GitHub 发布不代表 Harness 已上架。
+          EOF
+          )
           gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --verify-tag \
-            --title "VibeRing $GITHUB_REF_NAME · M5Stack StopWatch" \
-            --notes "新表下载 **factory.zip** 结尾的首刷包。首刷会覆盖设备配置，已使用的手表请走 OTA。[烧录指南]($GITHUB_SERVER_URL/$GITHUB_REPOSITORY/blob/$GITHUB_REF_NAME/docs/first-flash.md)。**ota.bin** 结尾的文件仅供 Harness 发布，GitHub 发布不会自动更新手表。" \
-            "VibeRing-$GITHUB_REF_NAME-factory.zip" "VibeRing-$GITHUB_REF_NAME-ota.bin" ota.json SHA256SUMS
+            --title "VibeRing $GITHUB_REF_NAME · M5Stack StopWatch / 微雪 1.75C" \
+            --notes "$notes" \
+            "VibeRing-$GITHUB_REF_NAME-factory.zip" "VibeRing-$GITHUB_REF_NAME-waveshare-175c-usb.zip" \
+            "VibeRing-$GITHUB_REF_NAME-ota.bin" ota.json SHA256SUMS

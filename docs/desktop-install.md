@@ -24,7 +24,7 @@
   <img src="images/v2.0.4/nearby.png" width="300" alt="初始化后的下一步在手表上进行：打开 Wi-Fi 管理，选择附近的网络">
 </p>
 
-**接下来在手表上操作。** 按住 A+B 约 0.8 秒，进入「连接 → Wi-Fi 管理」，[选择网络并输入密码](wifi.md#加入新网络)。联网后回到「连接」页，[绑定 Zenava 账号](介绍.md#首次连接)。USB 初始化成功不表示账号已绑定。
+上图沿用 StopWatch v2.0.4 示例。两款设备都可在首页长按表盘中心约 0.8 秒（StopWatch 也可按 A+B），进入「连接 → Wi-Fi 管理」，[选择网络并输入密码](wifi.md#加入新网络)。联网后回到「连接」页，[绑定 Zenava 账号](介绍.md#首次连接)。USB 初始化成功不表示账号已绑定。
 
 ## 用命令行初始化手表
 
@@ -52,6 +52,7 @@ make pair PORT=/dev/cu.usbmodem2101
 
 电脑端密钥保存在当前用户的 `~/.vibering/config.json`，不要共享或提交。`bridge` 是 USB 工具的 Python 包名，不提供网络监听服务。通过 `status` 依次检查：
 
+- `boardId`、`ota`：v2.3.0 报告固件对应的板型及 OTA 能力。仅 StopWatch 支持 OTA，微雪 1.75C 为 `ota=false`。刷写前仍需核对机身和实际板型。
 - `configured`：手表已完成 USB 初始化。未初始化的手表为 `false`，同时 `local` 为 `true`，表示使用自己生成的管理密钥，可以正常联网、绑定，并在 2.1.4 及以上固件通过 USB 设置唤醒照片、在 2.1.6 及以上固件通过 USB 查看和整理 Wi-Fi。
 - `wifi`：手表已获取无线网络地址。
 - `bound`：手表持有或正在恢复云端绑定。

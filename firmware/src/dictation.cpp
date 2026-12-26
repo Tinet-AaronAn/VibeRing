@@ -1,4 +1,6 @@
 #include "dictation.h"
+#include "ws_diagnostics.h"
+#include "ui_layout.h"
 #ifndef VOICE_HOST_TEST
 #include "dial.h"
 #include "transport.h"
@@ -22,6 +24,7 @@ uint16_t maxSeconds, shownSeconds;
 bool automatic, latched, stopRequested;
 constexpr size_t promptLimit = 4096;
 constexpr uint32_t connectMs = 10000;
+static_assert(voice::ringFrames * voice::frameMs > connectMs, "Allow a delayed ready");
 constexpr uint32_t uploadMs = 20000;
 // Short recordings keep the original deadline; long clips need gateway support.
 uint32_t recognizeMs() { return maxSeconds == 30 ? 35000 : 120000; }
@@ -31,9 +34,33 @@ size_t sent;
 int offset;
 std::vector<std::string> lines;
 bool answering, cancelled;
+bool discarding = false;
+uint32_t blockedAt;
+bool blocked = false, reportedBlock = false;
+wsdiag::RateLimit queueReports;
+size_t peakBacklog = 0;
+
+void resetUploadStats() {
+  blocked = false;
+  queueReports = {};
+  peakBacklog = 0;
+}
+
+void traceQueue(uint32_t now, bool accepted, size_t pending) {
+  if (!accepted && !blocked) {
+    blocked = true;
+    blockedAt = now;
+    reportedBlock = queueReports.allow(now);
+    if (reportedBlock) WS_TRACE("pcm.wait", sent, pending);
+  } else if (accepted && blocked) {
+    blocked = false;
+    if (reportedBlock) WS_TRACE("pcm.resume", now-blockedAt, pending);
+  }
+}
 uint32_t reviewMs() { return maxSeconds == 30 ? settings::draftMs : 300000; }
 
 void enter(Phase next) {
+  discarding = false;
   phase = next;
   since = millis();
 }
@@ -91,7 +118,20 @@ void finish(const char* status, Cue cue = Cue::Failed) {
 
 bool streamOpen() { return phase == Starting || phase == Streaming || phase == Recognizing; }
 
+constexpr dial::Box keepButton = {0, -5, 276, 68, 30};
+constexpr dial::Box discardButton = {0, 80, 276, 68, 30};
+
+#ifdef VIBERING_WS175C
+constexpr dial::Box cancelButton = {0, 146, 152, 50, 24};
+
+void drawCancel(dial::Face& face) {
+  face.box(cancelButton, dial::panel, dial::orange);
+  face.text("取消", cancelButton.x, cancelButton.y, dial::white, cancelButton.w-12);
+}
+#endif
+
 void abortStream(const char* status) {
+  WS_TRACE("voice.abort", sent, peakBacklog);
   // A full queue may also reject the control frame. Never defer it to a
   // different connection or claim the gateway cancelled an unqueued request.
   finish(send("audio.cancel") ? status : "录音已停，请重新连接");
@@ -112,6 +152,7 @@ bool timedOut(uint32_t now) {
   if (!streamOpen()) return false;
   if (phase == Recognizing) {
     if (now - since >= recognizeMs()) {
+      WS_TRACE("asr.timeout", now-since);
       abortStream("转写超时，请重录");
       return true;
     }
@@ -119,12 +160,14 @@ bool timedOut(uint32_t now) {
   }
   if (stopped) {
     if (now - stoppedAt >= uploadMs) {
+      WS_TRACE("upload.timeout", sent, voice::samples()/voice::frameSamples);
       uploadFailed("上传超时");
       return true;
     }
     return false;
   }
   if (phase == Starting && now - since >= connectMs) {
+    WS_TRACE("ready.timeout", now-since);
     abortStream("录音连接超时");
     return true;
   }
@@ -180,7 +223,11 @@ bool wrap(const char* text, size_t& units) {
 }
 
 void submitPrompt() {
-  if (!newId('p') || !send("prompt")) return finish("未发送");
+  if (!newId('p') || !send("prompt")) {
+    WS_TRACE("prompt.failed");
+    return finish("未发送");
+  }
+  WS_TRACE("prompt.queued", automatic);
   sound::play(Cue::Lock);
   draft = "";
   lines.clear();
@@ -219,8 +266,13 @@ bool active() { return phase != Idle; }
 bool reviewing() { return phase == Review; }
 bool retrying() { return phase == Retry; }
 bool protectedInput() { return streamOpen() || reviewing() || retrying(); }
+#ifdef VIBERING_WS175C
+bool touchCancel(int x, int y) {
+  return protectedInput() && cancelButton.contains(x, y);
+}
+#endif
 bool canSend() {
-  return !answering && reviewing() && millis()-since < reviewMs() && atEnd();
+  return !discarding && !answering && reviewing() && millis()-since < reviewMs() && atEnd();
 }
 
 settings::Event gesture(settings::Keys& keys, uint32_t now, bool a, bool b, bool touch, int x, int y) {
@@ -234,8 +286,28 @@ settings::Event gesture(settings::Keys& keys, uint32_t now, bool a, bool b, bool
     keys.block();
     return Event::None;
   }
-  const Event event = keys.poll(now, a, b, reviewing() && touch, false,
-      reviewing() ? canSend() : retrying(), x, y);
+  // Keys reports both a swipe and a physical A hold as LongA. Remember
+  // the source before poll consumes the release, including A-up events.
+  const bool trackTouch = reviewing() || retrying();
+  const bool wasTouching = keys.touching();
+  const Event event = keys.poll(now, a, b, trackTouch && touch, false,
+      !discarding && (canSend() || retrying()), x, y);
+  if (discarding) {
+    if (event == Event::Tap && discardButton.contains(keys.touchX, keys.touchY)) return Event::LongA;
+    if (event == Event::LongA || (event == Event::Tap && keepButton.contains(keys.touchX, keys.touchY))) {
+      discarding = false;
+      return Event::Cancel; // redraw without closing or submitting
+    }
+    return Event::None;
+  }
+  if (event == Event::LongA && trackTouch && wasTouching) {
+    discarding = true;
+    return Event::Cancel;
+  }
+#ifdef VIBERING_WS175C
+  if (event == Event::Tap && touchCancel(keys.touchX, keys.touchY))
+    return Event::LongA;  // Reuse the controller's cancel-and-drain action.
+#endif
   if (canStop && event == Event::ClickB) stopRequested = true;
   if (event == Event::LongA) return event;
   if (reviewing() && (event == Event::Confirm || event == Event::ClickB ||
@@ -250,14 +322,18 @@ const char* resultMessage() { return phase == Result ? message : nullptr; }
 
 void cancel() {
   if (directPending()) return;
+  if (streamOpen() || reviewing() || retrying()) WS_TRACE("voice.cancel", phase, sent);
   if (streamOpen()) send("audio.cancel");
   reset();
 }
 
-void leaveSession() { reset(); }
+void leaveSession() {
+  if (active()) WS_TRACE("voice.link_lost", phase, sent);
+  reset();
+}
 
 void retry() {
-  if (phase != Retry || !voice::ready()) return;
+  if (discarding || phase != Retry || !voice::ready()) return;
   if (!cancelled) {
     if (!send("audio.cancel")) {
       message = "连接不可用";
@@ -273,7 +349,8 @@ void retry() {
   }
   sent = 0;
   stopped = true;
-  lastFrame = millis() - voice::frameMs;
+  resetUploadStats();
+  WS_TRACE("voice.retry", voice::samples()/voice::frameSamples);
   stoppedAt = millis();
   message = "";
   enter(Starting);
@@ -290,9 +367,16 @@ void start(const String& selectedTask, const String& selectedTurn, bool forAnswe
   stopRequested = false;
   task = selectedTask;
   turn = selectedTurn;
-  if (task != selectedTask || turn != selectedTurn || !newId('a') || !voice::begin(sound::recordVolume(), maxSeconds))
+  resetUploadStats();
+  WS_TRACE("voice.start", maxSeconds, automatic | (latched << 1) | (answering << 2));
+  if (task != selectedTask || turn != selectedTurn || !newId('a') || !voice::begin(sound::recordVolume(), maxSeconds)) {
+    WS_TRACE("voice.start_failed");
     return finish("麦克风不可用");
-  if (!send("audio.start")) return finish("连接不可用");
+  }
+  if (!send("audio.start")) {
+    WS_TRACE("audio.start_failed");
+    return finish("连接不可用");
+  }
   sent = 0;
   stopped = false;
   cancelled = false;
@@ -325,38 +409,53 @@ bool poll(bool held) {
       stoppedAt = now;
       sound::play(Cue::Stop);
     }
-    if (!voice::recording() && !voice::ready()) {
+    if (voice::failedCapture() || (!voice::recording() && !voice::ready())) {
+      WS_TRACE("mic.incomplete", voice::failedCapture(), sent);
       abortStream(voice::failedCapture() ? "录音中断，请重录" : "未录到完整音频");
       return true;
     }
     const size_t samples = voice::samples();
+    const size_t frames = samples / voice::frameSamples;
+    if (frames < sent || samples % voice::frameSamples) {
+      WS_TRACE("mic.incomplete", frames, sent);
+      abortStream("录音中断，请重录");
+      return true;
+    }
+    const size_t pending = frames > sent ? frames-sent : 0;
+    if (pending > peakBacklog) {
+      if (pending / 50 > peakBacklog / 50) WS_TRACE("pcm.backlog", pending, sent);
+      peakBacklog = pending;
+    }
     const bool redraw = recording && (stopped || (samples && shownSeconds != samples / voice::sampleRate));
     if (redraw) shownSeconds = samples / voice::sampleRate;
     if (phase == Streaming) {
       // At most one frame per loop. Do not flood a small WS queue after
       // delayed ready, a redraw or a stalled capture.
       const uint32_t gap = now - lastFrame;
-      if (gap >= voice::frameMs) {
+      // Include frames captured before ready. Normally follow the 20 ms
+      // source; only speed up while more than one frame awaits delivery.
+      if (pending && gap >= (pending > 1 ? voice::catchUpMs : voice::frameMs)) {
         uint8_t frame[voice::frameBytes];
-        if (voice::readFrame(sent, frame)) {
-          if (!transportAudio(frame, sizeof(frame))) {
-            // Long captures retain this unread frame until the queue has room.
-            // Overflow or the upload deadline aborts instead of sending a gap.
-            if (maxSeconds != 30) return redraw;
-            if (voice::ready()) uploadFailed("网络拥塞，请重试");
-            else abortStream("网络拥塞，已取消");
-            return true;
-          }
-          voice::releaseFrame(sent);
-          ++sent;
-          // Keep the original schedule and catch up on following loops after
-          // a redraw or capture stall instead of staying permanently behind.
-          lastFrame += voice::frameMs;
+        if (!voice::readFrame(sent, frame)) {
+          WS_TRACE("pcm.missing", sent, frames);
+          abortStream("录音中断，请重录");
+          return true;
         }
+        // Pace rejected attempts too. The unread slot remains owned until
+        // the queue has a copy; overflow or timeout aborts instead of skipping.
+        lastFrame = now;
+        const bool queued = transportAudio(frame, sizeof(frame));
+        traceQueue(now, queued, pending);
+        if (!queued) return redraw;
+        voice::releaseFrame(sent);
+        ++sent;
       }
-      if (voice::ready() && sent * voice::frameSamples >= voice::samples()) {
-        if (!send("audio.end")) uploadFailed("网络拥塞，请重试");
-        else {
+      if (voice::ready() && sent == frames) {
+        if (!send("audio.end")) {
+          WS_TRACE("audio.end_failed", sent);
+          uploadFailed("网络拥塞，请重试");
+        } else {
+          WS_TRACE("audio.end", sent, peakBacklog);
           voice::clear();
           enter(Recognizing);
         }
@@ -368,6 +467,7 @@ bool poll(bool held) {
     finish("草稿已过期，请重录");
     return true;
   } else if (directPending() && elapsed >= 4000) {
+    WS_TRACE("prompt.timeout", phase);
     if (phase == Sending && send("result")) enter(Checking);
     else finish("结果不明，请核对原会话");
     return true;
@@ -382,34 +482,53 @@ bool receive(const String& key, const String& code, const String& text) {
   if ((!streamOpen() && !directPending()) || key != id) return false;
   if (timedOut(millis())) return true;
   if (code == "ready" && phase == Starting) {
+    WS_TRACE("audio.ready", millis()-since, voice::samples()/voice::frameSamples);
     enter(Streaming);
     lastFrame = since - voice::frameMs;
   } else if (code == "draft" && phase == Recognizing) {
+    WS_TRACE("asr.draft", millis()-since);
     review(text);
   } else if (directPending() && (code == "accepted" || code == "queued")) {
+    WS_TRACE("prompt.accepted", code == "queued");
     finish(code == "queued" ? "已排队" : "已受理", Cue::Accepted);
   } else if (code == "stale") {
+    WS_TRACE("voice.stale", phase);
     transportSend("{\"type\":\"sync\"}");
     finish("会话已更新，请重新选择");
-  } else if (code == "forbidden" || code == "unsupported") finish("请核对语音授权");
-  else if (code == "cancelled" && streamOpen()) finish("已取消");
-  else if (code == "busy") finish("服务繁忙");
-  else if (code == "bad_audio") finish("音频格式错误");
-  else if (code == "asr_unavailable") finish("转写服务不可用");
-  else if (code == "invalid") finish("请求无效");
-  else if (code == "unknown" || code == "conflict") finish("结果不明，请核对原会话");
-  else return false;
+  } else {
+    if (code == "forbidden" || code == "unsupported") { WS_TRACE("ack.denied", phase); finish("请核对语音授权"); }
+    else if (code == "cancelled" && streamOpen()) { WS_TRACE("ack.cancelled", phase); finish("已取消"); }
+    else if (code == "busy") { WS_TRACE("ack.busy", phase); finish("服务繁忙"); }
+    else if (code == "bad_audio") { WS_TRACE("ack.bad_audio", phase, sent); finish("音频格式错误"); }
+    else if (code == "asr_unavailable") { WS_TRACE("ack.asr_unavailable", phase); finish("转写服务不可用"); }
+    else if (code == "invalid") { WS_TRACE("ack.invalid", phase); finish("请求无效"); }
+    else if (code == "unknown" || code == "conflict") { WS_TRACE("ack.uncertain", phase); finish("结果不明，请核对原会话"); }
+    else return false;
+  }
   return true;
 }
 
 void draw(dial::Face& face, const char* title) {
   using namespace dial;
+  if (discarding) {
+    face.text(reviewing() ? "放弃语音草稿？" : "放弃重试？", 0, -87, white, 276);
+    face.box(keepButton, panel, cyan);
+    face.text(reviewing() ? "继续核对" : "保留录音", 0, keepButton.y, white, 240);
+    face.box(discardButton, panel, orange);
+    face.text("放弃", 0, discardButton.y, orange, 240);
+    return;
+  }
   if (reviewing()) {
     const int count = lines.size();
     const int visible = count < settings::historyRows ? count : settings::historyRows;
     for (int i = 0; i < visible; ++i)
       face.text(lines[offset+i].c_str(), 0, (2*i-visible+1)*16, white, 302);
     face.scrollbar(offset, count, 0, muted);
+#ifdef VIBERING_WS175C
+    if (atEnd()) face.text("长按 BOOT 发送", 0, 99, cyan, 240);
+    else face.text("上下滑动，读到底再发送", 0, 99, muted, 292, 17);
+    drawCancel(face);
+#else
     if (!atEnd()) {
       face.text("短按 B 下滚，读到底后长按 B 发送", 0, 106, muted, 292, 17);
       face.text("长按 A 取消", 0, 135, muted, 200, 17);
@@ -417,13 +536,19 @@ void draw(dial::Face& face, const char* title) {
       face.text("长按 B 发送", 0, 106, cyan, 240);
       face.text("长按 A 取消", 0, 139, muted, 200, 17);
     }
+#endif
     return;
   }
   if (retrying()) {
     face.text(title, 0, -146, cyan, 206);
     face.text(message ? message : "上传超时", 0, -50, orange, 280, 38);
+#ifdef VIBERING_WS175C
+    face.text("长按 BOOT 重试上传", 0, 4, cyan, 260);
+    drawCancel(face);
+#else
     face.text("长按 B 重试上传", 0, 4, cyan, 260);
     face.text("长按 A 放弃", 0, 58, muted, 220, 17);
+#endif
     return;
   }
   face.text(title, 0, -146, cyan, 206);
@@ -432,14 +557,24 @@ void draw(dial::Face& face, const char* title) {
     char timer[32];
     snprintf(timer, sizeof(timer), "%u / %u 秒", unsigned(voice::samples()/voice::sampleRate), unsigned(maxSeconds));
     face.text(timer, 0, 4, white, 220);
+#ifdef VIBERING_WS175C
+    face.text(latched ? "短按 BOOT 结束" : "松开 BOOT 结束", 0, 58, white, 252);
+    face.text(answering ? "松开后查看草稿" : automatic ? "转写后自动发送" : "转写后确认发送",
+              0, 96, muted, 252, 17);
+#else
     face.text(latched ? "短按 B 结束" : "松开 B 结束", 0, 58, white, 252);
     face.text(automatic ? "转写后自动发送" : "转写后确认发送", 0, 96, muted, 252, 17);
+#endif
   } else {
     const char* label = phase == Starting ? "等待上传" : phase == Streaming ? "上传录音中" :
                         phase == Recognizing ? (automatic ? "转写后自动发送" : "转写中") : phase == Sending ? "等待回执" :
                         phase == Checking ? "查询回执" : message;
     face.text(label, 0, -10, white, 310);
   }
+#ifdef VIBERING_WS175C
+  if (streamOpen()) drawCancel(face);
+#else
   if (streamOpen()) face.text("长按 A 取消", 0, 137, muted, 200, 17);
+#endif
 }
 }  // namespace dictation

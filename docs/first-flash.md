@@ -1,16 +1,16 @@
-# 新表到手：安装最新 VibeRing 固件
+# VibeRing v2.3.0 · M5Stack StopWatch 首次烧录
 
 适用于 **M5Stack StopWatch（ESP32-S3、16 MB Flash、8 MB PSRAM、466 × 466 圆屏）**。电脑需要一根支持数据传输的 USB-C 线和 [uv](https://docs.astral.sh/uv/getting-started/installation/)。烧录不需要安装 PlatformIO 或自行编译。
 
-**先看手表开机画面，选对方式：**
+**先核对机身型号和板型，不能只看圆屏、串口或 USB VID/PID。** 微雪 ESP32-S3-Touch-AMOLED-1.75C（32 MB）请停止，改用[微雪 USB 独立指南](https://github.com/Tinet-AaronAn/VibeRing/blob/HEAD/firmware/waveshare-175c.md)及对应包。两款包内都叫 `factory.bin`，不要解压到同一目录。
 
 - 原厂系统或从未安装过 VibeRing：按下文用 USB 首刷。首刷会覆盖引导程序、分区表、启动记录和 NVS，原有配置会丢失。
-- 已能进入 VibeRing：按住 A+B 约 0.8 秒进入「设置 → 系统」，选中首行后短按 B 检查，核对版本后长按 B 约 0.8 秒安装。正常 OTA 保留配置。**2.1.0 及更早版本即使显示「USB 初始化」，也表示固件已经在运行**，可直接跳到第 4 步。
+- 已能进入 VibeRing：长按首页中心约 0.8 秒（旧版可按 A+B）进入「设置 → 系统」，选中首行后短按 B 检查，核对版本后长按 B 约 0.8 秒安装。正常 OTA 保留配置。**2.1.0 及更早版本即使显示「USB 初始化」，也表示固件已经在运行**，请按对应版本说明处理。
 - 已初始化但无法 OTA：不要用首刷包。先检查网络和 Harness 是否已发布更高版本，再按[开发调试说明](https://github.com/Tinet-AaronAn/VibeRing/blob/HEAD/firmware/README.md#首次烧录与开发调试)核对活动分区。OTA 后启动地址不一定是 `0x10000`。
 
 ## 1. 下载并校验首刷包
 
-打开 [GitHub 最新正式版](https://github.com/Tinet-AaronAn/VibeRing/releases/latest)，在 **Assets** 里下载 `VibeRing-v版本号-factory.zip`。如果没有正式版或缺少首刷包，先停止，向维护者确认。不要把 `Source code`、`*-ota.bin` 或 ZIP 本身写进手表。
+打开 [GitHub Releases](https://github.com/Tinet-AaronAn/VibeRing/releases)，在对应版本的 **Assets** 里下载 `VibeRing-v2.3.0-factory.zip`。如果没有正式版或缺少首刷包，先停止，向维护者确认。不要把 `Source code`、`*-ota.bin` 或 ZIP 本身写进手表。
 
 解压到一个新目录，在该目录打开终端或 PowerShell。应能看到 `factory.bin`、`SHA256SUMS` 和 `README.md`。以下命令均在这个目录执行，直到第 4 步。
 
@@ -74,13 +74,13 @@ uvx --from esptool==5.7.0 esptool --chip esp32s3 -p "$PORT" write-flash 0x0 fact
 
 从 2.1.2 起，新表首次开机会自行生成管理密钥，联网和绑定都在表上完成，不需要电脑。
 
-1. 在表上按住 A+B 约 0.8 秒，进入「连接 → Wi-Fi 管理」，连接能访问 Zenava Harness 的 2.4 GHz 网络。
+1. 长按表盘中心或按住 A+B 约 0.8 秒，进入「连接 → Wi-Fi 管理」，连接能访问 Zenava Harness 的 2.4 GHz 网络。
 2. 在「连接」页申请配对码，在工作台「设置 → Zenava → 伴随设备 → 添加设备」输入短码。表上显示「已绑定」「Zenava 在线」后即可拔线使用。
 
-想用电脑查看或整理已保存的网络时，再按 [USB 初始化指南](https://github.com/Tinet-AaronAn/VibeRing/blob/HEAD/docs/desktop-install.md)操作。手表已绑定账号时需先在表上解除绑定。2.1.3 及更早的固件通过 USB 设置唤醒照片前仍需完成 USB 初始化；2.1.4 起可直接使用 `bridge photo`。
+想用电脑整理网络或设置照片时，可使用 [USB 桌面工具](https://github.com/Tinet-AaronAn/VibeRing/blob/HEAD/docs/desktop-install.md)。v2.3.0 在表上自行初始化后可直接使用，无需解绑。
 
 ## 遇到问题
 
 - **没有新增端口或连接超时**：换一根数据线，直连电脑 USB 口，关闭占用串口的程序，重新插拔后再确认端口。仍无法连接时，按 [M5Stack StopWatch 官方说明](https://docs.m5stack.com/zh_CN/core/StopWatch)进入下载模式。
 - **写入中断或校验失败**：保持供电，重新校验文件并确认端口，再从第 3 步重试，可在 `write-flash` 前加 `-b 115200` 降速。不要使用 `--force`。
-- **GitHub 有新版，表上仍显示已是最新**：GitHub 发布和 Harness OTA 上架是两步，第二步由仓库外的 CI/CD 流水线自动完成，需要等它跑完。手表只会安装 Harness 提供的、版本号严格更高的镜像，不会直接下载 GitHub 附件。核对方法见[发布与上架](INTERNAL_README.md#发布与上架)。
+- **GitHub 有新版，表上仍显示已是最新**：GitHub 发布和 Harness OTA 上架是两步。StopWatch 只会安装 Harness 提供的、版本号严格更高的镜像，不会直接下载 GitHub 附件。核对方法见[发布与上架](https://github.com/Tinet-AaronAn/VibeRing/blob/HEAD/docs/INTERNAL_README.md#发布与上架)。

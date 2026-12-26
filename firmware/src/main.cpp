@@ -1,6 +1,11 @@
 #include <Arduino.h>
 #include <ArduinoJson.h>
+#ifdef VIBERING_WS175C
+#include "ws_board.h"
+#include "ws_display.h"
+#else
 #include <M5Unified.h>
+#endif
 #include <Preferences.h>
 #include <esp_system.h>
 #include <cstdio>
@@ -43,7 +48,13 @@ daily::Summary yesterday;
 uint32_t dailyOpenedAt = 0;
 const auto& small = fonts::efontCN_16;
 const auto& large = fonts::efontCN_24;
+#ifdef VIBERING_WS175C
+constexpr bool waveshare = true;
+auto& lcd = ws::display();
+#else
+constexpr bool waveshare = false;
 auto& lcd = M5.Display;
+#endif
 M5Canvas frame;
 lgfx::LGFXBase* surface = &lcd;
 motion::Focus arcFocus;
@@ -115,6 +126,8 @@ String notice;
 uint32_t noticeAt;
 bool detail = false, revokeConfirm = false;
 int historyOffset = 0, replyStart = -1;
+dial::TaskReader reader;
+bool dailyFromHome = false;
 uint32_t bottomAt = 0;
 bool bottomPulse = false;
 bool dirty = true;
@@ -156,11 +169,14 @@ bool historyOpen() {
 bool canDictate() { return historyOpen() && current().voice(session.caps); }
 
 void updateHistory(bool keepPlace = false) {
-  const int before = historyOffset, oldStart = replyStart;
+  const int oldStart = replyStart;
   history.clear();
   historyOffset = 0;
   replyStart = -1;
-  if (!historyOpen()) return;
+  if (!historyOpen()) {
+    reader.layout(0);
+    return;
+  }
   auto append = [](const std::string& text) {
     auto lines = dial::wrapReply(text.c_str());
     for (auto& line : lines) history.push_back(std::move(line));
@@ -176,7 +192,8 @@ void updateHistory(bool keepPlace = false) {
     history.emplace_back(t.reply.empty() ? "此前回复" : "最新回复");
     append(t.reply.empty() ? t.previousReply : t.reply);
   }
-  historyOffset = settings::readingPosition(before, oldStart, replyStart, history.size(), keepPlace);
+  reader.layout(history.size(), oldStart, replyStart, keepPlace);
+  historyOffset = reader.pixel();
 }
 
 void moveTo(int index, bool open) {
@@ -543,8 +560,12 @@ void overview() {
     const bool restricted = transportRestricted();
     status = connection::cloudStatus(transportConfigured(), wifiBars >= 0, zenava::bound(),
                                      restricted, transportOnline(), transportStatus().retrySeconds != 0);
-    subtitle = restricted && wifiBars >= 0 ? "请切换网络" : "长按 A+B 设置";
-  } else if (task.id.empty() && !deck.size()) status = "等待新会话";
+    subtitle = restricted && wifiBars >= 0 ? "请切换网络" :
+               waveshare ? "长按中心设置" : "长按 A+B 设置";
+  } else if (task.id.empty() && !deck.size()) {
+    status = "等待新会话";
+    if (waveshare) subtitle = "长按中心设置";
+  }
   else if (task.id.empty()) {
     title = ring[focus].name && strcmp(ring[focus].name, "会话") ? ring[focus].name : generic.c_str();
     status = "历史 · 只读";
@@ -581,14 +602,16 @@ void details() {
   const String title = number(index) + " " + name;
   if (historyOpen()) {
     if (dictation::active()) return dictation::draw(face, title.c_str());
-    String hint = settings::atBottom(historyOffset, history.size()) ? "已到底" :
-                  history.size() > settings::historyRows ? "B 滚动" : "";
-    if (canDictate()) {
-      if (!hint.isEmpty()) hint += " · ";
-      hint += values[ToggleRecord] ? "按 B 两秒录音" : "按住 B 说话";
-    }
-    face.history(title.c_str(), st.label, st.color, history, historyOffset, hint.c_str(),
+    historyOffset = reader.pixel();
+    const bool record = canDictate();
+    const char* hint = reader.scrollable() ? "上下滑动 · 右滑返回" : "右滑返回";
+    if (record)
+      hint = waveshare ? (values[ToggleRecord] ? "按 BOOT 两秒录音" : "按住 BOOT 说话")
+                       : (values[ToggleRecord] ? "按 B 两秒录音" : "按住 B 说话");
+    face.history(title.c_str(), st.label, st.color, history, historyOffset, hint,
                  session.caps.preview ? "暂无回复" : "未授权预览");
+    if (record) face.text(!waveshare && reader.scrollable() ? "B 滚动 · 右滑返回" : "右滑返回",
+                          0, 169, muted, 148, 17);
   } else if (ready()) {
     const auto& c = task.card;
     if (c.approval) return face.approvalPage(index, review, c.labels.data(), pick);
@@ -637,7 +660,7 @@ const char* linkState() { return transportStatus().title; }
 int menuOption(int row) {
   if (menu.section == settings::Alerts) {
     constexpr int rows[] = {Vibration, SoundMode, Volume, AllMessages};
-    return rows[row];
+    return rows[row + (waveshare ? 1 : 0)];
   }
   if (menu.section == settings::Voice) {
     constexpr int rows[] = {ToggleRecord, VoiceDuration, AutoSend};
@@ -681,10 +704,11 @@ String summary() {
   switch (menu.section) {
     case settings::Connection: return linkState();
     case settings::Display: return "亮度 " + optionValue(Brightness);
-    case settings::Alerts: return "声音 " + optionValue(SoundMode) + (values[Vibration] ? " · 有震动" : " · 无震动");
+    case settings::Alerts: return "声音 " + optionValue(SoundMode) +
+        (waveshare ? "" : values[Vibration] ? " · 有震动" : " · 无震动");
     case settings::Voice: return optionValue(ToggleRecord) + " · " + optionValue(VoiceDuration);
     case settings::Yesterday: return "昨日统计";
-    default: return "更新与诊断";
+    default: return waveshare ? "电源与诊断" : "更新与诊断";
   }
 }
 
@@ -707,6 +731,17 @@ String updateLabel(const ota::Status& update) {
 }
 
 void drawSystem() {
+#ifdef VIBERING_WS175C
+  const bool offer = false;
+  label("电源与诊断", 0, -150, cyan, large);
+  face.text(menuError ? menuError : "1.75C  v" VIBERING_VERSION " · 仅 USB 更新",
+            0, -107, menuError ? orange : muted, 316, 17);
+  const char* names[] = {"Wi-Fi", "链路", "电池", "熄屏", "关机"};
+  const String values[] = {transportWifi() ? "已连接" : String("未连接 ") + transportReason(),
+      linkState(), battery.percent == -2 ? String("仅 USB") : battery.percent < 0 ? String("未知") :
+      String(battery.percent) + (battery.charging ? "% 充电" : "%"),
+      "立即熄屏", menu.row == 4 ? "长按 BOOT" : "点此选择"};
+#else
   const auto update = ota::status();
   const bool offer = update.state == ota::State::Available;
   label("更新与诊断", 0, -150, cyan, large);
@@ -719,6 +754,7 @@ void drawSystem() {
                          "Wi-Fi", "原因码", "链路"};
   const String values[] = {updateLabel(update), transportWifi() ? "已连接" : "未连接",
                            String(transportReason()), linkState()};
+#endif
   for (int i = 0; i < menu.rows(); ++i) {
     const auto row = dial::menuRow(menu.rows(), i);
     const bool active = i == menu.row;
@@ -726,7 +762,7 @@ void drawSystem() {
     label(names[i], -65, row.y, white, large);
     face.text(values[i].c_str(), 68, row.y, i == settings::updateRow && offer ? green : cyan, 136, 17);
   }
-  face.backButton(dial::menuBack);
+  face.text("右滑返回", 0, 166, muted, 150, 17);
 }
 
 void pollDaily(uint32_t now) {
@@ -748,7 +784,8 @@ const char* dailyMessage() {
   if (!yesterday.date[0]) return "等待校时";
   if (yesterday.state == daily::State::Denied) return "统计不可用，请核对授权";
   if (yesterday.state == daily::State::NotReady) return "昨日数据尚未就绪";
-  if (yesterday.state == daily::State::Failed) return "获取失败，按 B 重试";
+  if (yesterday.state == daily::State::Failed)
+    return waveshare ? "获取失败，按 BOOT 重试" : "获取失败，按 B 重试";
   return "正在获取昨日统计";
 }
 
@@ -776,20 +813,21 @@ void drawMenu() {
         0, -150, cyan, large);
   if (menuError) label(menuError, 0, -107, orange);
   else if (menu.section == settings::Voice && menu.row == 2)
-    label(values[AutoSend] ? "转写后直接发送，不再确认" : "转写后需长按 B 发送", 0, -107, muted);
+    label(values[AutoSend] ? "转写后直接发送，不再确认" :
+          waveshare ? "转写后长按 BOOT 发送" : "转写后需长按 B 发送", 0, -107, muted);
   else if (menu.section == settings::Voice && menu.row == 1)
     label("长录音需工作台支持", 0, -107, muted);
   else if (menu.section == settings::Voice && values[ToggleRecord])
-    label("按 B 两秒启动，短按结束", 0, -107, muted);
-  else if (menu.onPreview()) label("B 试听  长按 B 切换消息范围", 0, -107, muted);
-  else label("A 切换  B 修改", 0, -107, muted);
+    label(waveshare ? "按 BOOT 两秒启动，短按结束" : "按 B 两秒启动，短按结束", 0, -107, muted);
+  else if (menu.onPreview()) label(waveshare ? "长按 BOOT 切换消息范围" : "B 试听  长按 B 切换消息范围", 0, -107, muted);
+  else label(waveshare ? "点按修改" : "A 切换  B 修改", 0, -107, muted);
   for (int i = 0; i < menu.rows(); ++i) {
     const auto row = dial::menuRow(menu.rows(), i);
     const bool active = i == menu.row;
     const char* title;
     String value;
-    if (menu.section == settings::Alerts && i == 3) {
-      title = "试震试音";
+    if (menu.section == settings::Alerts && i == menu.rows()-1) {
+      title = waveshare ? "试听" : "试震试音";
       value = values[AllMessages] ? "所有消息" : "仅重点";
     } else {
       title = options[menuOption(i)];
@@ -799,7 +837,7 @@ void drawMenu() {
     label(title, -61, row.y, white, large);
     label(value, 76, row.y, cyan);
   }
-  face.backButton(dial::menuBack);
+  face.text("右滑返回", 0, 166, muted, 150, 17);
 }
 
 void render(uint32_t now) {
@@ -833,6 +871,46 @@ void render(uint32_t now) {
     launching = false;
   arcFocus.select(focus, now);
   const bool holding = keys.confirming() || keys.chording() || keys.recordingHold() || keys.centerHold();
+  // Restore the narrow left strip from the unchanged sprite as the back
+  // indicator follows the finger. Never commit navigation before release.
+  static int previousDrag = 0;
+  const int drag = buffered && !powerPrompt && (menu.open || detail) ? min(100, keys.backDrag()) : 0;
+  if (!dirty && (drag || previousDrag)) {
+    if (drag == previousDrag || (drag && now-lastFrame < 30)) return;
+    lastFrame = now;
+    lcd.startWrite();
+    lcd.setClipRect(cx-232, cy-34, 100, 68);
+    frame.pushSprite(&lcd, 0, 0);
+    lcd.clearClipRect();
+    if (drag) {
+      const int x = cx-204+drag/3;
+      const bool armed = drag >= settings::Keys::backThreshold;
+      lcd.fillCircle(x, cy, 26, armed ? cyan : panel);
+      const auto ink = armed ? panel : white;
+      lcd.drawWideLine(x+5, cy-11, x-6, cy, 3, ink);
+      lcd.drawWideLine(x-6, cy, x+5, cy+11, 3, ink);
+    }
+    lcd.endWrite();
+    previousDrag = drag;
+    return;
+  }
+  previousDrag = 0;
+  if (!dirty && !powerPrompt && historyOpen() && !dictation::active() &&
+      historyOffset != reader.pixel()) {
+    if (now-lastFrame < 32) return;
+    lastFrame = now;
+    historyOffset = reader.pixel();
+    // Only transfer the seven-line viewport and its scroll thumb.
+    if (!buffered) lcd.startWrite();
+    face.historyBody(history, historyOffset, state(current()).color);
+    if (buffered) {
+      lcd.setClipRect(cx-146, cy+dial::TaskReader::top, 302, dial::TaskReader::height);
+      frame.pushSprite(&lcd, 0, 0);
+      lcd.clearClipRect();
+    } else lcd.endWrite();
+    return;
+  }
+  if (!dirty && reader.moving() && historyOpen() && !holding) return;
   // While a navigation gesture is down, sample its release before spending
   // another frame on ambient motion. Never defer a view or hold indicator.
   // Keep loop time available for the 20 ms audio frame cadence while waiting.
@@ -933,13 +1011,10 @@ void tap(int x, int y) {
       if (dial::tiles[i].contains(x, y)) target = i;
     }
     if (deck.at(indexOf(target))) moveTo(indexOf(target), true);
-  } else if (historyOpen()) {
-    if (dial::historyBack.contains(x, y)) moveTo(indexOf(focus), false);
   } else if (ready() && current().card.approval) {
-    if (dial::approvalBack.contains(x, y)) return moveTo(indexOf(focus), false);
     for (int i = 0; i < 2; ++i)
       if (dial::approvalOptions[i].contains(x, y)) pick = i;
-  } else if (dial::back(0).contains(x, y)) moveTo(indexOf(focus), false);
+  } else return;
   dirty = true;
 }
 
@@ -960,13 +1035,23 @@ bool saveOption(int i, uint8_t next) {
   return true;
 }
 
+void sleepDial();
+
 void activateRow() {
   if (menu.onSystem()) {
+#ifdef VIBERING_WS175C
+    if (menu.row == 3) {
+      menu = {};
+      sleepDial();
+    }
+#else
     if (menu.onUpdate()) updateFirmware(false);
+#endif
   } else if (menu.onPreview()) {
-    testPulse.start(millis(), values[Vibration], values[BuzzTime]);
+    if (!waveshare) testPulse.start(millis(), values[Vibration], values[BuzzTime]);
     sound::play(Cue::Preview);
-    if (!values[Vibration] && !values[SoundMode]) menuError = "声音和震动均已关闭";
+    if (!values[Vibration] && !values[SoundMode])
+      menuError = waveshare ? "声音已关闭" : "声音和震动均已关闭";
   } else if (menu.section == settings::Connection) {
     if (!transportConfigured()) menuError = "请先完成 USB 初始化";
     else if (menu.row == settings::wifiRow) wifi_panel::open();
@@ -994,6 +1079,7 @@ void activateRow() {
 }
 
 void enterSection() {
+  dailyFromHome = false;
   menu.enter();
   if (menu.onDaily()) dailyOpenedAt = millis();
   if (menu.section == settings::Connection && zenava::bound()) menu.row = settings::reconnectRow;
@@ -1004,8 +1090,8 @@ void menuInput(settings::Event event, int x, int y) {
   menuError = nullptr;
   dirty = true;
   if (menu.onDaily()) {
-    if (event == Event::ClickA || event == Event::LongA ||
-        (event == Event::Tap && dial::dailyBack.contains(x, y))) {
+    if (event == Event::ClickA || event == Event::LongA) {
+      if (!dailyFromHome) return menu.back();
       menu = {};
       moveTo(indexOf(focus), false);
     } else if (event == Event::ClickB &&
@@ -1026,7 +1112,18 @@ void menuInput(settings::Event event, int x, int y) {
     }
     return;
   }
-  if (menu.onUpdate() && event == Event::Confirm) updateFirmware(true);
+#ifdef VIBERING_WS175C
+  if (menu.onSystem() && menu.row == 4 && event == Event::Confirm) {
+    if (!ws::hasPower()) menuError = "未检测到电源芯片";
+    else if (receipt.pending() || dictation::active()) menuError = "请先完成当前操作";
+    else {
+      shuttingDown = true;
+      sound::farewell(millis());
+    }
+    return;
+  }
+#endif
+  if (!waveshare && menu.onUpdate() && event == Event::Confirm) updateFirmware(true);
   else if (event == Event::ClickB) {
     if (menu.inside) activateRow();
     else enterSection();
@@ -1041,10 +1138,8 @@ void menuInput(settings::Event event, int x, int y) {
       } else if (x*x+y*y > 91*91) {
         menu.section = sector(x, y);
         enterSection();
-      } else if (dial::hubBack.contains(x, y)) menu.back();
-      else if (y < 30) enterSection();
-    } else if (dial::menuBack.contains(x, y)) menu.back();
-    else if (menu.section == settings::Connection) {
+      } else if (y < 30) enterSection();
+    } else if (menu.section == settings::Connection) {
       for (int i = 0; i < menu.rows(); ++i) {
         if (!dial::connectionControls[i].contains(x, y)) continue;
         menu.row = i;
@@ -1078,7 +1173,7 @@ void menuAction(settings::Event event, int x, int y) {
   else if (event == Event::ClickA)
     sound::play((menu.inside ? menu.row : menu.section) == 0 ? Cue::Wrap : Cue::Step);
   else if (old.inside && (event == Event::ClickB || event == Event::Tap)) {
-    if (menu.section == settings::Alerts && menu.row != 0) return; // preview or mute
+    if (menu.section == settings::Alerts && (waveshare || menu.row != 0)) return; // preview or mute
     if (event == Event::Tap && !menu.onDaily()) {
       const auto box = menu.section == settings::Connection ? dial::connectionControls[menu.row] :
                        dial::menuRow(menu.rows(), menu.row);
@@ -1088,6 +1183,7 @@ void menuAction(settings::Event event, int x, int y) {
   }
 }
 
+#ifndef VIBERING_WS175C
 bool configurePowerKey() {
   // M5Unified's BtnPWR only reports clicks on PM1. Verify BTN_CFG_1
   // before enabling our release-to-shut-down gesture. Leave BTN_CFG_2 alone.
@@ -1124,6 +1220,7 @@ void pollPower(uint32_t now, bool otherInput) {
   if (!wasArmed && powerKey.armed()) sound::play(Cue::Power);
   dirty |= wasHolding != powerKey.holding() || wasArmed != powerKey.armed();
 }
+#endif
 
 // Long A on the dial. The panel goes dark on the next input pass, through
 // the same path as the idle timeout.
@@ -1135,15 +1232,28 @@ void sleepDial() {
 
 void input(uint32_t now) {
   using settings::Event;
+#ifdef VIBERING_WS175C
+  const auto touch = ws::sample(now);
+  const bool a = false, b = touch.boot, touched = touch.touched;
+  static bool previousTouch = false;
+  const bool firstTouch = touched && !previousTouch;
+  previousTouch = touched;
+  if (touch.cancel) keys.block();
+  if (touch.power && !screen.asleep && !menu.open && !detail && !b && !touched &&
+      !receipt.pending() && !dictation::active() && !wakeSplash.showing(now)) sleepDial();
+  const bool interaction = b || touched || touch.power;
+#else
   const bool a = M5.BtnA.isPressed(), b = M5.BtnB.isPressed();
   const auto& touch = M5.Touch.getDetail();
+  if (M5.Touch.getCount() > 1) keys.block();
   const bool touched = M5.Touch.getCount() && touch.isPressed();
   pollPower(now, a || b || touched);
   if (shuttingDown) return;
   const bool interaction = a || b || touched || powerPressed || M5.BtnPWR.wasClicked();
+#endif
   const bool idle = screen.asleep || (!menu.open && !detail && keys.idle());
   const bool showDaily = yesterday.shouldShow(idle && !interaction && !wakeForMessage &&
-      !receipt.pending() && !dictation::active() && notice.isEmpty() &&
+      !receipt.pending() && !dictation::active() && !form.hasDraft() && notice.isEmpty() &&
       available() && !ota::pending());
   if (showDaily) {
     sound::play(Cue::Daily);
@@ -1152,6 +1262,7 @@ void input(uint32_t now) {
     menu.open = true;
     menu.section = settings::Yesterday;
     enterSection();
+    dailyFromHome = true;
     keys.drain();
     dirty = true;
   }
@@ -1161,12 +1272,14 @@ void input(uint32_t now) {
   const bool capturing = dictation::protectedInput() && !dictation::reviewing();
   const auto change = screen.update(now, offMs(), interaction || updating || capturing, notify || showDaily);
   if (change == settings::Screen::Sleep) {
+    reader.stop();
     wakeSplash.skip();
     dictation::cancel();
     wifi_panel::close();
     keys.drain();
     pick = -1;
     revokeConfirm = false;
+    if (waveshare && menu.onSystem()) menu.row = 0;
     // Blank the old frame before sleep so waking cannot flash stale task text.
     lcd.fillScreen(0);
     lcd.sleep();
@@ -1205,6 +1318,18 @@ void input(uint32_t now) {
       dirty = true;
       return;
     }
+#ifdef VIBERING_WS175C
+    // A touch that started in the cancel target wins over a simultaneous
+    // BOOT release. Scrolling across it must not cancel the draft.
+    if (firstTouch && !dictation::reviewing() && !dictation::retrying() &&
+        !wakeSplash.showing(now) && dictation::touchCancel(touch.x-cx, touch.y-cy)) {
+      dictation::cancel();
+      keys.block();
+      sound::play(Cue::Cancel);
+      dirty = true;
+      return;
+    }
+#endif
     dirty |= dictation::poll(b);
     if (!dictation::protectedInput() || powerPressed) {
       keys.block();
@@ -1214,11 +1339,12 @@ void input(uint32_t now) {
   const bool confirming = keys.confirming(), recordingHold = keys.recordingHold(), center = keys.centerHold();
   const bool charging = confirming || keys.chording() || center;
   const float previous = charging ? keys.progress() : 0.f;
-  const bool install = menu.onUpdate() && ota::status().state == ota::State::Available;
+  const bool systemConfirm = waveshare ? (menu.onSystem() && menu.row == 4) :
+      (menu.onUpdate() && ota::status().state == ota::State::Available);
   const Event event = dictation::protectedInput()
       ? dictation::gesture(keys, now, a, b, touched, touch.x-cx, touch.y-cy)
       : keys.poll(now, a, b, touched, !menu.open && (receipt.pending() || waitingPrompt),
-                  canSubmit() || revokeConfirm || install || wifi_panel::confirmingDelete() || menu.onPreview(),
+                  canSubmit() || revokeConfirm || systemConfirm || wifi_panel::confirmingDelete() || menu.onPreview(),
                   touch.x-cx, touch.y-cy,
                   (canDictate() || (voiceAnswer() && voiceAvailable())) && !dictation::active(),
                   !menu.open && !detail, menu.onPreview(), canDictate() && values[ToggleRecord]);
@@ -1228,6 +1354,21 @@ void input(uint32_t now) {
            event != Event::ClickB) sound::play(Cue::Cancel);
   dirty |= confirming != keys.confirming() || recordingHold != keys.recordingHold() ||
            center != keys.centerHold();
+  if (historyOpen() && !dictation::active() && !wakeSplash.showing(now) &&
+      (keys.idle() || keys.touching())) {
+    const bool wasBottom = reader.bottom();
+    const int before = reader.pixel();
+    reader.update(now, keys.touching(), keys.verticalDrag(), keys.touchY, touch.y-cy, values[Animation]);
+    // A finger already moved the viewport while down. Only B/BOOT adds a line.
+    if (event == Event::ClickB) reader.step();
+    if (!wasBottom && reader.bottom()) {
+      sound::play(Cue::Bottom);
+      if (!waveshare && values[Vibration] && !messagePulse.active) {
+        bottomAt = now;
+        bottomPulse = true;
+      }
+    } else if (event == Event::ClickB && reader.pixel() != before) sound::play(Cue::Scroll);
+  } else reader.stop();
   if (event == Event::None) return;
   if (wakeSplash.showing(now)) {
     wakeSplash.skip();
@@ -1253,8 +1394,11 @@ void input(uint32_t now) {
     return;
   }
   if (event == Event::Toggle) {
+    if (wifi_panel::editingPassword()) return menuAction(Event::LongA, 0, 0);
     if (ready() && form.hasDraft()) {
-      form.show(questions::Page::Exit);
+      if (form.page == questions::Page::Draft)
+        form.input(current().card.items, Event::LongA);
+      else form.show(questions::Page::Exit);
       dirty = true;
       return;
     }
@@ -1284,7 +1428,10 @@ void input(uint32_t now) {
     }
     return;
   }
-  if (!available()) return;
+  if (!available()) {
+    if (detail && event == Event::LongA) moveTo(indexOf(focus), false);
+    return;
+  }
   if (ready() && form.active()) {
     if (event == Event::Confirm) return submit();
     if (event == Event::Record && voiceAnswer() && voiceAvailable()) {
@@ -1317,16 +1464,7 @@ void input(uint32_t now) {
     } else if (event == Event::ClickB) sound::play(Cue::Blocked);
     return;
   } else if (historyOpen() && (event == Event::ClickB || event == Event::Older || event == Event::Newer)) {
-    const int count = history.size();
-    const int next = settings::scroll(historyOffset, count, event);
-    if (next != historyOffset)
-      sound::play(next > historyOffset && settings::atBottom(next, count) ? Cue::Bottom : Cue::Scroll);
-    if (next > historyOffset && settings::atBottom(next, count) && values[Vibration] && !messagePulse.active) {
-      bottomAt = now;
-      bottomPulse = true;
-    }
-    historyOffset = next;
-    dirty = true;
+    return;  // Already handled by the pixel reader above.
   } else if (event == Event::Tap) tap(keys.touchX, keys.touchY);
   else if (event == Event::LongA && detail) {
     moveTo(indexOf(focus), false);  // Leave without submitting, even with a selection.
@@ -1368,13 +1506,18 @@ void feedback(uint32_t now) {
   static uint32_t sampledAt = now - 10000;
   if (now - sampledAt >= 10000) {
     sampledAt = now;
+#ifdef VIBERING_WS175C
+    dial::Battery reading{-1, false};
+    reading.percent = ws::batteryPercent(reading.charging);
+#else
     const dial::Battery reading{M5.Power.getBatteryLevel(), M5.Power.isCharging()};
+#endif
     if (reading.percent != battery.percent || reading.charging != battery.charging) {
       battery = reading;
       if (!detail && !menu.open) dirty = true;
     }
   }
-  static int lastBrightness = -1, motor = 0;
+  static int lastBrightness = -1;
   static uint32_t lastShift = 0;
   if (!screen.asleep && now-lastShift >= 60000 && now-screen.activeAt >= idleMs()) {
     // Keep the 229 px outer radius inside the nominal 466 px round panel.
@@ -1388,6 +1531,8 @@ void feedback(uint32_t now) {
     lcd.setBrightness(brightness);
     lastBrightness = brightness;
   }
+#ifndef VIBERING_WS175C
+  static int motor = 0;
   const bool buzzing = messagePulse.running(now, values[Vibration] && !screen.asleep);
   const bool testing = testPulse.running(now, values[Vibration] && !screen.asleep);
   if (now-bottomAt >= 65 || buzzing || testing || !values[Vibration] || screen.asleep) bottomPulse = false;
@@ -1406,6 +1551,7 @@ void feedback(uint32_t now) {
       }
     }
   }
+#endif
 }
 }  // namespace
 
@@ -1418,7 +1564,7 @@ DisplayStatus displayStatus() {
   out.allMessages = values[AllMessages];
   out.wakePhoto = values[WakePhoto];
   out.photoReady = photo::ready();
-  out.vibrationMs = settings::buzzTimes[values[BuzzTime]];
+  out.vibrationMs = waveshare ? 0 : settings::buzzTimes[values[BuzzTime]];
   out.brightness = screen.asleep ? 0 : lcd.getBrightness();
   out.cachedSlots = cachedSlots;
   if (available()) {
@@ -1516,6 +1662,15 @@ bool onCompanionMessage(const String& text) {
 }
 
 void setup() {
+#ifdef VIBERING_WS175C
+  if (!ws::beginBoard()) {
+    Serial.begin(115200);
+    for (;;) {
+      Serial.println("waveshare-175c: display initialization failed");
+      delay(2000);
+    }
+  }
+#else
   auto cfg = M5.config();
   cfg.fallback_board = m5::board_t::board_M5StopWatch;
   cfg.internal_mic = true;
@@ -1523,7 +1678,9 @@ void setup() {
   cfg.serial_baudrate = 0;
   M5.begin(cfg);
   powerKeyEnabled = configurePowerKey();
+#endif
   loadOptions();
+  if (waveshare) values[Vibration] = 0;
   sound::configure(sound::Mode(values[SoundMode]), values[Volume]);
   cx = lcd.width()/2;
   cy = lcd.height()/2;
@@ -1544,7 +1701,9 @@ void setup() {
 void loop() {
   if (session.synced && !transportOnline()) invalidate();
   transportLoop();
+#ifndef VIBERING_WS175C
   M5.update();
+#endif
   const uint32_t now = millis();
   if (session.synced && !transportOnline()) invalidate();
   static bool wasBound = false, wasConfigured = false;
@@ -1602,7 +1761,13 @@ void loop() {
     // Keep draining the transport above, but do not let a new notification
     // replace the closing phrase. A boot-time OTA may have begun meanwhile.
     if (sound::farewellFinished(now)) {
+#ifdef VIBERING_WS175C
+      if (ws::powerOff()) delay(300);
+      menu.row = 0;
+      menuError = "未断电，请检查供电";
+#else
       if (!ota::status().installing()) M5.Power.M5pm1.powerOff();
+#endif
       shuttingDown = false;
       dirty = true;
       keys.block();

@@ -121,6 +121,49 @@ int main(int argc, char** argv) {
         assert(frame.readPixel(x, y) == image[y * photo::width + x]);
     }
     auto pixel = [&](int dx, int dy) { return frame.readPixel(face.x+dx, face.y+dy); };
+    // The incremental scroll redraw must match a new frame at the same
+    // sub-line offset. Include the top/bottom overdrag and partial glyphs.
+    {
+      const ReplyLines rows{"任务详情", "第一行", "第二行", "第三行", "第四行",
+                            "第五行", "第六行", "第七行", "第八行", "已完成"};
+      auto full = [&](int offset) {
+        frame.fillScreen(0);
+        face.history("01 阅读", "已完成", green, rows, offset, "右滑返回", "");
+      };
+      full(0);
+      std::vector<uint8_t> screen(466*466*3), expected(screen.size());
+      for (int offset : {-18, 13, 29, 55, 91, 90, 0}) {
+        frame.readRectRGB(0, 0, 466, 466, screen.data());
+        face.historyBody(rows, offset, green);
+        frame.readRectRGB(0, 0, 466, 466, expected.data());
+        assert(screen != expected);
+        full(offset);
+        frame.readRectRGB(0, 0, 466, 466, screen.data());
+        assert(screen == expected);
+      }
+      for (int dx = -233; dx < 233; ++dx)
+        for (int dy = -233; dy < 233; ++dy)
+          if (dx*dx+dy*dy >= 196*196) assert(!pixel(dx,dy));
+      // Even a single line moves visibly without disappearing above the clip.
+      for (int count : {1, 6}) {
+        const ReplyLines shortText(count, "完成");
+        face.historyBody(shortText, 0, green);
+        frame.readRectRGB(0, 0, 466, 466, screen.data());
+        for (int delta : {-TaskReader::shortPull, TaskReader::shortPull, 0}) {
+          face.historyBody(shortText, delta, green);
+          frame.readRectRGB(0, 0, 466, 466, expected.data());
+          assert((screen == expected) == (delta == 0));
+          for (int dy = -97; dy < 113; ++dy)
+            for (int dx = -146; dx < 146; ++dx) {
+              const int src = dy + delta;
+              const int i = 3*((face.y+src)*466+face.x+dx);
+              const int j = 3*((face.y+dy)*466+face.x+dx);
+              if (src < -97 || src >= 113) assert(pixel(dx,dy) == panel);
+              else assert(std::equal(screen.begin()+i, screen.begin()+i+3, expected.begin()+j));
+            }
+        }
+      }
+    }
     // Successive updates must fully overwrite the wave window, with no
     // blank seams between strips or writes into the surrounding dial.
     frame.fillScreen(red);
@@ -265,7 +308,7 @@ int main(int argc, char** argv) {
                     {"工具审批", "等你", orange}, {"任务简称", "已结束", green},
                     {"VibeRing", "进行中", blue, "读取"}};
     const std::string reply = "已修复语音授权时的闪退问题。现在可以在工作台重新申请语音识别权限。授权后，进入任务详情，按住蓝色 B 键说话，松开即可查看转写结果。";
-    const auto lines = wrapReply(reply.c_str());
+    auto lines = wrapReply(reply.c_str());
     assert(lines.size() > 5);
     std::string joined;
     for (auto& line : lines) {
@@ -280,16 +323,23 @@ int main(int argc, char** argv) {
     assert(compact(joined) == compact(reply));
     assert(wrapReply("完成🎤通过").back() == "完成?通过");
     assert(wrapReply("").empty());
-    // The top row should match a single-line reply, before and after a B press.
+    // A single-line reply is inset by half a line. Compare the first glyphs
+    // after compensating for that inset, before and after a B press.
+    lines.insert(lines.begin(), {"任务详情", "最新回复"});
+    assert(lines.size() > TaskReader::rows);
     auto topRow = [&](const ReplyLines& content, int offset) {
       frame.fillScreen(0);
       face.history("01", "进行中", blue, content, offset, "", "");
       std::vector<uint8_t> row(288*26*3);
-      frame.readRectRGB(face.x-146, face.y-84, 288, 26, row.data());
+      const int inset = content.size() < TaskReader::rows ? TaskReader::shortPull : 0;
+      frame.readRectRGB(face.x-146, face.y+TaskReader::top+inset+2, 288, 26, row.data());
       return row;
     };
     const auto first = topRow(lines, 0);
-    const auto second = topRow(lines, settings::scroll(0, lines.size(), settings::Event::ClickB));
+    TaskReader reader;
+    reader.layout(lines.size());
+    reader.step();
+    const auto second = topRow(lines, reader.pixel());
     assert(first != second);
     assert(first == topRow({lines[0]}, 0));
     assert(second == topRow({lines[1]}, 0));
@@ -322,13 +372,14 @@ int main(int argc, char** argv) {
     } else if (mode == 2) {
       face.detail(0, slots[0], "工具返回", false);
     } else {
-      face.text("04  导出", 0, -163, orange, 148);
-      face.text("单选", 0, -132, muted, 260, 17);
-      face.text("默认导出什么格式？", 0, -102, white, 304);
-      face.choice(option(2, 0), "CSV 文件", true);
-      face.choice(option(2, 1), "Excel 文件", false);
-      face.text("按住 B 0.8秒确认", 0, 84, orange, 270, 17);
-      face.backButton(back(2));
+      questions::Items items(1);
+      items[0].quick = true;
+      items[0].prompt = "默认导出什么格式？";
+      items[0].options = {{"CSV 文件"}, {"Excel 文件"}};
+      questions::Form form;
+      form.open(items, approvalAdvance, "export");
+      form.choose(items[0], 0);
+      face.questionPage(3, items, form, false, true);
     }
     for (int i = 0; i < 5; ++i) {
       const bool active = i == (mode == 3 ? 3 : 0);

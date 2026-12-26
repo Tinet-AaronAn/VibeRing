@@ -1,4 +1,9 @@
 #include "transport.h"
+#include "voice.h"
+#include "ws_diagnostics.h"
+#ifdef VIBERING_WS175C
+#include "ws_board.h"
+#endif
 #include "wifi_radio.h"
 #include "wifi_storage.h"
 
@@ -416,6 +421,11 @@ bool command(size_t len) {
         const int refused = upgradeRefusal.load();
         // "configured" keeps its USB meaning: a computer holds the management key.
         Serial.printf("{\"type\":\"status\",\"version\":\"%s\",\"configured\":%s,\"local\":%s,\"wifi\":%s,\"online\":%s,"
+#ifdef VIBERING_WS175C
+                      "\"boardId\":\"waveshare-175c\",\"ota\":false,\"display\":%s,\"touch\":%s,\"pmu\":%s,"
+#else
+                      "\"boardId\":\"m5stack-stopwatch\",\"ota\":true,"
+#endif
                       "\"screenOff\":%s,\"screenOffSeconds\":%u,\"powerKeyGuard\":%s,"
                       "\"brightness\":%u,\"vibration\":%s,\"allMessages\":%s,\"vibrationMs\":%u,"
                       "\"messageWakes\":%u,\"messageBuzzes\":%u,"
@@ -428,6 +438,10 @@ bool command(size_t len) {
                       configured && !managed ? "true" : "false",
                       transportWifi() ? "true" : "false",
                       transportOnline() ? "true" : "false",
+#ifdef VIBERING_WS175C
+                      ws::hasDisplay() ? "true" : "false", ws::hasTouch() ? "true" : "false",
+                      ws::hasPower() ? "true" : "false",
+#endif
                       display.asleep ? "true" : "false", unsigned(display.timeoutSeconds),
                       display.powerKeyGuard ? "true" : "false", unsigned(display.brightness),
                       display.vibration ? "true" : "false", display.allMessages ? "true" : "false",
@@ -442,6 +456,9 @@ bool command(size_t len) {
                       display.photoReady ? "true" : "false", display.wakePhoto ? "true" : "false",
                       zenava::bound() ? "true" : "false",
                       transportOnline() ? "zenava" : "offline");
+    } else if ((*doc)["type"] == "diagnostics" && doc->size() == 1) {
+        if (!wsdiag::encode(line, kLineSize)) return false;
+        Serial.println(line);
     } else if (!ready) {
         return false;
     } else if ((*doc)["type"] == "photoInfo" && doc->size() == 1) {
@@ -574,10 +591,14 @@ bool runSession(bool& incompatible) {
     if (++nextId == 0) ++nextId;
     const uint32_t id = nextId;
     phase.store("tls");
+    WS_TRACE("ws.open", id, WiFi.RSSI());
     companion::Socket ws;
     const bool opened = ws.open();
     upgradeRefusal.store(ws.refusedHttp);
-    if (!opened || pending.load() || ota::pending() || zenava::interrupt()) return false;
+    if (!opened || pending.load() || ota::pending() || zenava::interrupt()) {
+        WS_TRACE("ws.handshake", opened, ws.refusedHttp);
+        return false;
+    }
     phase.store("hello");
     char hello[256];
     const int size = snprintf(hello, sizeof(hello),
@@ -585,10 +606,12 @@ bool runSession(bool& incompatible) {
         zenava::token());
     const bool sent = size > 0 && size < int(sizeof(hello)) && ws.send(hello);
     mbedtls_platform_zeroize(hello, sizeof(hello));
-    if (!sent) return false;
+    if (!sent) { WS_TRACE("ws.hello_failed"); return false; }
 
     const uint32_t start = millis();
     uint32_t lastPing = start;
+    uint32_t lastPcm = start - voice::catchUpMs;
+    wsdiag::RateLimit slowWrites;
     bool welcomed = false, snapshot = false;
     lastRx.store(start);
     session.store(id);
@@ -600,30 +623,44 @@ bool runSession(bool& incompatible) {
     while (valid()) {
         const uint32_t now = millis();
         if ((!welcomed && now - start > 10000) || (!snapshot && now - start > 30000) ||
-            now - lastRx.load() >= companion::timeout) break;
+            now - lastRx.load() >= companion::timeout) {
+            WS_TRACE("ws.timeout", now-start, now-lastRx.load());
+            break;
+        }
         if (now - lastPing >= companion::heartbeat) {
-            if (!ws.send(R"({"type":"ping"})")) break;
+            if (!ws.send(R"({"type":"ping"})")) { WS_TRACE("ws.ping_failed"); break; }
             lastPing = now;
         }
         if (work.load() == Work::Scan) scanStep();
         String message;
-        if (!ws.poll(message) || !valid()) break;
+        if (!ws.poll(message)) {
+            WS_TRACE("ws.read_end", ws.closeCode, millis()-lastRx.load());
+            break;
+        }
+        if (!valid()) break;
         if (!message.isEmpty()) {
             JsonDocument filter, envelope;
             filter["type"] = true;
             filter["v"] = true;
             if (deserializeJson(envelope, message, DeserializationOption::Filter(filter)) ||
-                !envelope["type"].is<const char*>()) break;
+                !envelope["type"].is<const char*>()) {
+                WS_TRACE("ws.invalid_json", message.length());
+                break;
+            }
             lastRx.store(millis());
             const bool first = envelope["type"] == "welcome";
             const bool update = envelope["type"] == "snapshot";
             if (first) {
-                if (welcomed || !envelope["v"].is<int>() || envelope["v"].as<int>() != 1) break;
+                if (welcomed || !envelope["v"].is<int>() || envelope["v"].as<int>() != 1) {
+                    WS_TRACE("ws.bad_welcome");
+                    break;
+                }
                 welcomed = true;
                 zenava::welcomed();
                 phase.store("sync");
             } else if (update) {
-                if (!welcomed) break;
+                if (!welcomed) { WS_TRACE("ws.early_snapshot"); break; }
+                if (!snapshot) WS_TRACE("ws.online", id, WiFi.RSSI());
                 snapshot = true;
                 snapshots.fetch_add(1);
                 phase.store("online");
@@ -631,22 +668,44 @@ bool runSession(bool& incompatible) {
             if (first || update || (snapshot && envelope["type"] == "ack")) {
                 Frame* frame = new (std::nothrow) Frame{id, update, std::move(message), nullptr, 0};
                 if (!frame || xQueueSend(incoming, &frame, 0) != pdTRUE) {
+                    WS_TRACE("ws.incoming_failed", !frame, uxQueueMessagesWaiting(incoming));
                     delete frame;
                     break;
                 }
             }
         }
         Frame* next;
+        // A delayed TLS write can leave a whole queue of PCM. Pace the
+        // drain without sleeping through incoming messages or reordering
+        // audio.end ahead of its last frame. Only this task dequeues.
+        if (xQueuePeek(outgoing, &next, 0) == pdTRUE && next->id == id && next->audio &&
+            millis()-lastPcm < voice::catchUpMs) {
+            vTaskDelay(1);
+            continue;
+        }
         if (xQueueReceive(outgoing, &next, 0) == pdTRUE) {
             std::unique_ptr<Frame> frame(next);
-            if (frame->id == id && snapshot && valid()) {
+            if (frame->id == id) {
+                // Never drop a current-session PCM frame and then send its
+                // audio.end if Wi-Fi recovers before the next loop check.
+                if (!snapshot || !valid()) break;
+                const uint32_t writing = millis();
+                if (frame->audio) lastPcm = writing;
                 if (frame->audio ? !ws.send(2, frame->audio.get(), frame->length)
-                                 : !ws.send(frame->text.c_str())) break;
+                                 : !ws.send(frame->text.c_str())) {
+                    WS_TRACE("ws.write_failed", bool(frame->audio), millis()-writing);
+                    break;
+                }
+                const uint32_t done = millis();
+                if (done-writing >= 200 && slowWrites.allow(done))
+                    WS_TRACE("ws.slow_write", done-writing, uxQueueMessagesWaiting(outgoing));
             }
         }
         vTaskDelay(1);
     }
     session.store(0);
+    WS_TRACE("ws.end", id, uxQueueMessagesWaiting(outgoing));
+    WS_TRACE("ws.link", WiFi.status(), disconnectReason.load());
     Frame* stale;
     while (xQueueReceive(outgoing, &stale, 0) == pdTRUE) delete stale;
     // A new session always starts empty, including after a 4410 scope change.
@@ -718,9 +777,11 @@ void networkTask(void*) {
     WiFi.onEvent([](arduino_event_id_t event, arduino_event_info_t info) {
         if (event == ARDUINO_EVENT_WIFI_STA_DISCONNECTED) {
             disconnectReason.store(info.wifi_sta_disconnected.reason);
+            WS_TRACE("wifi.down", info.wifi_sta_disconnected.reason);
         } else if (event == ARDUINO_EVENT_WIFI_STA_GOT_IP) {
             disconnectReason.store(0);
             ipEvents.fetch_add(1);
+            WS_TRACE("wifi.up", attempts.load());
         }
     });
     bool clockStarted = false, incompatible = false;
@@ -851,10 +912,11 @@ void transportLoop() {
     for (int i = 0; ready && i < 3 && xQueueReceive(incoming, &frame, 0) == pdTRUE; ++i) {
         const uint32_t received = lastRx.load();
         if (job.state != State::joining && radioIndex.load() && !pending.load() &&
-            !reconnectRequested.load() && rejectedSession.load() != session.load() &&
+            !reconnectRequested.load() && rejectedSession.load() != frame->id &&
             frame->id == session.load() && millis() - received < companion::timeout) {
             if (frame->snapshot) displayedSession = frame->id;
             if (!onCompanionMessage(frame->text)) {
+                WS_TRACE("ws.rejected", frame->snapshot, frame->text.length());
                 displayedSession = 0;
                 rejectedSession.store(frame->id);
             }
@@ -865,7 +927,8 @@ void transportLoop() {
 
 bool transportOnline() {
     const uint32_t received = lastRx.load();
-    return displayedSession && radioIndex.load() && !pending.load() && rejectedSession.load() != session.load() &&
+    return displayedSession && radioIndex.load() && !pending.load() && !reconnectRequested.load() &&
+           rejectedSession.load() != displayedSession &&
            displayedSession == session.load() &&
            millis() - received < companion::timeout && WiFi.status() == WL_CONNECTED;
 }

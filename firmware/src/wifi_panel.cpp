@@ -8,7 +8,7 @@ namespace {
 using settings::Event;
 using sound::Cue;
 using namespace dial;
-enum class Page { Closed, List, Options, Delete, Password, Joining, Notice };
+enum class Page { Closed, List, Options, Delete, Password, Discard, Joining, Notice };
 Page page = Page::Closed;
 Keyboard password;
 WifiView view{};
@@ -20,7 +20,6 @@ char target[33] = {};
 uint32_t job = 0, lastPoll = 0;
 const char* message = nullptr;
 bool good = false;
-constexpr Box joiningBack = {0, 98, 152, 52, 24};
 
 bool state(const char* name) {
     return view.state && !strcmp(view.state, name);
@@ -132,6 +131,18 @@ void manage(bool remove) {
 
 void goBack() {
     sound::play(Cue::Back);
+    if (page == Page::Discard) { page = Page::Password; return; }
+    if (page == Page::Password && password.length) {
+        page = Page::Discard;
+        focus = 0;
+        return;
+    }
+    if (page == Page::Password && savedSlot(target)) {
+        password.clear();
+        page = Page::Options;
+        focus = 1;
+        return;
+    }
     if (page == Page::List) close();
     else if (page == Page::Delete) {
         page = Page::Options;
@@ -191,9 +202,11 @@ void drawList(Face& face) {
         }
         face.text(info, 0, b.y+15, connected ? green : !savedTab && !ap.supported ? orange : muted, 310, 17);
     }
-    if (first && !busy) button(face, prev, "上页", false, cyan, 17);
-    if (first+pageSize < count() && !busy) button(face, next, "下页", false, cyan, 17);
-    face.backButton(listBack);
+    const bool previousPage = first && !busy, nextPage = first+pageSize < count() && !busy;
+    if (previousPage) button(face, prev, "上页", false, cyan, 17);
+    if (nextPage) button(face, next, "下页", false, cyan, 17);
+    if (!previousPage || !nextPage)
+        face.text("右滑返回", previousPage ? next.x : nextPage ? prev.x : 0, prev.y, muted, 120, 17);
 }
 
 void showSecret(Face& face, const char* secret, int y) {
@@ -216,7 +229,8 @@ void drawKeyboard(Face& face) {
     char info[56];
     snprintf(info, sizeof(info), "密码 %u/63  ·  %s", password.length,
              password.canJoin() ? "试连成功后保存" : "至少 8 位");
-    face.text(info, 0, -162, muted, 260, 17);
+    if (password.selected(Keyboard::Back)) face.text("按 B 返回", 0, -162, cyan, 260, 17);
+    else face.text(info, 0, -162, muted, 260, 17);
     if (password.length) showSecret(face, password.text, -136);
     else face.text("输入 Wi-Fi 密码", 0, -136, muted, 340, 17);
     int idx = 0;
@@ -234,7 +248,6 @@ void drawKeyboard(Face& face) {
     button(face, tools[1], password.symbols ? "ABC" : "123", password.selected(Keyboard::Layout), cyan);
     button(face, tools[2], "空格", password.selected(Keyboard::Space), white, 17);
     button(face, tools[3], "退格", password.selected(Keyboard::Erase), orange, 17);
-    face.backButton(cancel, password.selected(Keyboard::Back));
     button(face, submit, "连接", password.selected(Keyboard::Connect), password.canJoin() ? cyan : muted);
 }
 }  // namespace
@@ -252,6 +265,7 @@ void close() {
 }
 
 bool active() { return page != Page::Closed; }
+bool editingPassword() { return (page == Page::Password || page == Page::Discard) && password.length; }
 bool confirmingDelete() { return page == Page::Delete && focus == 0; }
 
 bool tick(uint32_t now) {
@@ -283,6 +297,16 @@ void input(settings::Event event, int x, int y, uint32_t) {
     const bool tap = event == Event::Tap, a = event == Event::ClickA, b = event == Event::ClickB;
     if (event == Event::LongA) return goBack();
     if (a) sound::play(Cue::Step);
+    if (page == Page::Discard) {
+        if (a) focus = 1 - focus;
+        else if ((b && !focus) || (tap && keepEditing.contains(x,y))) page = Page::Password;
+        else if ((b && focus) || (tap && discardPassword.contains(x,y))) {
+            password.clear();
+            page = Page::Password;
+            goBack();
+        }
+        return;
+    }
     if (page == Page::Password) {
         if (a) return password.nextKey();
         if (!tap && !b) return;
@@ -295,7 +319,6 @@ void input(settings::Event event, int x, int y, uint32_t) {
         else if (upper != password.upper || symbols != password.symbols) sound::play(Cue::Page);
         else if (b || submit.contains(x,y) || tools[3].contains(x,y)) sound::play(Cue::Blocked);
     } else if (page == Page::List) {
-        if (tap && listBack.contains(x,y)) return goBack();
         if (a) return nextItem();
         if (b && selectedTab() != Network) return selectTab(selectedTab());
         if (tap) for (int i = Nearby; i <= Refresh; ++i)
@@ -311,9 +334,8 @@ void input(settings::Event event, int x, int y, uint32_t) {
             if (first) { focus = first-pageSize; tabFocus = Network; sound::play(Cue::Page); }
         }
     } else if (page == Page::Joining) {
-        if (b || (tap && joiningBack.contains(x,y))) goBack();
-    } else if (tap && back.contains(x,y)) goBack();
-    else if (page == Page::Options) {
+        if (b) goBack();
+    } else if (page == Page::Options) {
         if (a) focus = (focus+1)%4;
         for (int i = 0; i < 4; ++i) {
             if (!(tap && actions[i].contains(x,y)) && !(b && focus == i)) continue;
@@ -326,9 +348,10 @@ void input(settings::Event event, int x, int y, uint32_t) {
             return;
         }
     } else if (page == Page::Delete) {
+        // Only a new, uninterrupted B/BOOT hold can commit a deletion.
         if (a) focus = 1 - focus;
-        else if ((event == Event::Confirm && confirmingDelete()) ||
-                 (tap && actions[2].contains(x,y))) manage(true);
+        else if (event == Event::Confirm && confirmingDelete()) manage(true);
+        else if (tap && actions[2].contains(x,y)) sound::play(Cue::Blocked);
         else if (b && !confirmingDelete()) goBack();
     } else if (a || b) goBack();
 }
@@ -337,6 +360,13 @@ void draw(dial::Face& face) {
     using namespace dial;
     if (page == Page::List) return drawList(face);
     if (page == Page::Password) return drawKeyboard(face);
+    if (page == Page::Discard) {
+        face.text("放弃已输入的密码？", 0, -85, white, 296);
+        button(face, keepEditing, "继续输入", !focus);
+        button(face, discardPassword, "放弃输入", focus, orange);
+        face.text("右滑继续输入", 0, 152, muted, 200, 17);
+        return;
+    }
     if (page == Page::Options) {
         face.text("已保存的网络", 0, -188, cyan, 230, 17);
         networkName(face, target, -158, 291);
@@ -347,22 +377,29 @@ void draw(dial::Face& face) {
         const char* labels[] = {"切换到此网络", "修改密码", "设为首选", "删除网络"};
         for (int i = 0; i < 4; ++i)
             button(face, actions[i], labels[i], i == focus, i == 3 ? orange : white);
+        face.text("右滑返回", 0, 199, muted, 150, 17);
     } else if (page == Page::Delete) {
         networkName(face, target, -104, 310);
         face.text("删除后需重新输入密码", 0, -42, white, 310);
-        button(face, actions[2], "长按 B 确认删除", confirmingDelete(), red);
-        return face.backButton(back, !confirmingDelete());
+#ifdef VIBERING_WS175C
+        face.text("长按 BOOT 确认删除", 0, actions[2].y, red, 280);
+        face.text("右滑取消", 0, 125, muted, 240, 17);
+#else
+        face.text("长按 B 确认删除", 0, actions[2].y, confirmingDelete() ? red : muted, 280);
+        face.text(confirmingDelete() ? "A 切换 · 右滑取消" : "按 B 取消", 0, 125,
+                  confirmingDelete() ? muted : cyan, 240, 17);
+#endif
     } else if (page == Page::Joining) {
         networkName(face, target, -85, 320);
         face.text("正在连接…", 0, -15, cyan, 305);
         face.text("返回后继续试连，成功才保存", 0, 35, muted, 280, 17);
-        return face.backButton(joiningBack, true);
+        face.text("右滑返回", 0, 105, muted, 200, 17);
     } else {
         face.text("Wi-Fi", 0, -88, cyan, 190, 38);
         face.text(message, 0, -15, good ? green : orange, 364);
         if (good && state("joined"))
             face.text("请到连接页查看 Zenava 状态", 0, 30, muted, 300, 17);
+        face.text("右滑返回", 0, 105, muted, 200, 17);
     }
-    face.backButton(back);
 }
 }  // namespace wifi_panel

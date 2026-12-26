@@ -1,32 +1,39 @@
 # VibeRing · Zenava Harness 伴随设备
 
-在 466 × 466 的圆屏上同时查看五个会话。点橙色待办处理选择，或打开会话阅读最新回复、按住 B 说话。VibeRing 基于 M5Stack StopWatch，通过 2.4 GHz Wi-Fi 直连 Zenava Harness。联网和绑定都在表上完成，不需要电脑常驻程序或手机 App。
+在 466 × 466 的圆屏上同时查看五个会话。点橙色待办处理选择，或打开会话阅读最新回复、按住 B（微雪为 BOOT）说话。VibeRing 通过 2.4 GHz Wi-Fi 直连 Zenava Harness。联网和绑定都在表上完成，不需要电脑常驻程序或手机 App。
+
+**v2.3.0 正式支持两款设备。** 先核对机身型号和板型，再从 [GitHub Releases](https://github.com/Tinet-AaronAn/VibeRing/releases) 选包。两包中的 `factory.bin` 不通用，首刷会清除配置，请分目录解压并先备份。
+
+- **M5Stack StopWatch（16 MB）**：[首次烧录](docs/first-flash.md)用 `VibeRing-v2.3.0-factory.zip`，后续通过 Harness OTA 更新。
+- **Waveshare ESP32-S3-Touch-AMOLED-1.75C（32 MB）**：[首刷和升级](firmware/waveshare-175c.md)只用 `VibeRing-v2.3.0-waveshare-175c-usb.zip`，仅支持 USB。
 
 <p align="center">
   <img src="docs/images/v2.0.4/overview.png" width="290" alt="总览：语音回复正在进行，导出会话有一项待办">
   <img src="docs/images/v2.0.4/choice.png" width="290" alt="点开待办：选中 CSV 文件，等待长按 B 确认">
 </p>
 
-**开发固件 v2.2.0** · [图文使用指南](docs/介绍.md) · [圆弧动效演示](docs/images/v2.0.4/tasks.gif) · [Wi-Fi 与热点](docs/wifi.md) · [交互设计](docs/interaction-design.md)
+[图文使用指南](docs/介绍.md) · [圆弧动效演示](docs/images/v2.0.4/tasks.gif) · [Wi-Fi 与热点](docs/wifi.md) · [交互设计](docs/interaction-design.md)
 
 绑定 VibeRing 时可在工作台上传本人识别照片；息屏后主动亮屏会先显示照片 2 秒，再进入任务首页。也可通过 USB 运行 `uv run --locked python -m bridge photo <PORT> set <照片>` 更新照片。
 
-截图由固件原生绘制代码生成，使用虚构的会话和网络数据。实际设备绑定当前部署下的个人云端主会话，不限于一个项目。确认审批、答题和发送续问都会影响真实会话。
+截图和动图沿用 StopWatch v2.0.4 的原生绘制示例，按键提示和布局以当前设备为准。示例数据为虚构；实际设备绑定当前部署下的个人云端主会话，不限于一个项目。确认审批、答题和发送续问都会影响真实会话。
 
 ## 从开机到第一条会话
 
 先确认账号有伴随设备权限，**手表所连的网络能访问[开发工作台](https://zenava-harness-dev.hs-sh.tinetcloud.com)**。如果服务仅对公司内网开放，手机热点即使有互联网也可能无法同步。
 
-1. **准备手表。** 原厂新表按[首次烧录指南](docs/first-flash.md)下载最新首刷包。已能进入 VibeRing 的手表无需重刷。从 2.1.2 起新表不需要电脑初始化；想用电脑查看或整理已保存的网络、设置唤醒照片，可直接用 [USB 桌面工具](docs/desktop-install.md)，2.1.6 起表上自行初始化的手表也支持。
-2. **连接 Wi-Fi。** 同时按住 A+B 约 0.8 秒，进入「连接 → Wi-Fi 管理」。选中加密网络，在表上输入密码。短按 A 移动选框，短按 B 执行，或直接触屏。密码会完整显示。
+1. **准备手表。** 原厂新表按上方对应指南安装，已能进入 VibeRing 的手表无需首刷。可选用 [USB 桌面工具](docs/desktop-install.md)管理网络和照片。
+2. **连接 Wi-Fi。** 首页长按表盘中心约 0.8 秒，进入「连接 → Wi-Fi 管理」。点选加密网络，在表上输入密码。StopWatch 也可用 A+B 进入设置，短按 A 移动选框，短按 B 执行。密码会完整显示。
 3. **绑定账号。** 在「连接」页申请配对码。在工作台「设置 → Zenava → 伴随设备 → 添加设备」输入短码，核对账号和授权范围后确认。已显示「已绑定」时无需再申请。
 4. **查看会话。** 连接页显示「Zenava 在线」后返回首页。每页 5 个位置，左右滑动翻页。若显示「等待新会话」，在工作台主会话中开始一轮任务。
 
 > 首页底部「已连接」只表示 Wi-Fi 可用。中央若显示「工作台访问受限」，先换到可访问工作台的网络，再点「立即重连」。[对照截图排查](docs/wifi.md#连接故障排查)
 
-## 固件更新（OTA）
+## 固件更新
 
-新表的 `*-factory.zip` 来自 [GitHub Releases](https://github.com/Tinet-AaronAn/VibeRing/releases/latest)，首刷会覆盖配置。已安装的手表从 Zenava Harness 获取 OTA；GitHub 发布不代表 Harness 已上架。
+**微雪 1.75C：** 不检查或安装 OTA。只有已装 VibeRing、沿用前 16 MiB 分区布局且已核实活动槽为 `app0`（`0x10000`）时，才可按[微雪 USB 指南](firmware/waveshare-175c.md)写入 `application.bin` 保留 NVS。
+
+**仅 StopWatch：** `VibeRing-v2.3.0-ota.bin` 和 `ota.json` 只供 Harness 分发。GitHub 发布不代表 Harness 已上架。以下两种 OTA 方式都只适用于 StopWatch。
 
 **手动更新：** 进入「设置 → 系统」，或点设置首页底部的版本号。短按 A 切换行，长按 A 返回。选中首行后短按 B 检查，发现新版后核对版本号，长按 B 约 0.8 秒安装。检查期间会话可能短暂断开。
 
@@ -36,11 +43,12 @@
 
 ## 在手表上操作
 
-- 左右滑动切页，点会话看详情。短按 B 向下阅读，A 返回。可见内容和操作取决于工作台本次授予的能力。
+- 首页左右翻页，点会话看详情。普通详情每屏最多 7 行，拖动时文字跟手，短文轻拉后回弹。列表、审批和答题上下翻页；子页右滑返回。
+- StopWatch 保留 A/B 快捷键和震动，首页长按 A 熄屏。微雪没有 A 键和震动，点屏幕选择，BOOT 相当于下文的 B，首页短按 PWR 熄屏。
 - 最近更新的 10 个会话始终保留，进行中和待办不超时。其余会话结束满 30 分钟才清理。重启或断网时可看到已缓存的简称；标为「历史」或「离线」的会话只读，不能提交操作。详见[表盘规则](docs/介绍.md#读懂表盘)。
 - 等待中的审批和普通提问分开处理。手表支持[分页选择、多选、连续答题和语音自填](docs/介绍.md#处理待办)。仅在能完整核对内容时才可在表上确认。专用权限卡片请在工作台处理。
 - 在「设置 → 语音」分别选择录音方式、最长时长和发送方式。默认按住 B 说话、30 秒、确认发送；也可按 B 两秒启动，松手继续，短按 B 结束。开启自动发送后，有效转写直接提交普通续问。语音答题仍须核对。
-- **2 分钟和 5 分钟需网关支持**，旧网关可能在 30 秒后拒绝。详见[操作说明](docs/介绍.md#查看回复与语音跟进)和[网关计划](docs/voice-gateway-plan.md)。原「隐私」开关已移除，升级后按工作台授权展示任务内容。
+- **2 分钟和 5 分钟需网关支持**。两板都用 12 秒环形缓冲，网络短时抖动后会追赶上传；旧网关仍可能在 30 秒后拒绝。详见[操作说明](docs/介绍.md#查看回复与语音跟进)和[网关计划](docs/voice-gateway-plan.md)。
 - 手表丢失时，请直接在工作台解绑。清除 USB 配网不等于撤销云端授权。
 
 普通开发板使用管理密钥和本机标识加密保存刷新凭据。管理密钥由电脑在 USB 初始化时写入，未初始化的手表首次开机时自行生成。管理密钥也在设备上，无法抵御整片未加密 Flash 被读取的风险。

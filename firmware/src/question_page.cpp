@@ -28,17 +28,27 @@ void Face::questionPage(int slot, const questions::Items& items, const questions
   snprintf(title, sizeof(title), "%02d  %s%s  %d/%d", slot+1, continued ? "补答·" : "",
            kind, f.index+1, int(items.size()));
   text(title, 0, -154, orange, 192, 17);
-  auto button = [&](Box b, const char* label, bool focused, bool enabled = true) {
+  auto button = [&](Box b, const char* label, bool focused, bool enabled = true, int size = 17) {
     box(b, focused ? 0x0947 : panel, focused ? cyan : 0x3149);
-    text(label, b.x, b.y, !enabled ? muted : focused ? cyan : white, b.w-12, 17);
+    text(label, b.x, b.y, !enabled ? muted : focused ? cyan : white, b.w-12, size);
   };
+  if (f.discardDraft) {
+    text("放弃语音草稿？", 0, -115, white, 242);
+    button(answerRow(0), "继续核对", !f.discardSelected);
+    button(answerRow(1), "放弃草稿", f.discardSelected);
+    text("右滑继续核对", 0, 108, muted, 200, 17);
+    return;
+  }
   if (page == Page::Voice) {
     text("语音回答", 0, -87, white, 236);
+#ifdef VIBERING_WS175C
+    text(voice ? "按住 BOOT 说话" : "暂不可录音", 0, -25, voice ? cyan : orange, 298);
+#else
     text(voice ? "按住 B 说话" : "暂不可录音", 0, -25, voice ? cyan : orange, 298);
+#endif
     text(f.warning ? f.warning : voice ? "松开查看文字，不会直接发送" : "请核对语音权限或选择其他方式",
          0, 23, muted, 300, 17);
-    text("A 返回", 0, 86, muted, 200, 17);
-    backButton(historyBack);
+    text("右滑返回", 0, 86, muted, 200, 17);
     return;
   }
   if (f.reading()) {
@@ -63,22 +73,39 @@ void Face::questionPage(int slot, const questions::Items& items, const questions
       button(readerAction(2,3), "取消", f.focus == 2);
       text(f.focus == 3 ? "B 上一页" : replace ? "替换原答案，暂不发送" : "使用后仍需核对提交",
            0, 137, f.focus == 3 ? cyan : muted, 224, 17);
+      text("右滑返回", 0, 163, muted, 158, 17);
       return;
     }
     const bool final = review && end && f.last(items);
-    const char* next = !end ? "下一页" : review ? (final ? "按住 B" : "下一题") :
+#ifdef VIBERING_WS175C
+    const char* confirm = "长按 BOOT";
+#else
+    const char* confirm = "按住 B";
+#endif
+    const char* next = !end ? "下一页" : review ? (final ? confirm : "下一题") :
                        page == Page::Prompt ? (size ? "看选项" : "去回答") :
                        answer.selected(f.option) && q.multi ? "取消勾选" : "选择此项";
-    button(readerAction(0), review ? "修改本题" : "返回", false);
+    if (review) button(readerAction(0), "修改本题", false);
+    const auto forward = review ? readerAction(1) : readerNext;
     if (final) {
       box(readerAction(1), 0x3121, orange);
       text(next, readerAction(1).x, readerAction(1).y, orange, 110, 17);
+#ifdef VIBERING_WS175C
+      snprintf(meta, sizeof(meta), "长按 BOOT 提交 %d 题", int(items.size()));
+#else
       snprintf(meta, sizeof(meta), "长按 B 提交 %d 题", int(items.size()));
+#endif
     } else {
-      button(readerAction(1), next, true);
+      button(forward, next, true);
+#ifdef VIBERING_WS175C
+      snprintf(meta, sizeof(meta), "%s", r.pages() > 1 || (review && items.size() > 1) ?
+               "上下滑动翻页" : "点按选择");
+#else
       snprintf(meta, sizeof(meta), "%s", r.page || (review && f.index) ? "A 回看   B 继续" : "B 继续");
+#endif
     }
     text(meta, 0, 135, final ? orange : muted, 222, 17);
+    text("右滑返回", 0, 163, muted, 158, 17);
     return;
   }
   if (!list) {
@@ -91,11 +118,10 @@ void Face::questionPage(int slot, const questions::Items& items, const questions
       actions[1] = page == Page::Exit ? "放弃草稿" : page == Page::Skip ? "确认跳过" : "替换";
     }
     for (int i = 0; i < rows; ++i) button(answerRow(i), actions[i], f.focus == i);
-    button(answerAction(0), "返回", f.focus == count);
-    if (page == Page::More) {
-      button(answerAction(1), f.index ? "上一题" : "退出", f.focus == count+1);
-      text("A 切换  B 选择", 0, 155, muted, 188, 17);
-    } else text("A 切换  B 选择", 62, 112, muted, 122, 17);
+#ifndef VIBERING_WS175C
+    text("A 切换  B 选择", 0, 121, muted, 188, 17);
+#endif
+    text("右滑返回", 0, 149, muted, 170, 17);
     return;
   }
   if (q.longPrompt) preview(*this, q.prompt, 0, -125, 230);
@@ -142,10 +168,18 @@ void Face::questionPage(int slot, const questions::Items& items, const questions
       if (more) text(o.description.c_str(), 12, b.y+11, muted, 234, 17);
     }
   }
-  button(answerAction(0), "更多", f.focus == count);
-  button(answerAction(1), fast ? "退出" : f.last(items) ? "核对答案" : "下一题",
-         f.focus == count+1, fast || answer.filled());
-  text(f.canSubmit(items) ? "长按 B 确认" : fast ? "A 切换选项" : "A 切换  B 选择",
-       0, 155, f.canSubmit(items) ? orange : muted, 188, 17);
+  if (fast) {
+    button(singleAction, "更多", f.focus == count);
+  } else {
+    button(answerAction(0), "更多", f.focus == count);
+    button(answerAction(1), f.last(items) ? "核对答案" : "下一题",
+           f.focus == count+1, answer.filled());
+  }
+#ifdef VIBERING_WS175C
+  const char* hint = f.canSubmit(items) ? "长按 BOOT 确认" : size > 3 ? "上下滑动翻页" : "右滑返回";
+#else
+  const char* hint = f.canSubmit(items) ? "长按 B 确认" : fast ? "A 切换 · 右滑返回" : "A 切换  B 选择";
+#endif
+  text(hint, 0, 164, f.canSubmit(items) ? orange : muted, 158, 17);
 }
 }  // namespace dial

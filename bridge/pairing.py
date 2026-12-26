@@ -26,7 +26,7 @@ def exchange(device, request, expected, seconds):
     while time.monotonic() < deadline:
         if time.monotonic() >= ask_again:
             device.write(json.dumps(request, ensure_ascii=False, separators=(",", ":")).encode() + b"\n")
-            ask_again = time.monotonic() + 1 if request["type"] == "status" else deadline
+            ask_again = time.monotonic() + 1 if request["type"] in ("status", "diagnostics") else deadline
         line = partial + device.read_until(b"\n", 4096)
         if not line.endswith(b"\n"):
             # ESP32-S3 USB CDC can hold a reply until the next transmission.
@@ -60,7 +60,7 @@ def _status(device):
         raise ValueError("无法确认手表状态，请检查 USB 端口并更新至 VibeRing 2.0 固件")
     flags = ("configured", "local", "wifi", "online", "bound", "wifiCapable", "wifiUi",
              "screenOff", "powerKeyGuard", "vibration", "allMessages", "accessRestricted",
-             "photo", "wakePhoto")
+             "photo", "wakePhoto", "ota", "display", "touch", "pmu")
     numbers = ("screenOffSeconds", "cachedSlots", "brightness", "vibrationMs", "messageWakes",
                "messageBuzzes", "motorErrors", "previewSlots", "voiceSlots", "wl", "reason", "attempts",
                "snapshots", "uptime", "rssi", "authHttp")
@@ -70,11 +70,26 @@ def _status(device):
         value = status.get(key)
         if isinstance(value, str) and re.fullmatch(r"[A-Za-z0-9._+-]{1,32}", value):
             result[key] = value
+    if status.get("boardId") in ("m5stack-stopwatch", "waveshare-175c"):
+        result["boardId"] = status["boardId"]
     if status.get("link") in ("zenava", "offline"):
         result["link"] = status["link"]
     if status.get("authStage") in ("none", "device", "poll", "refresh", "revoke", "handshake"):
         result["authStage"] = status["authStage"]
     return result
+
+
+def _diagnostics(device):
+    events = exchange(device, {"type": "diagnostics"}, "diagnostics", 8).get("events")
+    if not isinstance(events, list) or len(events) > 56:
+        raise ValueError("设备返回的诊断日志无效")
+    for row in events:
+        if not (isinstance(row, list) and len(row) == 4
+                and type(row[0]) is int and 0 <= row[0] < 2**32
+                and isinstance(row[1], str) and re.fullmatch(r"[a-z0-9_.]{1,23}", row[1])
+                and all(type(n) is int and -2**31 <= n < 2**31 for n in row[2:])):
+            raise ValueError("设备返回的诊断事件无效")
+    return events
 
 
 def _wifi_request(directory, device, request, *, local=False):
@@ -224,6 +239,9 @@ def usb(directory, port, action):
         status = _status(device)
         if action == "status":
             print(status)
+            return
+        if action == "diagnostics":
+            print(json.dumps({"events": _diagnostics(device)}))
             return
         if action != "unpair":
             raise ValueError("未知 USB 操作")

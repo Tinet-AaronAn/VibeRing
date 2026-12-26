@@ -57,6 +57,16 @@ int main() {
         input(Event::Tap, b.x, b.y, 1000);
         paint();
     };
+    const auto swipeBack = [&]() {
+        settings::Keys keys;
+        keys.poll(0, false, false, false, false, false);
+        keys.poll(20, false, false, true, false, false, -60, 25);
+        keys.poll(60, false, false, true, false, false, 50, 20);
+        const auto event = keys.poll(80, false, false, false, false, false);
+        assert(event == Event::LongA);
+        input(event, keys.touchX, keys.touchY, 1000);
+        paint();
+    };
     const auto type = [&](int n) {
         for (int i = 0; i < n; ++i) tap(keyBox(0,0,10));
     };
@@ -77,7 +87,7 @@ int main() {
     assert(tick(500));
     tap(rows[0]); // cannot join open networks
     assert(cue == sound::Cue::Blocked);
-    tap(back);
+    swipeBack();
     tap(next);
     tap(rows[0]);
     // Use A to step across letters and B to confirm input.
@@ -88,6 +98,9 @@ int main() {
     input(Event::ClickB, 0, 0, 1000); // 'w'
     paint();
     type(5);
+    swipeBack();
+    assert(editingPassword());
+    input(Event::ClickB, 0, 0, 1000); // Keep the partially entered password.
     tap(submit);
     assert(!joins && cue == sound::Cue::Blocked);
     type(1);
@@ -97,13 +110,20 @@ int main() {
     assert(joins == 1);
     radio.state = "failed";
     assert(tick(8000));
-    tap(back);
+    swipeBack();
     tap(rows[2]);
     tap(submit); // failed attempt must not prefill the next network's password
     assert(joins == 1);
     type(8);
-    close(); // also called by sleep and A+B
-    assert(!active());
+    swipeBack();
+    swipeBack(); // Back from the prompt must preserve the password.
+    assert(editingPassword());
+    input(Event::LongA, 0, 0, 8000);
+    input(Event::ClickA, 0, 0, 8000);
+    input(Event::ClickB, 0, 0, 8000);
+    assert(!editingPassword() && active() && joins == 1);
+    close();
+    assert(!active() && !editingPassword());
     open();
     tap(tabs[1]);
     tap(rows[1]);
@@ -111,30 +131,35 @@ int main() {
     assert(joins == 2 && lastName == "办公室" && lastPassword == "(stored)");
     radio.state = "joined";
     assert(tick(9000));
-    tap(back);
+    swipeBack();
     tap(rows[0]);
     tap(actions[1]);
     tap(submit);
     assert(joins == 2);
-    tap(cancel);
+    swipeBack(); // Password editor returns to this network's actions.
+    swipeBack();
     tap(rows[1]);
     tap(actions[2]);
     assert(writes == 1 && slot == 2 && operation == "prefer");
-    tap(back);
+    swipeBack();
     tap(rows[0]);
     tap(actions[3]);
     assert(writes == 1);
-    tap(back); // cancel deletion
+    swipeBack(); // cancel deletion
     tap(actions[3]);
     strcpy(radio.names[0], "搬家后");
-    tap(actions[2]); // stale selection must not affect a different profile
+    tap(actions[2]); // Tapping the confirmation can never delete.
+    assert(confirmingDelete() && writes == 1);
+    input(Event::Confirm, 0, 0, 9000); // Stale selection must not affect a different profile.
     assert(writes == 1);
-    tap(back);
+    swipeBack();
     tap(rows[1]);
     tap(actions[3]);
     tap(actions[2]);
+    assert(confirmingDelete() && writes == 1);
+    input(Event::Confirm, 0, 0, 9000);
     assert(writes == 2 && slot == 2 && operation == "remove");
-    tap(back);
+    swipeBack();
     input(Event::LongA, 0, 0, 10100);
     assert(!active());
 
@@ -149,7 +174,8 @@ int main() {
         assert(frame.readPixel(face.x+expected.x, face.y+expected.y-expected.h/2+1) == dial::cyan);
     };
     const auto confirm = [&]() { input(Event::ClickB, 0, 0, 11000); };
-    advance(30, cancel);
+    for (int i = 0; i < 30; ++i) input(Event::ClickA, 0, 0, 11000);
+    paint();  // Physical Back is a focused hint, not a touch target.
     confirm();
     assert(joins == 2);
     tap(rows[2]);
@@ -174,7 +200,7 @@ int main() {
     assert(joins == 2);
     confirm();
     assert(joins == 3 && lastName == "iPhone" && lastPassword == "QQQQQQQ ");
-    advance(1, {0, 98, 152, 52, 24}); // A stays on the single Back control.
+    input(Event::ClickA, 0, 0, 11000); // A does not leave the joining page.
     confirm();
     advance(0, rows[0]);
     assert(joins == 3 && !strcmp(radio.state, "joining"));
@@ -210,10 +236,11 @@ int main() {
     advance(3, actions[3]);
     confirm();
     assert(confirmingDelete());
-    advance(0, actions[2]);
+    paint();
     confirm(); // A short B never removes a network or dismisses the prompt.
     assert(confirmingDelete() && writes == 2);
-    advance(1, back);
+    input(Event::ClickA, 0, 0, 14000);
+    paint();
     assert(!confirmingDelete());
     confirm();
     advance(0, actions[3]);

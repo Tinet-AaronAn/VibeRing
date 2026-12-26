@@ -117,6 +117,33 @@ class PairingTests(unittest.TestCase):
                 self.run_cli("status", "COM3")
         self.assertFalse(self.home.exists())
 
+    def test_board_status_only_accepts_known_ids_and_boolean_capabilities(self):
+        for board, ota in (("m5stack-stopwatch", True), ("waveshare-175c", False)):
+            fields = dict(boardId=board, ota=ota, display=True, touch=True, pmu=False)
+            self.status.update(fields)
+            self.respond()
+            result = pairing._status(self.device)
+            self.assertEqual({k: result[k] for k in fields}, fields)
+        self.status.update(boardId="unexpected", ota=1, display="true", touch=0, pmu=None)
+        self.respond()
+        self.assertTrue(fields.keys().isdisjoint(pairing._status(self.device)))
+
+    def test_diagnostics_returns_only_validated_events_without_pairing(self):
+        events = [[2**32-1, "ws.online", 1, -72], [10, "mic.stop", 120000, 6000]]
+        self.respond(dict(type="diagnostics", events=events, text="private"))
+        self.run_cli("diagnostics", "COM3")
+        self.assertEqual(self.requests(), [{"type": "status"}, {"type": "diagnostics"}])
+        self.assertEqual(json.loads(self.output.getvalue()), {"events": events})
+        self.assertFalse(self.home.exists())
+
+    def test_diagnostics_rejects_invalid_or_oversized_events(self):
+        for events in (None, [[1, "wifi.up", 0, 0]] * 57, [[1, "mic.stop", 0]],
+                       [[True, "ws.end", 1, 0]], [[0, "text\n", 2, 3]], [[0, "x", 1, False]]):
+            self.respond(dict(type="diagnostics", events=events))
+            with self.assertRaisesRegex(ValueError, "诊断"):
+                self.run_cli("diagnostics", "COM3")
+        self.assertEqual(self.output.getvalue(), "")
+
     def test_only_usb_subcommands(self):
         with patch("sys.stderr", new_callable=io.StringIO), patch("bridge.wifi_gui.run") as gui:
             self.run_cli("wifi-gui")

@@ -4,7 +4,7 @@ USB := uv run --locked python -m bridge
 JSON := firmware/.pio/libdeps/m5stack-stopwatch/ArduinoJson/src
 HOST_CASES := $(filter-out firmware/tests/face.cpp firmware/tests/wifi_panel.cpp firmware/tests/zenava_storage.cpp,$(wildcard firmware/tests/*.cpp))
 
-.PHONY: test firmware pair status unpair wifi-gui wifi-list wifi-prefer wifi-remove photo-info photo-set photo-clear
+.PHONY: test firmware pair status diagnostics unpair wifi-gui wifi-list wifi-prefer wifi-remove photo-info photo-set photo-clear
 test:
 	uv run --locked python -m unittest discover -s tests -v
 	@test -f $(JSON)/ArduinoJson.h || { echo "请先用 make firmware 安装固件依赖"; exit 1; }
@@ -22,11 +22,11 @@ test:
 			firmware/.build/zenava_storage-test; \
 	else echo "Skip zenava_storage: host mbedcrypto unavailable"; fi
 	@if test -d firmware/.pio/libdeps/m5stack-stopwatch/M5GFX && pkg-config --exists sdl2; then \
-		$(MAKE) -C firmware -f tests/face.mk wifi-panel; \
+		$(MAKE) -C firmware -f tests/face.mk wifi-panel ws-touch; \
 	fi
 
 firmware:
-	$(PIO) run -d firmware
+	$(PIO) run -d firmware -e m5stack-stopwatch -e waveshare-175c
 
 .PHONY: sound-preview
 sound-preview:
@@ -36,7 +36,7 @@ sound-preview:
 		uv run --no-project python -c 'import subprocess,sys,wave; name=sys.argv[1]; pcm=subprocess.check_output(["firmware/.build/sound-preview"] + ([] if name=="sounds" else [name])); f=wave.open("firmware/.build/vibering-"+name+".wav","wb"); f.setparams((1,2,16000,0,"NONE","")); f.writeframes(pcm); f.close()' $$name; \
 	done
 
-pair status unpair:
+pair status diagnostics unpair:
 	$(USB) $@ "$(PORT)"
 
 wifi-gui:

@@ -1,4 +1,4 @@
-"""Package a PlatformIO StopWatch build without reading or writing a device."""
+"""Package both VibeRing boards; only StopWatch may enter the legacy OTA feed."""
 import argparse
 from hashlib import sha256
 import json
@@ -13,7 +13,8 @@ import zipfile
 
 ROOT = Path(__file__).resolve().parents[2]
 PIO = ROOT / "firmware/.pio"
-BUILD = PIO / "build/m5stack-stopwatch"
+STOPWATCH = "m5stack-stopwatch"
+WAVESHARE = "waveshare-175c"
 BOOT_APP = PIO / "core/packages/framework-arduinoespressif32/tools/partitions/boot_app0.bin"
 OUTPUT = ROOT / "firmware/.build/release"
 MAX_OTA_SIZE = 6 * 1024 * 1024
@@ -53,36 +54,65 @@ def checksum(name, data):
     return f"{sha256(data).hexdigest()}  {name}\n"
 
 
-def package(version, tag):
-    check_version(version, tag)
-    app = (BUILD / "firmware.bin").read_bytes()
+def check_application(app, board, version):
+    check_image(app, board)
     if not 0 < len(app) <= MAX_OTA_SIZE:
-        raise ValueError("OTA image must be between 1 byte and 6 MiB")
-    check_image(app, "firmware.bin")
+        raise ValueError(f"{board}: application must be between 1 byte and 6 MiB")
     if f"VibeRing v{version}\0".encode() not in app:
-        raise ValueError("Application version mismatch; rebuild with make firmware")
-    check_image((BUILD / "bootloader.bin").read_bytes(), "bootloader.bin")
-    check_layout((BUILD / "partitions.bin").read_bytes())
+        raise ValueError(f"{board}: version mismatch; rebuild with make firmware")
+    # Both MCUs and partition tables look identical. Require the identity
+    # emitted by USB status AND the expected presence of the OTA client.
+    markers = re.findall(rb'"boardId":"([^"]+)","ota":(true|false)', app)
+    has_ota = b"/api/companions/firmware/latest" in app
+    if (board not in (STOPWATCH, WAVESHARE) or has_ota != (board == STOPWATCH)
+            or markers != [(board.encode(), b"true" if has_ota else b"false")]):
+        raise ValueError(f"{board}: board identity or OTA support mismatch")
 
-    prefix = f"VibeRing-v{version}"
+
+def images(board, version):
+    build = PIO / "build" / board
+    parts = {0: build / "bootloader.bin", 0x8000: build / "partitions.bin",
+             0xe000: BOOT_APP, 0x10000: build / "firmware.bin"}
+    app = parts[0x10000].read_bytes()
+    check_application(app, board, version)
+    check_image(parts[0].read_bytes(), f"{board}: bootloader")
+    check_layout(parts[0x8000].read_bytes())
     with tempfile.TemporaryDirectory() as tmp:
         merged = Path(tmp) / "factory.bin"
         subprocess.run([
             "uvx", "--from", "esptool==5.7.0", "esptool", "--chip", "esp32s3",
-            "merge-bin", "-o", merged, "0x0", BUILD / "bootloader.bin",
-            "0x8000", BUILD / "partitions.bin", "0xe000", BOOT_APP,
-            "0x10000", BUILD / "firmware.bin",
+            "merge-bin", "-o", merged,
+            *(arg for offset, path in parts.items() for arg in (hex(offset), path)),
         ], check=True)
         factory = merged.read_bytes()
-    if factory[0x10000:] != app:
-        raise ValueError("Factory image does not contain the exact OTA application")
+    for offset, path in parts.items():
+        data = path.read_bytes()
+        if not data or factory[offset:offset+len(data)] != data:
+            raise ValueError(f"{board}: factory mismatch at {offset:#x}")
+    if factory[0x9000:0xe000] != b"\xff" * 0x5000 or factory[0x10000:] != app:
+        raise ValueError(f"{board}: unexpected factory NVS or application")
+    return factory, app
 
+
+def write_bundle(path, guide, files):
+    with zipfile.ZipFile(path, "w", zipfile.ZIP_DEFLATED) as bundle:
+        for name, data in files.items():
+            bundle.writestr(name, data)
+        bundle.writestr("SHA256SUMS", "".join(checksum(k, v) for k, v in files.items()))
+        bundle.write(guide, "README.md")
+
+
+def package(version, tag):
+    check_version(version, tag)
+    factory, app = images(STOPWATCH, version)
+    ws_factory, ws_app = images(WAVESHARE, version)
+    prefix = f"VibeRing-v{version}"
     OUTPUT.mkdir(parents=True, exist_ok=True)
     archive = OUTPUT / f"{prefix}-factory.zip"
-    with zipfile.ZipFile(archive, "w", zipfile.ZIP_DEFLATED) as bundle:
-        bundle.writestr("factory.bin", factory)
-        bundle.writestr("SHA256SUMS", checksum("factory.bin", factory))
-        bundle.write(ROOT / "docs/first-flash.md", "README.md")
+    write_bundle(archive, ROOT / "docs/first-flash.md", {"factory.bin": factory})
+    usb = OUTPUT / f"{prefix}-{WAVESHARE}-usb.zip"
+    write_bundle(usb, ROOT / "firmware/waveshare-175c.md",
+                 {"factory.bin": ws_factory, "application.bin": ws_app})
 
     ota = OUTPUT / f"{prefix}-ota.bin"
     ota.write_bytes(app)
@@ -91,7 +121,7 @@ def package(version, tag):
     metadata.write_text(json.dumps({
         "version": version, "file": ota.name, "size": len(app), "sha256": sha256(app).hexdigest(),
     }, indent=2) + "\n", encoding="utf-8")
-    sums = "".join(checksum(path.name, path.read_bytes()) for path in (archive, ota, metadata))
+    sums = "".join(checksum(path.name, path.read_bytes()) for path in (archive, usb, ota, metadata))
     (OUTPUT / "SHA256SUMS").write_text(sums, encoding="ascii")
     print(f"{OUTPUT}\n{sums}")
 

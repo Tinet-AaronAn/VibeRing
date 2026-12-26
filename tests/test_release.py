@@ -1,6 +1,11 @@
 import hashlib
+import json
+from pathlib import Path
 import struct
+import tempfile
 import unittest
+from unittest.mock import patch
+import zipfile
 
 from firmware.tools import package_release as release
 
@@ -40,3 +45,54 @@ class FirmwareReleaseTests(unittest.TestCase):
         for table in (app0 + app1, data + app0, data + row(0, 16, 0x20000, 0x640000) + app1):
             with self.assertRaises(ValueError):
                 release.check_layout(table)
+
+    def test_mislabeled_or_wrong_ota_build_cannot_ship(self):
+        def image(marker, ota):
+            data = bytearray(24)
+            data[0], data[3], data[12], data[23] = 0xe9, 0x4f, 9, 1
+            data += b"VibeRing v2.3.0\0" + marker
+            if ota:
+                data += b"/api/companions/firmware/latest"
+            return data + hashlib.sha256(data).digest()
+
+        for board, other, ota in ((release.STOPWATCH, release.WAVESHARE, True),
+                                  (release.WAVESHARE, release.STOPWATCH, False)):
+            marker = f'"boardId":"{board}","ota":{json.dumps(ota)}'.encode()
+            good = image(marker, ota)
+            release.check_application(good, board, "2.3.0")
+            for bad in (image(b"", ota), image(marker, not ota), image(marker * 2, ota),
+                        image(marker.replace(board.encode(), other.encode()), ota)):
+                with self.assertRaises(ValueError):
+                    release.check_application(bad, board, "2.3.0")
+            with self.assertRaises(ValueError):
+                release.check_application(good, other, "2.3.0")
+            with self.assertRaises(ValueError):
+                release.check_application(good, board, "2.3.1")
+
+    def test_release_isolates_usb_and_legacy_ota_and_checksums_all_images(self):
+        output = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.enterContext(patch.object(release, "OUTPUT", output))
+        images = {release.STOPWATCH: (b"factory-m5", b"m5"), release.WAVESHARE: (b"factory-ws", b"ws")}
+        build = self.enterContext(patch.object(release, "images", side_effect=lambda board, _: images[board]))
+        release.package("2.3.0", "v2.3.0")
+        prefix = "VibeRing-v2.3.0-"
+        ota = prefix + "ota.bin"
+        self.assertEqual((output / ota).read_bytes(), b"m5")
+        self.assertEqual(json.loads((output / "ota.json").read_bytes()), {
+            "version": "2.3.0", "file": ota, "size": 2, "sha256": hashlib.sha256(b"m5").hexdigest()})
+        archives = {prefix + "factory.zip": {"factory.bin": b"factory-m5"},
+                    prefix + "waveshare-175c-usb.zip": {"factory.bin": b"factory-ws", "application.bin": b"ws"}}
+        for name, files in archives.items():
+            with zipfile.ZipFile(output / name) as bundle:
+                self.assertEqual(set(bundle.namelist()), {*files, "README.md", "SHA256SUMS"})
+                self.assertEqual({k: bundle.read(k) for k in files}, files)
+                self.assertEqual(bundle.read("SHA256SUMS").decode(),
+                                 "".join(release.checksum(k, v) for k, v in files.items()))
+        assets = {*archives, ota, "ota.json"}
+        self.assertEqual({p.name for p in output.iterdir()}, {*assets, "SHA256SUMS"})
+        self.assertCountEqual((output / "SHA256SUMS").read_text().splitlines(keepends=True),
+                              [release.checksum(k, (output / k).read_bytes()) for k in assets])
+        build.side_effect = [images[release.STOPWATCH], FileNotFoundError()]
+        with self.assertRaises(FileNotFoundError):
+            release.package("2.3.1", None)
+        self.assertFalse(list(output.glob("*2.3.1*")))

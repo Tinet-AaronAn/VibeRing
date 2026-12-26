@@ -3,8 +3,12 @@
 #include <atomic>
 #ifndef VOICE_HOST_TEST
 #include <Arduino.h>
+#ifdef VIBERING_WS175C
+#include "ws_audio.h"
+#else
 #include <M5Unified.h>
 #include <utility/M5IOE1_Class.hpp>
+#endif
 #include <esp_heap_caps.h>
 #endif
 
@@ -46,7 +50,12 @@ void discard() {
 bool rail = false;
 int16_t* score = nullptr;
 void endPlayback() {
+#ifdef VIBERING_WS175C
+  ws::audio::end();
+  rail = false;
+#else
   if (M5.Speaker.isRunning()) M5.Speaker.end();
+#endif
   if (score) {
     heap_caps_free(score);
     score = nullptr;
@@ -54,8 +63,11 @@ void endPlayback() {
 }
 
 bool start(Cue cue, uint8_t gain) {
-  if (!gain || !M5.Speaker.isEnabled() || M5.getBoard() != m5::board_t::board_M5StopWatch)
+  if (!gain) return false;
+#ifndef VIBERING_WS175C
+  if (!M5.Speaker.isEnabled() || M5.getBoard() != m5::board_t::board_M5StopWatch)
     return false;
+#endif
   static int16_t* clips[unsigned(Cue::Count)]{};
   if (score) endPlayback();
   auto& data = music(cue) ? score : clips[unsigned(cue)];
@@ -67,9 +79,13 @@ bool start(Cue cue, uint8_t gain) {
     synthesize(cue, data);
   }
   rail = true;
+#ifdef VIBERING_WS175C
+  if (ws::audio::play(data, p.samples(), gain, cue == Cue::Record)) return true;
+#else
   M5.Speaker.setVolume(gain);
   if (M5.Speaker.playRaw(data, p.samples(), rate, false, 1, 0, true)) return true;
   M5.Speaker.end();  // A failed I2S start may already have enabled the PA.
+#endif
   endPlayback();
   return false;
 }
@@ -147,22 +163,37 @@ bool powered() { return rail; }
 void shutdown() {
   if (!rail) return;
   endPlayback();
+#ifndef VIBERING_WS175C
   M5.getIOExpander(0).digitalWrite(m5::M5IOE1_Class::gpio3, false);
   rail = false;
+#endif
 }
 
 void output(Cue cue, uint8_t gain) {
   if (cue == Cue::Silent) return shutdown();
+#ifdef VIBERING_WS175C
+  start(cue, gain);  // The worker has already drained DMA on return.
+  if (cue == Cue::Shutdown) {
+#else
   const bool playing = start(cue, gain);
   if (cue == Cue::Shutdown) {
     // Count from the actual enqueue, not the gesture. Only the audio worker
     // waits; the main loop still services the network and checks OTA.
     if (playing) vTaskDelay(pdMS_TO_TICKS(musicMs + 65));
+#endif
     shutdown();
     closingDone.store(true);
   }
 }
 
+#ifdef VIBERING_WS175C
+void beforeMic(uint8_t gain) {
+  start(Cue::Record, gain);
+  shutdown();  // Release stereo I2S0 before switching to four-slot RX.
+}
+
+void afterMic() { ws::audio::end(); }
+#else
 void beforeMic(uint8_t gain) {
   if (start(Cue::Record, gain)) {
     // The mixer releases its buffer before DMA drains. Wait on the audio
@@ -175,4 +206,5 @@ void beforeMic(uint8_t gain) {
 // Mic.end() leaves G3 on. Reuse it for the stop cue instead of rapidly
 // power-cycling the codec, then release it at the worker's idle timeout.
 void afterMic() { rail = true; }
+#endif
 }  // namespace sound

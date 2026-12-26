@@ -2,6 +2,7 @@
 // Companion protocol tests using the same serializer as the device.
 #include "voice.h"
 #include "sound_pcm.h"
+#include "ui_layout.h"
 #include <algorithm>
 #include <cassert>
 #include <cstring>
@@ -12,13 +13,16 @@ uint32_t millis() { return now; }
 
 constexpr int MALLOC_CAP_SPIRAM = 1, MALLOC_CAP_8BIT = 2;
 int16_t ram[480000];
+static_assert(voice::ringFrames == 600 && voice::catchUpMs == 12, "12 s buffer, paced drain");
+constexpr size_t ringBytes = voice::ringFrames * voice::frameBytes;
+size_t heap_caps_get_largest_free_block(int) { return 0; }
 int16_t effects[65536];
 int16_t musicBuffer[48000];
 bool musicAllocated = false;
 size_t used = 0, audioBytes = 0;
 bool allocated = false, outOfMemory = false;
 void* heap_caps_malloc(size_t bytes, int flags) {
-  if (bytes < sizeof ram && bytes != 160000) {
+  if (bytes < sizeof ram && bytes != ringBytes) {
     if (outOfMemory) return nullptr;
     if (bytes == sizeof musicBuffer) {
       assert(!musicAllocated);
@@ -30,7 +34,7 @@ void* heap_caps_malloc(size_t bytes, int flags) {
     assert(used <= sizeof(effects)/sizeof(*effects));
     return effects + offset;
   }
-  assert(!allocated && (bytes == sizeof ram || bytes == 160000) && flags == 3);
+  assert(!allocated && (bytes == sizeof ram || bytes == ringBytes) && flags == 3);
   audioBytes = bytes;
   if (outOfMemory) return nullptr;
   allocated = true;
@@ -142,11 +146,11 @@ struct {
       queued = ptr;
       return true;
     }
-    void complete(size_t count = 320) {
+    void complete(size_t count = 320, int16_t value = 42) {
       auto ptr = queued;
       assert(ptr && count <= 320);
       queued = nullptr;
-      std::fill_n(ptr, count, 42);
+      std::fill_n(ptr, count, value);
       callback(nullptr, ptr, count);
     }
     void end() {
@@ -178,10 +182,11 @@ struct {
 }
 }
 namespace dial {
-enum { cyan, white, muted, orange, red };
+enum { cyan, white, muted, orange, red, panel };
 struct Face {
   String body, hint;
   int first = 0, count = 0;
+  void box(Box, int, int) {}
   void text(const char* text, int, int y, int, int, int = 24) {
     (y > 90 ? hint : body) += text;
   }
@@ -199,6 +204,9 @@ unsigned esp_random() {
 std::vector<JsonDocument> messages;
 size_t frames;
 bool congested;
+bool numberedFrames;
+uint32_t lastAttempt;
+size_t attempts;
 String rejectType;
 bool transportSend(const String& text) {
   JsonDocument msg;
@@ -209,8 +217,12 @@ bool transportSend(const String& text) {
 }
 bool transportAudio(const uint8_t* data, size_t length) {
   assert(messages.back()["type"] == "audio.start" && length == 640);
+  if (attempts++) assert(now - lastAttempt >= voice::catchUpMs);
+  lastAttempt = now;
+  const uint16_t expected = numberedFrames ? frames+1 : 42;
+  for (size_t i = 0; i < length; i += 2)
+    assert(data[i] == uint8_t(expected) && data[i+1] == uint8_t(expected >> 8));
   if (congested) return false;
-  for (size_t i = 0; i < length; i += 2) assert(data[i] == 42 && data[i+1] == 0);
   ++frames;
   return true;
 }
@@ -222,7 +234,7 @@ String streamId;
 void openStream(bool forAnswer = false, uint16_t seconds = 30, bool automatic = false, bool toggle = false) {
   dictation::cancel();
   drain();
-  frames = 0;
+  frames = attempts = 0;
   messages.clear();
   dictation::start("s-1", "T_2", forAnswer, seconds, automatic, toggle);
   assert(messages.size() == 1 && messages[0].size() == 4);
@@ -255,27 +267,105 @@ void dictate(bool forAnswer = false, bool automatic = false) {
   assert(messages[1]["frames"] == 50);
 }
 
+void diagnostics() {
+  char reply[4096];
+  assert(wsdiag::encode(reply, sizeof(reply)));
+  JsonDocument doc;
+  assert(!deserializeJson(doc, reply));
+  assert(doc["type"] == "diagnostics" && doc["events"].size() <= 56);
+  wsdiag::RateLimit rate;
+  assert(rate.allow(UINT32_MAX - 1000) && !rate.allow(13998) && rate.allow(13999));
+  now = UINT32_MAX - 30;
+  for (int i = 0; i < 60; ++i) {
+    WS_TRACE("abcdefghijklmnopqrstuvw", INT32_MIN, INT32_MAX);
+    ++now;
+  }
+  assert(wsdiag::encode(reply, sizeof(reply)));
+  const size_t length = strlen(reply);
+  assert(!wsdiag::encode(reply, length));
+  assert(wsdiag::encode(reply, length+1));
+  assert(!deserializeJson(doc, reply));
+  JsonArrayConst events = doc["events"];
+  assert(events.size() == 56);
+  for (unsigned i = 0; i < 56; ++i) {
+    const auto row = events[i];
+    assert(row.size() == 4 && row[0] == uint32_t(now - 56 + i));
+    assert(row[1] == "abcdefghijklmnopqrstuvw" && row[2] == INT32_MIN && row[3] == INT32_MAX);
+  }
+}
+
+void delayedReady() {
+  using namespace dictation;
+  now = UINT32_MAX - 10500;
+  openStream(false, 120, true, true);
+  numberedFrames = true;
+  duringCapture = [] {
+    const uint32_t start = now;
+    for (unsigned ms = 1; ms <= 120000; ++ms) {
+      now = start + ms;
+      if (ms % 20 == 0) M5.Mic.complete(voice::frameSamples, ms / 20);
+      if (ms == 9999) {
+        assert(!frames && voice::samples() == 499 * voice::frameSamples);
+        assert(receive(streamId, "ready", ""));
+      }
+      // Sustained backpressure just after ready, then a flapping queue.
+      congested = (ms >= 10500 && ms < 11500) ||
+                  (ms >= 30000 && ms < 40000 && ms % 40 < 17);
+      if (ms % 3 && ms % 5 && ms != 9999) continue;
+      poll(false);
+      poll(false);
+      assert(frames <= ms / 20 && ms / 20 - frames < voice::ringFrames);
+    }
+    for (int i = 0; i < 100 && messages.size() == 1; ++i) { ++now; poll(false); }
+    assert(attempts > 6100 && frames == 6000 && !voice::failedCapture());
+  };
+  drain();
+  numberedFrames = false;
+  assert(!allocated && messages.size() == 2 && messages[1]["type"] == "audio.end");
+  assert(messages[1]["frames"] == 6000);
+  assert(receive(streamId, "draft", "自动发送一次") && directPending());
+  assert(!receive(streamId, "draft", "不要重发") && messages.size() == 3);
+  assert(messages.back()["type"] == "prompt" && messages.back()["text"] == "自动发送一次");
+  char reply[4096];
+  JsonDocument doc;
+  assert(wsdiag::encode(reply, sizeof(reply)) && !deserializeJson(doc, reply));
+  unsigned starts = 0, waits = 0, resumes = 0;
+  for (JsonArrayConst event : doc["events"].as<JsonArrayConst>()) {
+    if (event[1] == "voice.start") ++starts;
+    if (event[1] == "pcm.wait") ++waits;
+    if (event[1] == "pcm.resume") ++resumes;
+  }
+  assert(starts == 1 && waits == 2 && resumes == waits);
+  assert(!strstr(reply, "自动发送一次") && !strstr(reply, streamId.c_str()));
+  leaveSession();
+  now += 5000;
+  assert(!poll(false) && messages.size() == 3 && !active());
+}
+
 void extendedVoice() {
   using namespace dictation;
   for (uint16_t seconds : {120, 300}) {
     openStream(false, seconds, true, true);
-    assert(audioBytes == 160000);
+    assert(audioBytes == ringBytes);
     duringCapture = [] {
       assert(receive(streamId, "ready", ""));
       size_t redraws = 0;
       const size_t total = maxSeconds * 50;
       for (size_t n = 0; n < total; ++n) {
-        M5.Mic.complete();
-        now += 20;
         congested = n >= 250 && n < 300;
-        redraws += poll(false);  // Releasing B does not stop toggle mode.
+        for (int i = 0; i < 5; ++i) {
+          now += 4;
+          if (i == 4) M5.Mic.complete();
+          redraws += poll(false);  // Releasing B does not stop toggle mode.
+        }
         if (n == 100) {
           dial::Face face;
           draw(face, "录音");
           assert(face.body.find("2 / ") != String::npos && face.body.find("短按 B 结束") != String::npos);
         }
-        poll(false);  // Catch up after congestion.
       }
+      now += 20;
+      poll(false);
       assert(redraws <= maxSeconds + 2u && frames == total);
     };
     drain();
@@ -321,13 +411,40 @@ void extendedVoice() {
   openStream(false, 300, true);
   duringCapture = [] {
     assert(receive(streamId, "ready", ""));
-    for (int i = 0; i < 250; ++i) M5.Mic.complete();
+    for (size_t i = 0; i < voice::ringFrames; ++i) M5.Mic.complete();
     poll(true);
   };
   drain();
   assert(!allocated && !retrying() && messages.back()["type"] == "audio.cancel");
   assert(!receive(streamId, "draft", "late"));
   cancel();
+
+  openStream(false, 120, true);
+  duringCapture = [] {
+    assert(receive(streamId, "ready", ""));
+    M5.Mic.complete();
+    poll(true);
+    M5.Mic.complete(7);
+    poll(false);
+  };
+  drain();
+  assert(!allocated && frames == 1 && !retrying() && messages.back()["type"] == "audio.cancel");
+  assert(!receive(streamId, "draft", "partial"));
+  cancel();
+
+  openStream(false, 120, true);
+  duringCapture = [] {
+    assert(receive(streamId, "ready", ""));
+    M5.Mic.complete();
+    congested = true;
+    poll(true);
+    leaveSession();
+    congested = false;
+    now += 20;
+    assert(!poll(false) && !active() && !frames && messages.size() == 1);
+  };
+  drain();
+  assert(!allocated && !receive(streamId, "ready", ""));
 }
 
 void protocol() {
@@ -542,8 +659,30 @@ void protocol() {
   cancel();
   assert(!active() && messages.size() == 2);
 
-  // A long recording stall must not permanently lose upload pacing: catch
-  // up on following loops instead of resetting the frame clock to now.
+  dictate();
+  assert(receive(streamId, "draft", "右滑保留草稿") && canSend());
+  settings::Keys swipeKeys;
+  auto touch = [&](bool down, int x, int y) {
+    return gesture(swipeKeys, now += 50, false, false, down, x, y);
+  };
+  auto back = [&] {
+    touch(false, 0, 0);
+    touch(true, -60, 0);
+    touch(true, 70, 0);
+    assert(touch(false, 70, 0) == Event::Cancel);
+  };
+  back();
+  confirm();
+  assert(reviewing() && !canSend() && messages.size() == 2);
+  assert(screen().body.find("放弃语音草稿") != String::npos);
+  back();
+  assert(canSend() && screen().body == "右滑保留草稿");
+  back();
+  touch(true, 0, 80);
+  assert(touch(false, 0, 80) == Event::LongA);
+  cancel();
+
+  // A long redraw must not cause several frames to burst in one tick.
   openStream();
   duringCapture = [] {
     for (int i = 0; i < 40; ++i) M5.Mic.complete();
@@ -554,9 +693,9 @@ void protocol() {
     poll(false);
     assert(frames == 2);
     for (int i = 0; i < 29; ++i) poll(false);
-    assert(frames == 31);
-    for (int i = 0; i < 9; ++i) {
-      now += 20;
+    assert(frames == 2);
+    for (int i = 0; i < 38; ++i) {
+      now += i == 37 ? 20 : 12;
       poll(false);
     }
     assert(frames == 40 && messages.size() == 2 && messages.back()["type"] == "audio.end");
@@ -641,6 +780,10 @@ void protocol() {
   drain();
   assert(voice::ready() && allocated);
   assert(messages.size() == 2 && messages.back()["type"] == "audio.cancel");
+  back();
+  retry();
+  assert(retrying() && messages.size() == 2);
+  back();
   settings::Keys discardKeys;
   assert(gesture(discardKeys, now, false, false, false, 0, 0) == Event::None);
   now += 100;
@@ -680,9 +823,12 @@ void protocol() {
     poll(true);
     congested = false;
     poll(false);
+    assert(!frames);
+    now += 20;
+    poll(false);
   };
   drain();
-  assert(!allocated && !frames && messages.size() == 2 && messages[1]["type"] == "audio.cancel");
+  assert(!allocated && frames == 1 && messages.size() == 2 && messages[1]["type"] == "audio.end");
   openStream();
   duringCapture = [] {
     assert(receive(streamId, "ready", ""));
@@ -773,7 +919,7 @@ int main() {
   drain();
   assert(!M5.Mic.running);
   poll();
-  assert(ready() && samples() == 320);
+  assert(!ready() && failedCapture() && !samples());
   clear(); drain();
   assert(!allocated && M5.rail.shutdowns == 5);
 
@@ -793,13 +939,12 @@ int main() {
 
   assert(begin());
   duringCapture = [] {
-    // Synthetic short completion: do not expose a partial frame while live.
+    // A short completion invalidates the stream; never zero-pad it to send.
     M5.Mic.complete(7);
     uint8_t partial[640];
     assert(!readFrame(0, partial));
     stop();
-    assert(readFrame(0, partial) && partial[12] == 42);
-    for (size_t i = 14; i < sizeof(partial); ++i) assert(partial[i] == 0);
+    assert(!readFrame(0, partial) && failedCapture() && !ready());
     clear();
   };
   drain();
@@ -891,6 +1036,8 @@ int main() {
 
 #if __has_include(<ArduinoJson.h>)
   protocol();
+  diagnostics();
+  delayedReady();
   extendedVoice();
 #endif
   assert(!begin(0, 60));
@@ -898,9 +1045,9 @@ int main() {
   duringCapture = [] {
     uint8_t data[frameBytes];
     for (size_t i = 0; i < 15000; ++i) {
-      assert(M5.Mic.queued == ram + (i % 250) * frameSamples);
+      assert(M5.Mic.queued == ram + (i % ringFrames) * frameSamples);
       M5.Mic.complete();
-      ram[(i % 250) * frameSamples] = int16_t(i);
+      ram[(i % ringFrames) * frameSamples] = int16_t(i);
       if (i < 100) continue;
       const size_t n = i - 100;
       releaseFrame(n + 1);  // An out-of-order release must not discard n.

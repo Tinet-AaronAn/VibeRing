@@ -63,14 +63,6 @@ void Face::box(Box b, uint16_t fill, uint16_t edge) {
   g->fillSmoothRoundRect(left+2, top+2, b.w-4, b.h-4, b.radius-2, fill);
 }
 
-void Face::backButton(Box b, bool selected) {
-  box(b, selected ? 0x0947 : 0x1926, selected ? cyan : 0x424b);
-  const int left = x+b.x-38;
-  g->drawWideLine(left+8, y+b.y-9, left, y+b.y, 1.7f, white);
-  g->drawWideLine(left, y+b.y, left+8, y+b.y+9, 1.7f, white);
-  text("返回", b.x+12, b.y, white, 64);
-}
-
 void Face::menuRing(int selected) {
   for (int i = 0; i < motion::count; ++i) {
     const int half = i == selected ? 12 : 4;
@@ -92,9 +84,13 @@ void Face::settingsHub(int selected, const char* summary, const char* version) {
     text(labels[i], dx[i], dy[i], i == selected ? cyan : white, 72);
   g->fillCircle(x, y, 91, panel);
   text("设置", 0, -52, cyan, 100);
-  text(summary, 0, -15, white, 174, 17);
+  text(summary, 0, -20, white, 174, 17);
+#ifdef VIBERING_WS175C
+  text("点按进入", 0, 13, muted, 170, 17);
+#else
   text("A 切换  B 进入", 0, 13, muted, 170, 17);
-  backButton(hubBack);
+#endif
+  text("右滑返回", 0, 45, cyan, 146, 17);
   const bool focused = selected == settings::Yesterday;
   box(hubDaily, focused ? cyan : 0x0947, focused ? white : 0x2391);
   text("昨日统计", 0, hubDaily.y, focused ? panel : cyan, 112);
@@ -161,8 +157,11 @@ void Face::dailyPage(const char* date, const daily::Report* r, const char* messa
     wave(blue, 1200);
     text(message, 0, 14, white, 342);
   }
-  box(dailyBack, 0x0947, 0x2391);
-  text("A 返回", 0, dailyBack.y, cyan, 104, 17);
+#ifdef VIBERING_WS175C
+  text("右滑返回", 0, 168, muted, 156, 17);
+#else
+  text("按 A 或右滑返回", 0, 168, muted, 156, 17);
+#endif
 }
 
 void Face::connectionPage(connection::Status status, int focus, bool configured, bool bound,
@@ -178,7 +177,11 @@ void Face::connectionPage(connection::Status status, int focus, bool configured,
   else snprintf(countdown, sizeof(countdown), "%u 秒后自动重试", status.retrySeconds);
   const char* hint = !configured ? "请先完成 USB 初始化" :
                      pairing ? "选择添加设备，输入上方短码" :
+#ifdef VIBERING_WS175C
+                     confirming ? "长按 BOOT 解绑，右滑取消" :
+#else
                      confirming ? "按住 B 0.8 秒解绑，A 取消" :
+#endif
                      status.retrySeconds ? countdown :
                      network && *network ? network :
                      "请在 Wi-Fi 管理中添加网络";
@@ -192,7 +195,7 @@ void Face::connectionPage(connection::Status status, int focus, bool configured,
     box(b, focus == i ? 0x0947 : panel, focus == i ? ink : 0x424b);
     text(actions[i], b.x, b.y, !enabled ? muted : focus == i ? ink : white, b.w-12);
   }
-  backButton(menuBack);
+  text(confirming ? "右滑取消" : "右滑返回", 0, 159, muted, 154, 17);
 }
 
 void Face::choice(Box b, const char* option, bool picked, const char* description) {
@@ -225,10 +228,15 @@ void Face::approvalPage(int index, const approval::Review& review, const std::st
     g->drawString(line, x-approval::width/2+g->textWidth(line, &font)/2, y-106+i*21, &font);
   }
   for (int i = 0; i < 2; ++i) choice(approvalOptions[i], labels[i].c_str(), pick == i);
+#ifdef VIBERING_WS175C
+  const char* hint = !review.atEnd() ? "上滑或按 BOOT 翻页" :
+                     pick < 0 ? "点按选择" : "长按 BOOT 0.8 秒确认";
+#else
   const char* hint = !review.atEnd() ? "上滑或按 B 翻页" :
                      pick < 0 ? "点选或按 A 选择" : "按住 B 0.8 秒确认";
-  text(hint, 0, 116, review.atEnd() && pick >= 0 ? orange : muted, 220, 17);
-  backButton(approvalBack);
+#endif
+  text(hint, 0, 146, review.atEnd() && pick >= 0 ? orange : muted, 204, 17);
+  text("右滑返回", 0, 169, muted, 148, 17);
 }
 
 void Face::indexes() {
@@ -537,26 +545,40 @@ void Face::scrollbar(int first, int count, int dy, uint16_t color) {
   g->fillRoundRect(x+151, top, 4, height, 2, settings::atBottom(first, count) ? cyan : color);
 }
 
+void Face::historyBody(const ReplyLines& lines, int pixels, uint16_t color) {
+  const int top = y + TaskReader::top;
+  const int count = int(lines.size());
+  // Reserve half a spare line so an upward pull can't hide a short reply.
+  const int inset = count < TaskReader::rows ? TaskReader::shortPull : 0;
+  const auto& font = lgfx::fonts::efontCN_24;
+  g->setClipRect(x-146, top, 292, TaskReader::height);
+  g->fillRect(x-146, top, 292, TaskReader::height, panel);
+  // Start at the first partially visible row, including rubber-band travel.
+  for (int i = std::max(0, pixels/TaskReader::pitch); i < count; ++i) {
+    const int dy = inset + i*TaskReader::pitch - pixels;
+    if (dy >= TaskReader::height) break;
+    const char* s = lines[i].c_str();
+    g->setTextColor(white);
+    g->drawString(s, x-146+g->textWidth(s, &font)/2, top+dy+TaskReader::pitch/2, &font);
+  }
+  g->clearClipRect();
+  if (count <= TaskReader::rows) return;
+  const int limit = (count-TaskReader::rows)*TaskReader::pitch;
+  const int height = std::max(9, 170*TaskReader::rows/count);
+  const int pos = std::max(0, std::min(limit, pixels));
+  g->fillRoundRect(x+151, y-77, 4, 170, 2, 0x31e8);
+  g->fillRoundRect(x+151, y-77+(170-height)*pos/limit, 4, height, 2,
+                   pos == limit ? cyan : color);
+}
+
 void Face::history(const char* heading, const char* status, uint16_t color,
                    const ReplyLines& lines, int offset, const char* hint, const char* empty) {
   text(heading, 0, -152, white, 196);
   text(status, 0, -118, color, 260, 17);
-  const int count = lines.size();
-  const int visible = count < settings::historyRows ? count : settings::historyRows;
-  const int first = settings::scroll(offset, count, settings::Event::None);
-  const bool bottom = settings::atBottom(first, count);
-  box({0, -11, 334, 168, 27}, panel, bottom ? cyan : 0x2147);
-  if (!count) text(empty, 0, -11, muted, 288);
-  for (int i = 0; i < visible; ++i) {
-    const auto& line = lines[first+i];
-    const auto& font = lgfx::fonts::efontCN_24;
-    g->setTextColor(white);
-    g->drawString(line.c_str(), x-146+g->textWidth(line.c_str(), &font)/2,
-                  y-11+(2*i-settings::historyRows+1)*15, &font);
-  }
-  scrollbar(first, count, -11, color);
-  text(hint, 0, 94, bottom ? cyan : muted, 292, 17);
-  backButton(historyBack);
+  box({0, 8, 326, 226, 30}, panel, 0x2147);
+  if (lines.empty()) text(empty, 0, 8, muted, 288);
+  else historyBody(lines, offset, color);
+  text(hint, 0, 146, muted, 240, 17);
 }
 
 void Face::detail(int focus, const Slot& slot, const char* activity, bool awaiting) {
@@ -585,6 +607,6 @@ void Face::detail(int focus, const Slot& slot, const char* activity, bool awaiti
   text(slot.name, 0, -30, white, 300, 38);
   text(slot.status, 0, 15, tint, 260);
   text(activity, 0, 50, muted, 332, 17);
-  if (!awaiting) backButton(back(0));
+  if (!awaiting) text("右滑返回", 0, 112, muted, 186, 17);
 }
 }  // namespace dial

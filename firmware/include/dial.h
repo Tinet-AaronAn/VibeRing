@@ -8,6 +8,7 @@
 #include "daily.h"
 #include "motion.h"
 #include "questions.h"
+#include "task_reader.h"
 #include "ui_layout.h"
 
 namespace dial {
@@ -59,7 +60,6 @@ struct Face {
             const uint8_t* heading);
   void text(const char* s, int dx, int dy, uint16_t color, int width, int size = 24);
   void box(Box b, uint16_t fill, uint16_t edge);
-  void backButton(Box b, bool selected = false);
   void menuRing(int selected);
   void settingsHub(int selected, const char* summary, const char* version);
   void dailyPage(const char* date, const daily::Report* report, const char* message);
@@ -82,6 +82,7 @@ struct Face {
                 int page = 0, int pages = 1);
   void detail(int focus, const Slot& slot, const char* activity, bool awaiting);
   void scrollbar(int first, int count, int dy, uint16_t color);
+  void historyBody(const ReplyLines& lines, int pixels, uint16_t color);
   void history(const char* heading, const char* status, uint16_t color,
                const ReplyLines& lines, int offset, const char* hint, const char* empty);
 };

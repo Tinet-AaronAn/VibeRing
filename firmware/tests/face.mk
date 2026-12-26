@@ -13,7 +13,7 @@ preview connection activity daily questions: .build/face
 swim: .build/face
 	.build/face swim | uv run --no-project --with pillow python -c 'from PIL import Image; import sys; frames = [Image.frombytes("RGB", (466,466), sys.stdin.buffer.read(466*466*3)).quantize(256, dither=0) for _ in range(180)]; frames[0].save(".build/track-swim.gif", save_all=True, append_images=frames[1:], duration=40, loop=0, optimize=False)'
 
-.build/face: $(OBJECTS) tests/face.cpp src/dial.cpp src/question_page.cpp include/dial.h include/approval.h include/questions.h include/ui_layout.h include/motion.h include/connection.h include/settings.h include/daily.h include/photo_render.h
+.build/face: $(OBJECTS) tests/face.cpp src/dial.cpp src/question_page.cpp include/dial.h include/approval.h include/questions.h include/ui_layout.h include/motion.h include/connection.h include/settings.h include/daily.h include/photo_render.h include/task_reader.h
 	$(CXX) $(CPPFLAGS) $(CXXFLAGS) $(filter %.cpp %.o,$^) $(shell pkg-config --libs sdl2) -o $@
 
 .PHONY: wifi-panel
@@ -21,8 +21,15 @@ wifi-panel: .build/wifi-panel .build/face
 	.build/wifi-panel
 	.build/face test
 
-.build/wifi-panel: $(OBJECTS) tests/wifi_panel.cpp src/wifi_panel.cpp src/dial.cpp include/wifi_panel.h include/transport.h include/dial.h include/ui_layout.h include/settings.h include/daily.h
+.build/wifi-panel: $(OBJECTS) tests/wifi_panel.cpp src/wifi_panel.cpp src/dial.cpp include/wifi_panel.h include/transport.h include/dial.h include/ui_layout.h include/settings.h include/daily.h include/task_reader.h
 	$(CXX) $(CPPFLAGS) $(CXXFLAGS) $(filter %.cpp %.o,$^) $(shell pkg-config --libs sdl2) -o $@
+
+.PHONY: ws-touch
+ws-touch: $(OBJECTS)
+	$(CXX) $(CPPFLAGS) $(CXXFLAGS) -DVIBERING_WS175C tests/ws175c/wifi.cpp src/wifi_panel.cpp src/dial.cpp $(OBJECTS) $(shell pkg-config --libs sdl2) -o .build/ws-wifi
+	.build/ws-wifi
+	$(CXX) $(CPPFLAGS) $(CXXFLAGS) -DVIBERING_WS175C tests/face.cpp src/dial.cpp src/question_page.cpp $(OBJECTS) $(shell pkg-config --libs sdl2) -o .build/ws-face
+	.build/ws-face test
 
 .build/%.o: %.cpp | .build
 	$(CXX) $(CPPFLAGS) $(CXXFLAGS) -c $< -o $@
