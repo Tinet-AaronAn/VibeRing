@@ -1,4 +1,4 @@
-# VibeRing 交互设计 · v2.4.1（开发中，未发布）
+# VibeRing 交互设计 · v2.4.1
 
 适用设备：M5Stack StopWatch 和 Waveshare ESP32-S3-Touch-AMOLED-1.75C，均为 466 × 466 圆形触屏。截图和动图沿用 StopWatch v2.0.4，布局和按键提示以当前固件为准。用户操作见[图文使用指南](介绍.md)，协议见[接入与验收](harness-integration-spec.md)。
 
