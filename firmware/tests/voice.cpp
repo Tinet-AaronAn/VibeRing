@@ -798,6 +798,32 @@ void protocol() {
   drain();
   assert(!active() && !allocated && !retrying());
 
+  // A disappearing task (cancel) or session (leaveSession) discards both
+  // retry audio and manual drafts, even if the same IDs later reappear.
+  for (bool disconnected : {false, true}) {
+    openStream();
+    duringCapture = [] {
+      M5.Mic.complete();
+      poll(false);
+      now += 20000;
+      assert(poll(false) && retrying());
+    };
+    drain();
+    assert(voice::ready() && allocated);
+    if (disconnected) leaveSession();
+    else cancel();
+    drain();
+    retry();
+    assert(!active() && !allocated && messages.size() == 2);
+    assert(!receive(streamId, "draft", "过期录音"));
+    dictate();
+    assert(receive(streamId, "draft", "过期草稿") && reviewing());
+    if (disconnected) leaveSession();
+    else cancel();
+    confirm();
+    assert(!active() && messages.size() == 2);
+  }
+
   dictate();
   press(false,false,false);
   for (int i = 0; i < 6; ++i) press(true,false,false);

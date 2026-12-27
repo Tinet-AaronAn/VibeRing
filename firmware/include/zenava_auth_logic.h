@@ -120,6 +120,7 @@ struct Flow {
     Diagnostic failure;
 
     bool idle() const { return !bound && pairing == Action::None; }
+    bool mayDisplay() const { return bound && !revoking && !failure.restricted; }
     bool expired(int64_t now) const { return deadline && now >= deadline; }
     bool ready(int64_t now) const { return bound && !revoking && now < refreshAt; }
 

@@ -7,12 +7,14 @@
 #include <string>
 #include <vector>
 #include "approval.h"
+#include "companion_wire.h"
 #include "daily.h"
 #include "questions.h"
 
 // The wire model is independent of the LCD, Arduino String and the network task.
 namespace companion {
-constexpr int pageSize = 5, maxTasks = 10;
+constexpr int pageSize = 5;
+constexpr uint32_t firstClock = 1704067200;
 
 inline std::string field(JsonVariantConst value, size_t limit = 64) {
   const JsonString s = value.as<JsonString>();
@@ -29,6 +31,12 @@ inline bool identifier(const std::string& s) {
 struct Caps {
   bool status = false, preview = false, prompt = false, pcm = false;
   bool approval = false, answer = false, dailyStats = false;
+  int taskLimit = legacyTasks;
+
+  bool sameGrant(const Caps& other) const {
+    return status == other.status && preview == other.preview && prompt == other.prompt &&
+           pcm == other.pcm && approval == other.approval && answer == other.answer;
+  }
 
   bool negotiate(JsonObjectConst root) {
     *this = {};
@@ -44,7 +52,9 @@ struct Caps {
       else if (cap == "approval") approval = true;
       else if (cap == "answer") answer = true;
     }
-    // Optional server advertisement; legacy v1 hello and OAuth scopes stay unchanged.
+    // Only an explicit integer echo opts this connection into the larger feed.
+    if (root["taskLimit"].is<int>() && root["taskLimit"].as<int>() == maxTasks)
+      taskLimit = maxTasks;
     dailyStats = root["dailyStats"].is<bool>() && root["dailyStats"].as<bool>();
     return status && (!pcm || prompt);
   }
@@ -95,8 +105,12 @@ struct Task {
   std::string previousReply, fallback;
   std::vector<std::string> activity;
   Card card;
+  uint64_t endedAt = 0;  // Unix milliseconds. Zero means an older feed without a timestamp.
 
   const std::string& label() const { return fallback.empty() ? title : fallback; }
+  bool terminal() const {
+    return state == "done" || state == "error" || state == "idle" || state == "stopped";
+  }
   // Keep an old preview separate from the wire reply: it cannot cause a
   // new-reply alert or become part of an answer. Never bridge a disconnect.
   void inheritPreview(const Task& prior) {
@@ -287,7 +301,8 @@ struct Projection {
   // mixture of two revisions. The UI reconciles selection before swapping.
   bool snapshot(JsonObjectConst root, Fits fits, approval::Advance advance) {
     const auto list = root["tasks"].as<JsonArrayConst>();
-    if (!caps.status || !root["rev"].is<uint64_t>() || !list || list.size() > maxTasks) return false;
+    if (!caps.status || !root["rev"].is<uint64_t>() || !list ||
+        list.size() > size_t(caps.taskLimit) || list.size() > maxTasks) return false;
     rev = root["rev"].as<uint64_t>();
     tasks.clear();
     tasks.reserve(list.size());
@@ -300,6 +315,12 @@ struct Projection {
       t.turn = field(obj["turn"]);
       t.state = field(obj["state"]);
       if (!identifier(t.turn) || t.state.empty()) return false;
+      if (t.terminal() && !obj["endedAt"].isUnbound()) {
+        if (!obj["endedAt"].is<uint64_t>()) return false;
+        t.endedAt = obj["endedAt"].as<uint64_t>();
+        if (t.endedAt < uint64_t(firstClock) * 1000 || t.endedAt > uint64_t(UINT32_MAX) * 1000)
+          return false;
+      }
       if (caps.preview) {
         t.title = field(obj["title"], 64 * 3);
         t.reply = field(obj["reply"], 180 * 3);

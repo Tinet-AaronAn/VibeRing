@@ -1,4 +1,4 @@
-# VibeRing v2.4.0（开发中，未发布）· 运行架构与研发说明
+# VibeRing v2.4.1（开发中，未发布）· 运行架构与研发说明
 
 M5Stack StopWatch（16 MB）与 Waveshare ESP32-S3-Touch-AMOLED-1.75C（32 MB）均通过 Wi-Fi 直连 Zenava Harness。工作台负责设备授权、会话快照、语音转写与命令仲裁；设备负责网络选择、466 × 466 圆屏界面、音频采集和本地确认。电脑端通过 USB 管理网络、照片、诊断和刷写，不参与运行时转发。
 
@@ -30,7 +30,7 @@ M5Stack StopWatch（16 MB）与 Waveshare ESP32-S3-Touch-AMOLED-1.75C（32 MB）
 - `ota.cpp`、`ota_logic.h`、`ota_target.h`：开机自动检查和安装，手动安装需长按 B（微雪为 BOOT）确认。按板型和版本核对同源路径、镜像标记、大小和 SHA-256，流式写入非活动应用分区，不修改 NVS。更新服务返回 401/403 不触发 Zenava 解绑。
 - `ws_board.cpp`、`ws_display.cpp`、`ws_audio.cpp`：微雪独立的供电、触控、显示和音频适配。2.3.x 及更早版本需[用 USB 迁移一次](../firmware/waveshare-175c.md)，以后走微雪独立 OTA。OTA 后严禁假定活动槽仍为 `app0`。
 - `zenava_socket.cpp`、`companion_wire.h`：WSS Upgrade 校验、客户端掩码、下行分片和控制帧。上行文本最多 32 KiB，二进制仅限 640 字节的录音帧。下行按完整消息限制在 192 KiB。
-- `companion.h`、`main.cpp`：按会话 `id` 维持选择，写入同时校验 `turn` 和请求标识。权限变化、断线或请求替换时清除旧的交互状态。
+- `companion.h`、`main.cpp`、`retention.h`：实时任务和只读预览分开。按会话 `id` 维持选择，写入同时校验 `turn` 和请求标识。断线或请求替换时清除旧的交互状态，权限变化时清除预览。
 - `connection.h`、`settings.h`：将网络阶段映射为可见提示，区分无线强度、访问受限和云端状态；将触屏、单键和组合键归一为界面事件。
 - `dial.cpp`、`dial.h`、`motion.h`：绘制 RGB565 表盘，按状态选取圆弧颜色和流光周期。动效只读取状态，不推进任务、不触发网络请求。动画路径复用中心文字和半行像素缓冲，不逐帧分配整屏遮罩。
 - `voice.cpp`、`dictation.cpp`：麦克风采集和草稿确认状态机。录音的流 ID 与最终续问的命令 ID 独立。30 秒档上传超时可重试，120/300 秒档共用 12 秒环形缓冲（600 帧），网络队列复制成功后释放槽位；积压时加速追赶。续问默认先核对，可选自动提交；答题始终单独核对。
@@ -59,7 +59,7 @@ M5Stack StopWatch（16 MB）与 Waveshare ESP32-S3-Touch-AMOLED-1.75C（32 MB）
 
 ```sh
 board=waveshare-175c
-curl -fsS -H 'X-VibeRing-Version: 2.4.0' \
+curl -fsS -H 'X-VibeRing-Version: 2.4.1' \
   "https://zenava-harness-dev.hs-sh.tinetcloud.com/api/companions/firmware/$board/latest"
 ```
 

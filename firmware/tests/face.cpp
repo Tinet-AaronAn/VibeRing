@@ -121,6 +121,25 @@ int main(int argc, char** argv) {
         assert(frame.readPixel(x, y) == image[y * photo::width + x]);
     }
     auto pixel = [&](int dx, int dy) { return frame.readPixel(face.x+dx, face.y+dy); };
+    // Both boards must render the last partial page and the retained reader.
+    for (const char* status : {"离线 · 只读", "待同步 · 只读"}) {
+      const Slot slots[5] = {{"任务详情", status, muted, "待同步"},
+                             {"更新", status, muted, "离线"},
+                             {nullptr, "", vacant, ""}, {nullptr, "", vacant, ""},
+                             {nullptr, "", vacant, ""}};
+      frame.fillScreen(0);
+      face.overview(slots, 1, "更新", status, -1, 0, muted, {70, false}, 6, 7);
+      auto ink = [&](int y) {
+        for (int dy = y-8; dy <= y+8; ++dy)
+          for (int dx = -60; dx <= 60; ++dx) if (pixel(dx, dy)) return true;
+        return false;
+      };
+      assert(ink(48));
+      frame.fillScreen(0);
+      face.history("32 更新", status, muted, {"更新", "最新回复", "已完成"}, 0,
+                   "右滑返回", "暂无回复");
+      assert(ink(-118));
+    }
     // The incremental scroll redraw must match a new frame at the same
     // sub-line offset. Include the top/bottom overdrag and partial glyphs.
     {

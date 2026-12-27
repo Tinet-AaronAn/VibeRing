@@ -92,6 +92,7 @@ static void rotation() {
     int64_t now = 840100;
     for (int wait : {1, 2, 4, 8, 16, 30, 30}) {
         f.failed(Action::Refresh, 503, "", now, 17);
+        assert(f.mayDisplay());  // Transient network errors do not revoke an offline preview.
         now += wait * 1000 + 17;
         assert(f.next(now - 1) == Action::None && f.next(now) == Action::Refresh);
     }
@@ -138,7 +139,7 @@ static void networkPolicy() {
             f.restored();
             if (recovering) f.unauthorized();
             f.failed(Action::Refresh, http, "", 50, 0);
-            assert(f.bound && f.failure.restricted && !f.ready(51));
+            assert(f.bound && f.failure.restricted && !f.ready(51) && !f.mayDisplay());
             assert(!strcmp(f.failure.stage(), "refresh"));
             assert(f.next(3600000) == Action::None && !f.request(Action::Device));
             assert(f.reconnect() && f.next(3600001) == Action::Refresh);
@@ -157,8 +158,10 @@ static void networkPolicy() {
 static void revoke() {
     Flow f;
     f.granted(0, 900, true);
+    assert(f.mayDisplay());
     assert(!f.request(Action::Device));
     assert(f.request(Action::Revoke) && !f.request(Action::Revoke));
+    assert(!f.mayDisplay());
     assert(!f.ready(10) && f.bound && f.next(10) == Action::Revoke);
     f.failed(Action::Revoke, 500, "", 10, 0);
     assert(!f.ready(900) && f.next(900) == Action::None);
@@ -171,6 +174,7 @@ static void revoke() {
     assert(f.bound && !f.revoking && !f.request(Action::Device));
     assert(f.request(Action::Revoke));
     f.clear("已解绑");
+    assert(!f.mayDisplay());
     assert(f.idle() && !f.ready(2000) && f.request(Action::Device));
 }
 

@@ -386,6 +386,7 @@ void welcomed() { flow.welcomed(); }
 bool requestPair() { return queue(Action::Device); }
 bool requestRevoke() { return queue(Action::Revoke); }
 bool bound() { return snapshot().state.bound; }
+bool mayDisplay() { return snapshot().state.mayDisplay(); }
 auth::Diagnostic diagnostic() { return snapshot().state.failure; }
 String code() {
     const View v = snapshot();

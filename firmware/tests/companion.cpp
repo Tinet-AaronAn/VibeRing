@@ -48,6 +48,62 @@ static JsonDocument parse(const char* json) {
   return doc;
 }
 
+static void taskLimits() {
+  char out[320], tiny[180];
+  for (const auto* board : {"m5stack-stopwatch", "waveshare-175c"}) {
+    assert(hello(out, std::string(43, 'x').c_str(), board, "1.2.3"));
+    const auto message = parse(out);
+    assert(message["type"] == "hello" && message["v"] == 1 && message["taskLimit"] == 32);
+    assert(message["caps"].size() == 6 && message["ota"] == true && message["boardId"] == board);
+    assert(!hello(tiny, std::string(43, 'x').c_str(), board, "1.2.3"));
+  }
+  Projection model;
+  auto welcome = parse(R"({"v":1,"caps":["status","preview","prompt","pcm"],"taskLimit":32})");
+  auto frame = parse(R"({"rev":1,"tasks":[]})");
+  auto list = frame["tasks"].as<JsonArray>();
+  auto add = [&]() {
+    auto t = list.add<JsonObject>();
+    t["id"] = "t" + std::to_string(list.size());
+    t["turn"] = "first";
+    t["state"] = "done";
+    t["endedAt"] = uint64_t(1760000000123ULL);
+  };
+  for (int i = 0; i < 32; ++i) add();
+  auto read = [&]() { return model.snapshot(frame.as<JsonObjectConst>(), fits, advance); };
+  assert(model.welcome(welcome.as<JsonObjectConst>()) && model.caps.taskLimit == 32);
+  const auto grant = model.caps;
+  assert(read() && model.pages() == 7 && model.tasks.size() == 32);
+  assert(model.tasks.back().endedAt == 1760000000123ULL && model.tasks.back().voice(model.caps));
+  add();
+  assert(!read());
+  while (list.size() > 11) list.remove(list.size() - 1);
+  for (const auto* value : {"null", "true", "31", "33", "\"32\"", "32.0"}) {
+    auto limit = parse(value);
+    welcome["taskLimit"] = limit.as<JsonVariantConst>();
+    assert(model.welcome(welcome.as<JsonObjectConst>()) && model.caps.taskLimit == 10);
+    assert(grant.sameGrant(model.caps) && !read());
+  }
+  welcome.remove("taskLimit");
+  assert(model.welcome(welcome.as<JsonObjectConst>()) && !read());
+  list.remove(10);
+  assert(read());
+  auto t = list[0].as<JsonObject>();
+  for (const auto* bad : {"null", "-1", "1760000000", "1760000000123.5", "\"1760000000123\"",
+                          "18446744073709551615"}) {
+    auto value = parse(bad);
+    t["endedAt"] = value.as<JsonVariantConst>();
+    assert(!read());
+  }
+  t.remove("endedAt");
+  assert(read() && !model.tasks.front().endedAt);
+  t["state"] = "waiting";
+  t["endedAt"] = uint64_t(1760000000123ULL);
+  assert(read() && !model.tasks.front().endedAt);
+  welcome["caps"].as<JsonArray>().remove(1);
+  assert(model.welcome(welcome.as<JsonObjectConst>()) && !grant.sameGrant(model.caps));
+  assert(!model.caps.preview && model.tasks.empty() && !model.synced);
+}
+
 static void previews() {
   auto doc = parse(R"({"rev":1,"tasks":[
     {"id":"a","turn":"1","state":"done","title":"未命名会话","activity":["Wi-Fi 重连"],"reply":"旧回复"},
@@ -86,6 +142,7 @@ static void previews() {
 }
 
 int main() {
+  taskLimits();
   completions();
   previews();
   Receipt receipt;

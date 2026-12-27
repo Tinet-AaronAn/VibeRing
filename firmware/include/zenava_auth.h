@@ -30,4 +30,5 @@ String code();
 String status();
 auth::Diagnostic diagnostic();
 bool bound();  // includes restore, refresh and pending revocation
+bool mayDisplay();  // excludes revoking and denied bindings
 }  // namespace zenava

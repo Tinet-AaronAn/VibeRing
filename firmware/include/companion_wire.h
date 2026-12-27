@@ -1,6 +1,7 @@
 #pragma once
 #include <stddef.h>
 #include <stdint.h>
+#include <stdio.h>
 #include <string.h>
 #include <strings.h>
 
@@ -9,6 +10,16 @@
 namespace companion {
 constexpr size_t maxDown = 192 * 1024, maxUp = 32768, pcmBytes = 640;
 constexpr uint32_t heartbeat = 25000, timeout = 65000;
+constexpr int legacyTasks = 10, maxTasks = 32;
+
+template<size_t N>
+bool hello(char (&out)[N], const char* token, const char* board, const char* version) {
+    const int size = snprintf(out, N,
+        R"({"type":"hello","v":1,"token":"%s","caps":["status","preview","prompt","pcm","approval","answer"],)"
+        R"("taskLimit":%d,"boardId":"%s","firmwareVersion":"%s","ota":true})",
+        token, maxTasks, board, version);
+    return size > 0 && size_t(size) < N;
+}
 
 // The UI is the sole producer. Keep the final queue slot for audio.cancel
 // on congestion or audio.end immediately after the last PCM frame.

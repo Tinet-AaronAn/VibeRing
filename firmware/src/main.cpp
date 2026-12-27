@@ -11,6 +11,7 @@
 #include <cstdio>
 #include <deque>
 #include <set>
+#include <sys/time.h>
 #include <time.h>
 #include "companion.h"
 #include "retention.h"
@@ -107,6 +108,7 @@ void loadOptions() {
 }
 
 companion::Projection session;
+companion::Caps lastGrant;
 retention::Deck deck;
 retention::Cache savedHome{};
 Preferences homePrefs;
@@ -132,8 +134,12 @@ bool bottomPulse = false;
 bool dirty = true;
 int page = 0, focus = 0, pick = -1, cx, cy;
 
-bool available() { return session.synced && transportOnline(); }
+bool available() { return session.synced && transportOnline() && zenava::mayDisplay(); }
 int indexOf(int slot) { return page * pageSize + slot; }
+const retention::Preview* preview() {
+  const auto* row = deck.at(indexOf(focus));
+  return row && row->readable() ? &row->preview : nullptr;
+}
 uint64_t focusedKey() {
   const auto* row = deck.at(indexOf(focus));
   return row ? row->stamp.id : 0;
@@ -141,7 +147,8 @@ uint64_t focusedKey() {
 const Task& slotAt(int i) {
   static const Task empty;
   const auto* row = deck.at(indexOf(i));
-  return row && row->live >= 0 ? session.tasks[row->live] : empty;
+  const auto* target = row ? row->target(session) : nullptr;
+  return target ? *target : empty;
 }
 const Task& current() { return slotAt(focus); }
 bool selectable(const Task& t) {
@@ -162,10 +169,10 @@ bool canSubmit() {
 bool voiceAnswer() { return ready() && form.active() && form.page == questions::Page::Voice; }
 bool voiceAvailable() { return session.caps.prompt && session.caps.pcm && !form.voiceDenied; }
 bool historyOpen() {
-  return detail && !menu.open && available() && !current().waiting() &&
-         !receipt.pending() && !current().id.empty();
+  return detail && !menu.open && !receipt.pending() && !current().waiting() &&
+         (preview() || (available() && !current().id.empty()));
 }
-bool canDictate() { return historyOpen() && current().voice(session.caps); }
+bool canDictate() { return historyOpen() && available() && current().voice(session.caps); }
 
 void updateHistory(bool keepPlace = false) {
   const int oldStart = replyStart;
@@ -181,15 +188,16 @@ void updateHistory(bool keepPlace = false) {
     for (auto& line : lines) history.push_back(std::move(line));
   };
   const auto& t = current();
-  if (!t.label().empty()) append(t.label());
-  else {
+  const auto* saved = preview();
+  if (saved && !saved->title.empty()) append(saved->title);
+  else if (!t.id.empty()) {
     append("会话 " + t.id);
     append("轮次 " + t.turn);
   }
-  if (!t.reply.empty() || !t.previousReply.empty()) {
+  if (saved && !saved->reply.empty()) {
     replyStart = history.size();
-    history.emplace_back(t.reply.empty() ? "此前回复" : "最新回复");
-    append(t.reply.empty() ? t.previousReply : t.reply);
+    history.emplace_back(saved->previous ? "此前回复" : "最新回复");
+    append(saved->reply);
   }
   reader.layout(history.size(), oldStart, replyStart, keepPlace);
   historyOffset = reader.pixel();
@@ -201,12 +209,12 @@ void moveTo(int index, bool open) {
   if (index < 0 || index >= deck.size()) index = 0;
   page = index / pageSize;
   focus = index % pageSize;
-  detail = open && !current().id.empty();
+  detail = open && (preview() || (available() && !current().id.empty()));
   pick = -1;
   review = {};
   form = {};
   const auto& card = current().card;
-  if (detail && selectable(current())) {
+  if (detail && available() && selectable(current())) {
     if (card.approval) review.open(card.heading, card.body, card.extra, dial::approvalAdvance);
     else form.open(card.items, dial::approvalAdvance, current().answerKey());
   }
@@ -231,16 +239,20 @@ void finish(const char* message, Cue cue = Cue::Failed) {
 }
 
 void invalidate() {
+  const auto selected = focusedKey();
+  const bool reading = historyOpen();
   const bool uncertain = receipt.pending() || dictation::directPending();
   photoSync.reset();
   dictation::leaveSession();
   if (session.synced && session.caps.preview) resuming = true;
   session = {};
   deck.disconnect();
+  const int index = deck.position(selected);
   page = focus = 0;
   yesterday.reset();
   buzzForCompletion = wakeForMessage = false;
   finish(uncertain ? "请到工作台核对" : "");
+  if (index >= 0) moveTo(index, reading);
 }
 
 // An actionable line must have no bidi controls, missing glyphs or truncation.
@@ -255,9 +267,11 @@ bool fits(const std::string& s, int width) {
   }) && lcd.textWidth(s.c_str(), &small) <= width;
 }
 
-uint32_t wallSeconds() {
-  const time_t now = time(nullptr);
-  return now >= retention::firstClock ? uint32_t(now) : 0;
+uint64_t wallMillis() {
+  timeval now{};
+  gettimeofday(&now, nullptr);
+  return now.tv_sec >= retention::firstClock ?
+         uint64_t(now.tv_sec) * 1000 + now.tv_usec / 1000 : 0;
 }
 
 void abbreviate(char (&name)[40], const std::string& title) {
@@ -267,8 +281,8 @@ void abbreviate(char (&name)[40], const std::string& title) {
 bool clearHome() {
   cachedSlots = 0;
   resuming = false;
-  savedHome.clear();
-  deck.liveOnly(session);
+  savedHome = {};
+  deck = {};
   moveTo(0, false);
   return !homePrefs.isKey(homeKey) || homePrefs.remove(homeKey);
 }
@@ -310,23 +324,26 @@ void saveHome() {
 }
 
 void updateDeck(const companion::Projection& previous, const companion::Projection& next) {
-  if (!next.caps.preview || !zenava::bound()) {
+  if (!next.caps.preview) {
     deck.liveOnly(next);
     return;
   }
-  deck.merge(previous, next, wallSeconds(), abbreviate);
+  deck.mergeMs(previous, next, wallMillis(), abbreviate);
   saveHome();
 }
 
 void expireHistory(uint32_t now) {
   static uint32_t checked = 0;
-  if (!session.synced || now - checked < 1000) return;
+  if (now - checked < 1000) return;
   checked = now;
   const auto selected = focusedKey();
-  if (!deck.expire(wallSeconds())) return;
+  if (!deck.expireMs(wallMillis())) return;
   saveHome();
   const int index = deck.position(selected);
-  if (index < 0) moveTo(0, false);
+  if (index < 0) {
+    if (dictation::directPending()) dictation::leaveSession();
+    moveTo(0, false);
+  }
   else if (index != indexOf(focus)) {
     page = index / pageSize;
     focus = index % pageSize;
@@ -337,24 +354,25 @@ void expireHistory(uint32_t now) {
 }
 
 bool snapshot(JsonObjectConst root) {
-  if (!transportOnline() || !session.caps.status) return false;
+  if (!transportOnline() || !session.caps.status || !zenava::mayDisplay()) return false;
   if (session.obsolete(root)) return true;
   companion::Projection next;
   next.caps = session.caps;
   if (!next.snapshot(root, fits, dial::approvalAdvance)) return false;
   const auto& old = current();
   const auto selected = focusedKey();
+  const bool reading = historyOpen();
   int index = next.find(old.id);
   const bool same = index >= 0 && old.sameTurn(next.tasks[index]);
   const bool preserved = same && (old.waiting() ? old.sameAction(next.tasks[index]) :
       !next.tasks[index].waiting() && old.voice(session.caps) == next.tasks[index].voice(next.caps));
   bool incoming = false, missed = false;
   const bool first = session.tasks.empty() && !next.tasks.empty();
-  for (auto& t : next.tasks) {
+  for (const auto& t : next.tasks) {
     const int previous = session.find(t.id);
     const Task* prior = previous >= 0 ? &session.tasks[previous] : nullptr;
-    if (prior && session.caps.preview) t.inheritPreview(*prior);
-    if (resuming && !prior && deck.missed(t, values[AllMessages])) missed = true;
+    const bool catchUp = !prior && deck.missed(t, values[AllMessages]);
+    if (catchUp) missed = true;
     if (completions.observe(prior, t)) buzzForCompletion = true;
     if (t.waiting()) {
       // With status-only access there is no request ID. Deduplicate the
@@ -371,6 +389,9 @@ bool snapshot(JsonObjectConst root) {
       }
     }
     const bool restored = !prior && deck.knownTurn(t);
+    // A sparse frame can omit a reply without retracting it. Its return
+    // on the same turn must not sound or wake the display a second time.
+    if (catchUp || (prior && prior->state == t.state && deck.repeatedReply(t))) continue;
     const auto cue = sound::change(prior, t, session.synced && !restored && !resuming);
     if (cue != Cue::Silent && (values[AllMessages] || cue != Cue::NewTask)) {
       sound::play(cue);
@@ -399,13 +420,14 @@ bool snapshot(JsonObjectConst root) {
   const bool pendingPrompt = index >= 0 && dictation::directPending() && !next.tasks[index].waiting();
   updateDeck(session, next);
   index = index >= 0 ? deck.positionOfLive(index) : deck.position(selected);
-  if (first) {
+  if (first && !detail) {
     for (int i = 0; i < deck.size(); ++i)
       if (deck.at(i)->live >= 0) { index = i; break; }
   }
   const bool moved = index != indexOf(focus);
   const bool sameHistory = !moved && old.id.empty() && index >= 0 && deck.at(index)->live < 0;
   session = std::move(next);
+  if (dictation::directPending() && (!pendingPrompt || index < 0)) dictation::leaveSession();
   const int pending = refocus ? nextPending() : -1;
   if (pending >= 0) moveTo(pending, false);
   else if (index < 0 || (!preserved && !pendingPrompt && !sameHistory)) {
@@ -413,7 +435,11 @@ bool snapshot(JsonObjectConst root) {
       notice = "请求已更新，请重新查看";
       noticeAt = millis();
     }
-    moveTo(index, false);
+    const auto* row = deck.at(index);
+    const auto* live = row ? row->target(session) : nullptr;
+    // Only the reader can survive a change between live and retained.
+    // Enter through moveTo to discard all gestures, drafts and recordings.
+    moveTo(index, reading && row && row->readable() && (!live || !live->waiting()));
   } else {
     page = index / pageSize;
     focus = index % pageSize;
@@ -505,6 +531,7 @@ State state(const Task& t) {
   }
   if (t.state == "error") return {"出错", red};
   if (t.state == "done") return {"已完成", green};
+  if (t.state == "stopped") return {"已停止", muted};
   if (t.state == "running") return {"进行中", blue};
   if (t.state == "idle") return {"空闲", muted};
   return t.id.empty() ? State{"空位", dial::vacant} : State{"未知", muted};
@@ -512,7 +539,8 @@ State state(const Task& t) {
 
 State slotState(int i) {
   const auto* row = deck.at(indexOf(i));
-  if (row && row->live < 0) return {available() ? "历史" : "离线", muted};
+  if (row && row->live < 0)
+    return {available() ? (row->readable() ? "待同步" : "历史") : "离线", muted};
   return state(slotAt(i));
 }
 
@@ -528,7 +556,7 @@ String number(int i) {
 }
 
 uint16_t focusColor() {
-  const auto color = state(current()).color;
+  const auto color = slotState(focus).color;
   return color == dial::vacant ? muted : color;
 }
 
@@ -543,7 +571,8 @@ void overview() {
     const auto st = slotState(i);
     const char* shown = online && fits(task.label(), 2048) ? task.label().c_str() : nullptr;
     const auto* row = deck.at(indexOf(i));
-    if (row && row->live < 0 && fits(row->name, 2048)) shown = row->name;
+    if (row && row->readable() && fits(row->preview.title, 2048)) shown = row->preview.title.c_str();
+    else if (row && row->live < 0 && fits(row->name, 2048)) shown = row->name;
     ring[i] = {shown, st.label, st.color, st.label};
   }
   const auto& task = current();
@@ -553,7 +582,11 @@ void overview() {
   char shortName[40];
   const String index = number(indexOf(focus));
   const String generic = "会话 " + index;
-  if (!online) {
+  if (task.id.empty() && preview()) {
+    face.slotName(shortName, ring[focus].name, 196);
+    title = *shortName && strcmp(shortName, "会话") ? shortName : generic.c_str();
+    status = online ? "待同步 · 只读" : "离线 · 只读";
+  } else if (!online) {
     const bool restricted = transportRestricted();
     status = connection::cloudStatus(transportConfigured(), wifiBars >= 0, zenava::bound(),
                                      restricted, transportOnline(), transportStatus().retrySeconds != 0);
@@ -593,9 +626,10 @@ const char* unavailableReason(const Task& task) {
 void details() {
   const auto& task = current();
   const int index = indexOf(focus);
-  const auto st = state(task);
+  const auto st = slotState(focus);
   char name[40];
-  face.slotName(name, fits(task.label(), 2048) ? task.label().c_str() : nullptr, 160);
+  const auto& heading = preview() ? preview()->title : task.label();
+  face.slotName(name, fits(heading, 2048) ? heading.c_str() : nullptr, 160);
   const String title = number(index) + " " + name;
   if (historyOpen()) {
     if (dictation::active()) return dictation::draw(face, title.c_str());
@@ -605,8 +639,9 @@ void details() {
     if (record)
       hint = waveshare ? (values[ToggleRecord] ? "按 BOOT 两秒录音" : "按住 BOOT 说话")
                        : (values[ToggleRecord] ? "按 B 两秒录音" : "按住 B 说话");
-    face.history(title.c_str(), st.label, st.color, history, historyOffset, hint,
-                 session.caps.preview ? "暂无回复" : "未授权预览");
+    const char* status = task.id.empty() ? (available() ? "待同步 · 只读" : "离线 · 只读") : st.label;
+    face.history(title.c_str(), status, st.color, history, historyOffset, hint,
+                 preview() ? "暂无回复" : "未授权预览");
     if (record) face.text(!waveshare && reader.scrollable() ? "B 滚动 · 右滑返回" : "右滑返回",
                           0, 169, muted, 148, 17);
   } else if (ready()) {
@@ -886,7 +921,7 @@ void render(uint32_t now) {
     historyOffset = reader.pixel();
     // Only transfer the seven-line viewport and its scroll thumb.
     if (!buffered) lcd.startWrite();
-    face.historyBody(history, historyOffset, state(current()).color);
+    face.historyBody(history, historyOffset, slotState(focus).color);
     if (buffered) {
       lcd.setClipRect(cx-146, cy+dial::TaskReader::top, 302, dial::TaskReader::height);
       frame.pushSprite(&lcd, 0, 0);
@@ -980,7 +1015,7 @@ void render(uint32_t now) {
 
 void tap(int x, int y) {
   if (!detail) {
-    if (dial::pending.contains(x, y)) {
+    if (available() && dial::pending.contains(x, y)) {
       const int pending = nextPending();
       if (pending >= 0) return moveTo(pending, true);
       for (int i = 0; i < int(session.tasks.size()); ++i)
@@ -1088,7 +1123,7 @@ void menuInput(settings::Event event, int x, int y) {
   if (revokeConfirm) {
     revokeConfirm = false;
     if (event == Event::Confirm && zenava::bound()) {
-      if (zenava::requestRevoke()) invalidate();
+      if (zenava::requestRevoke()) onCompanionScopeReset();
       else menuError = "暂时无法解绑";
     }
     return;
@@ -1274,7 +1309,7 @@ void input(uint32_t now) {
   }
   const bool waitingPrompt = dictation::directPending();
   if (!waitingPrompt && dictation::active()) {
-    if (!historyOpen() && !voiceAnswer()) {
+    if (dictation::protectedInput() && !canDictate() && !(voiceAnswer() && voiceAvailable())) {
       dictation::cancel();
       keys.drain();
       dirty = true;
@@ -1349,7 +1384,8 @@ void input(uint32_t now) {
       dictation::cancel();
       keys.block();
       sound::play(Cue::Cancel);
-    } else if (event == Event::Confirm && dictation::retrying()) dictation::retry();
+    } else if (event == Event::Confirm && dictation::retrying() &&
+               (canDictate() || (voiceAnswer() && voiceAvailable()))) dictation::retry();
     else if (event == Event::Confirm && canDictate()) dictation::confirm();
     else if (dictation::reviewing()) dictation::scroll(event);
     dirty = true;
@@ -1394,10 +1430,6 @@ void input(uint32_t now) {
       moveTo(((page + pages + delta) % pages) * pageSize, false);
       sound::play(Cue::Page);
     }
-    return;
-  }
-  if (!available()) {
-    if (detail && event == Event::LongA) moveTo(indexOf(focus), false);
     return;
   }
   if (ready() && form.active()) {
@@ -1447,7 +1479,7 @@ void input(uint32_t now) {
       dirty = true;
     }
   } else if (event == Event::ClickB) {
-    if (!detail && !current().id.empty()) moveTo(indexOf(focus), true);
+    if (!detail && (preview() || !current().id.empty())) moveTo(indexOf(focus), true);
     else if (!ready()) moveTo(indexOf(focus), false);
   } else if (event == Event::Confirm) return submit();
   if (detail != wasDetail) sound::play(detail ? Cue::Enter : Cue::Back);
@@ -1550,6 +1582,11 @@ DisplayStatus displayStatus() {
 void onCompanionScopeReset() {
   invalidate();
   clearHome();
+  lastGrant = {};
+  notified.clear();
+  completions.seen.clear();
+  attempted.clear();
+  keys.block();
 }
 
 void requestPhotoChunk() {
@@ -1568,10 +1605,17 @@ bool onCompanionMessage(const String& text) {
     const auto type = companion::field(root["type"]);
     if (type == "welcome") {
       invalidate();
-      const bool ok = session.welcome(root);
-      if (!session.caps.preview) clearHome();
-      if (ok && root["photoRev"].is<uint32_t>()) photoSync.offer(session.photoRev);
-      return ok;
+      companion::Projection next;
+      if (!zenava::mayDisplay() || !next.welcome(root)) {
+        onCompanionScopeReset();
+        return false;
+      }
+      if (lastGrant.status && !lastGrant.sameGrant(next.caps)) onCompanionScopeReset();
+      else if (!next.caps.preview) clearHome();
+      lastGrant = next.caps;
+      session = std::move(next);
+      if (root["photoRev"].is<uint32_t>()) photoSync.offer(session.photoRev);
+      return true;
     }
     if (photo::isReply(session.synced, root["type"])) {
       const auto result = photoSync.receive(root);
@@ -1642,19 +1686,14 @@ void loop() {
     photo::clear();
     wakeSplash.skip();
   }
-  if (!bound && (wasBound || cachedSlots || deck.size())) clearHome();
+  if (!zenava::mayDisplay() && (session.caps.status || lastGrant.status || cachedSlots || deck.size()))
+    onCompanionScopeReset();
   wasBound = bound;
   wasConfigured = configured;
-  if (!bound) {
-    if (session.caps.status) invalidate();
-    notified.clear();
-    completions.seen.clear();
-    attempted.clear();
-    if (revokeConfirm) {
-      revokeConfirm = false;
-      keys.drain();
-      dirty = true;
-    }
+  if (!bound && revokeConfirm) {
+    revokeConfirm = false;
+    keys.drain();
+    dirty = true;
   }
   expireHistory(now);
   if (form.expireDraft(now)) {

@@ -4,10 +4,10 @@
 #include <algorithm>
 
 namespace retention {
-constexpr int keep = companion::maxTasks;
+constexpr int keep = 10;  // Independent of the number of tasks on the wire.
 constexpr int legacyNames = 5;  // Fixed on-flash layout.
 constexpr uint32_t lifetime = 30 * 60;
-constexpr uint32_t firstClock = 1704067200;
+constexpr uint32_t firstClock = companion::firstClock;
 
 // Stable display keys only. Never reconstruct a command target from these:
 // the only source of an actionable ID is a slot in the current Projection.
@@ -25,7 +25,7 @@ struct Stamp {
 // The original 560-byte blob stored only five names. Migrate in place on
 // the next successful write, without ever reviving a timestamp as a task.
 struct LegacyCache {
-  Stamp stamps[legacyNames + companion::maxTasks];
+  Stamp stamps[legacyNames + companion::legacyTasks];
   char names[legacyNames][40];
 };
 struct Record {
@@ -42,16 +42,39 @@ using Cache = std::vector<Record>;
 struct Observation {
   uint64_t state = 0, reply = 0;
 
-  void observe(const companion::Task& task) {
+  void observe(const companion::Task& task, bool newTurn) {
     state = key(task.state);
-    reply = key(task.reply);
+    if (newTurn || !task.reply.empty()) reply = key(task.reply);
   }
   bool changed(const companion::Task& task, bool newTurn, bool all) const {
     if (!state || task.waiting()) return false;
     const bool transition = newTurn || state != key(task.state);
     return (transition && (task.state == "done" || task.state == "error")) ||
-           (!task.reply.empty() && reply != key(task.reply)) ||
+           (!task.reply.empty() && (newTurn || reply != key(task.reply))) ||
            (all && transition);
+  }
+};
+
+// Display data only. Never retain a card, request, turn or action capabilities.
+// The exact ID guards against combining two different previews by fingerprint.
+struct Preview {
+  std::string id, title, reply;
+  bool previous = false;
+
+  void update(const companion::Task& task, bool newTurn) {
+    if (id != task.id) {
+      *this = {};
+      id = task.id;
+    }
+    if (!task.label().empty() && (title.empty() || !task.title.empty() || task.label() != "会话"))
+      title = task.label();
+    if (!task.reply.empty()) {
+      reply = task.reply;
+      previous = false;
+    } else if (newTurn || reply.empty() || previous) {
+      if (!task.previousReply.empty()) reply = task.previousReply;
+      previous = !reply.empty();
+    }
   }
 };
 
@@ -61,13 +84,21 @@ struct Row {
   int live = -1;
   bool hidden = false;
   uint64_t recent = 0;  // Volatile activity order; widest recent activity first.
+  uint64_t endedMs = 0;
+  Preview preview;
   Observation observed;
-};
 
-inline bool terminal(const companion::Task& task) {
-  return task.state == "done" || task.state == "error" || task.state == "idle" ||
-         task.state == "stopped";
-}
+  bool readable() const { return !hidden && !preview.id.empty(); }
+
+  const companion::Task* target(const companion::Projection& current) const {
+    if (hidden || !current.synced || !current.caps.status || live < 0 ||
+        size_t(live) >= current.tasks.size()) return nullptr;
+    const auto& task = current.tasks[live];
+    if (stamp.id && (!current.caps.preview || preview.id != task.id || stamp.turn != key(task.turn)))
+      return nullptr;
+    return &task;
+  }
+};
 
 class Deck {
   std::vector<Row> rows;
@@ -79,19 +110,11 @@ class Deck {
     return nullptr;
   }
 
-  void promote(Row& row) {
-    const auto before = row.stamp.rank;
-    for (auto& other : rows) {
-      auto& rank = other.stamp.rank;
-      if (rank && (!before || rank < before)) rank = rank == keep ? 0 : rank + 1;
-    }
-    row.stamp.rank = 1;
-  }
-
   void rebuild(bool offline) {
     visible.clear();
     for (size_t i = 0; i < rows.size(); ++i)
-      if (!rows[i].hidden && (!offline || rows[i].stamp.rank)) visible.push_back(i);
+      if (!rows[i].hidden && (!offline || rows[i].stamp.rank || rows[i].readable()))
+        visible.push_back(i);
   }
 
   // Bound memory even when a server cycles through unrelated snapshots
@@ -154,6 +177,11 @@ class Deck {
     const auto* row = find(key(t.id));
     return row && row->observed.changed(t, row->stamp.turn != key(t.turn), all);
   }
+  bool repeatedReply(const companion::Task& t) {
+    const auto* row = find(key(t.id));
+    return row && row->stamp.turn == key(t.turn) && !t.reply.empty() &&
+           row->observed.reply == key(t.reply);
+  }
 
   void disconnect() {
     if (!rows.empty() && !rows.front().stamp.id) rows.clear();
@@ -173,13 +201,16 @@ class Deck {
     }
   }
 
-  bool expire(uint32_t now) {
-    if (now < firstClock) return false;
+  bool expire(uint32_t now) { return expireMs(uint64_t(now) * 1000); }
+  bool expireMs(uint64_t now) {
+    if (now < uint64_t(firstClock) * 1000) return false;
     bool changed = false;
     for (auto& row : rows) {
-      const auto& s = row.stamp;
-      if (!row.hidden && !s.rank && s.ended && now >= s.ended && now - s.ended >= lifetime) {
+      if (!row.hidden && !row.stamp.rank && row.endedMs &&
+          now >= row.endedMs + uint64_t(lifetime) * 1000) {
         row.hidden = true;
+        row.live = -1;
+        row.preview = {};
         changed = true;
       }
     }
@@ -191,10 +222,16 @@ class Deck {
   using Label = void (*)(char (&)[40], const std::string&);
   void merge(const companion::Projection& previous, const companion::Projection& next,
              uint32_t now, Label label) {
+    mergeMs(previous, next, uint64_t(now) * 1000, label);
+  }
+  void mergeMs(const companion::Projection& previous, const companion::Projection& next,
+               uint64_t now, Label label) {
     if (!rows.empty() && !rows.front().stamp.id) rows.clear();
     for (auto& row : rows) row.live = -1;
-    bool updated[companion::maxTasks]{};
-    for (size_t i = 0; i < next.tasks.size(); ++i) {
+    const bool ordered = next.caps.taskLimit == companion::maxTasks;
+    const bool complete = ordered && next.tasks.size() == companion::maxTasks;
+    // Reverse traversal breaks simultaneous activity ties in wire order.
+    for (int i = int(next.tasks.size()) - 1; i >= 0; --i) {
       const auto& task = next.tasks[i];
       const auto id = key(task.id), turn = key(task.turn);
       auto* row = find(id);
@@ -204,36 +241,50 @@ class Deck {
       }
       auto& s = row->stamp;
       const int prior = previous.find(task.id);
-      const bool ended = terminal(task);
+      const bool ended = task.terminal(), newTurn = s.turn != turn;
       // A late preview or a repeated snapshot cannot extend a finished turn.
-      updated[i] = s.turn != turn || ended != bool(s.ended) ||
-          (!ended && prior >= 0 && (previous.tasks[prior].state != task.state ||
-            previous.tasks[prior].activity != task.activity || previous.tasks[prior].reply != task.reply ||
-            previous.tasks[prior].card.request != task.card.request));
-      if (!ended) s.ended = 0;
-      else if (s.turn != turn || !s.ended) s.ended = now;
+      const bool updated = newTurn || ended != bool(s.ended) ||
+          (!ended && (row->observed.changed(task, false, true) ||
+            (prior >= 0 && (previous.tasks[prior].state != task.state ||
+             previous.tasks[prior].activity != task.activity ||
+             previous.tasks[prior].card.request != task.card.request))));
+      if (updated || complete) row->recent = ++clock;
+      if (!ended || newTurn) row->endedMs = 0;
+      if (ended) {
+        const uint64_t when = task.endedAt && (!now || task.endedAt < now) ? task.endedAt : now;
+        if (!row->endedMs || (when && when < row->endedMs)) row->endedMs = when;
+      }
+      // NVS retains its seconds layout; round up so reboot cannot expire early.
+      s.ended = uint32_t((row->endedMs + 999) / 1000);
       s.id = id;
       s.turn = turn;
-      row->live = int(i);
+      row->live = i;
       row->hidden = false;
-      row->observed.observe(task);
-      label(row->name, task.label());
+      row->observed.observe(task, newTurn);
+      row->preview.update(task, newTurn);
+      label(row->name, row->preview.title);
     }
-    // No server timestamps: move new tasks and tasks with a new turn, state,
-    // reply, card or activity to the front. Break same-frame ties in server
-    // order. Protection and display both follow this activity recency.
-    for (int i = int(next.tasks.size()) - 1; i >= 0; --i)
-      if (updated[i]) {
-        Row& row = *find(key(next.tasks[i].id));
-        promote(row);
-        row.recent = ++clock;
-      }
     std::stable_sort(rows.begin(), rows.end(), [](const Row& a, const Row& b) {
       return a.recent > b.recent;
     });
+    if (ordered && !complete) {
+      // A partial sync orders the tasks it contains, but omission alone is
+      // not activity. Keep the missing tasks' places until a full feed arrives.
+      size_t index = 0;
+      for (auto& row : rows) {
+        if (row.live < 0) continue;
+        auto* wanted = find(key(next.tasks[index++].id));
+        if (!wanted || wanted == &row) continue;
+        std::swap(row.recent, wanted->recent);
+        std::swap(row, *wanted);
+      }
+    }
+    unsigned rank = 0;
+    for (auto& row : rows)
+      row.stamp.rank = !row.hidden && rank < keep ? ++rank : 0;
     trim();
     rebuild(false);
-    expire(now);
+    expireMs(now);
   }
 
   Cache cache() const {
@@ -248,14 +299,15 @@ class Deck {
     for (auto& count : counts) {
       const size_t take = std::min(count, remaining);
       remaining -= take;
-      count -= take;
+      count = take;
     }
     Cache result;
     result.reserve(capacity - remaining);
     for (const auto& row : rows) {
       if (!row.stamp.id) continue;
-      auto& skip = counts[priority(row)];
-      if (skip) { --skip; continue; }
+      auto& slots = counts[priority(row)];
+      if (!slots) continue;
+      --slots;
       Record record{row.stamp, {}};
       if (row.hidden) record.stamp.rank = retired;
       else strcpy(record.name, row.name);
@@ -289,6 +341,7 @@ class Deck {
       next.rows.emplace_back();
       auto& row = next.rows.back();
       row.stamp = s;
+      row.endedMs = uint64_t(s.ended) * 1000;
       if (s.rank == retired) {
         row.hidden = true;
         row.stamp.rank = 0;

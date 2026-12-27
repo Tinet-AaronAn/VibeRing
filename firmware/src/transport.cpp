@@ -602,11 +602,8 @@ bool runSession(bool& incompatible) {
     }
     phase.store("hello");
     char hello[320];
-    const int size = snprintf(hello, sizeof(hello),
-        R"({"type":"hello","v":1,"token":"%s","caps":["status","preview","prompt","pcm","approval","answer"],)"
-        "\"boardId\":\"" VIBERING_BOARD_ID "\",\"firmwareVersion\":\"" VIBERING_VERSION "\",\"ota\":true}",
-        zenava::token());
-    const bool sent = size > 0 && size < int(sizeof(hello)) && ws.send(hello);
+    const bool sent = companion::hello(hello, zenava::token(), VIBERING_BOARD_ID, VIBERING_VERSION)
+                      && ws.send(hello);
     mbedtls_platform_zeroize(hello, sizeof(hello));
     if (!sent) { WS_TRACE("ws.hello_failed"); return false; }
 
@@ -711,8 +708,9 @@ bool runSession(bool& incompatible) {
     WS_TRACE("ws.link", WiFi.status(), disconnectReason.load());
     Frame* stale;
     while (xQueueReceive(outgoing, &stale, 0) == pdTRUE) delete stale;
-    // A new session always starts empty, including after a 4410 scope change.
-    if (ws.closeCode == 4410) scopeReset.store(true);
+    // A network loss can keep a read-only preview; an authorization failure cannot.
+    if (ws.closeCode == 4410 || ws.closeCode == 4401 || ws.closeCode == 4403)
+        scopeReset.store(true);
     if (ws.closeCode == 4401) zenava::unauthorized();
     if (ws.closeCode == 4406) incompatible = true;
     return snapshot;
