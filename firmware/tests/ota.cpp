@@ -1,10 +1,26 @@
 #include "ota_logic.h"
 
+#ifndef VIBERING_VERSION
+#define VIBERING_VERSION "2.0.0"
+#endif
+#include "ota_target.h"
+
 #include <assert.h>
 #include <string>
 
 using namespace ota::logic;
 using ota::State;
+
+#ifdef VIBERING_WS175C
+static const std::string board = "waveshare-175c", other = "m5stack-stopwatch";
+#else
+static const std::string board = "m5stack-stopwatch", other = "waveshare-175c";
+#endif
+static const std::string origin = std::string("https://") + zenava::auth::kHost;
+
+static std::string releasePath(const std::string& id, const std::string& version) {
+    return "/firmware/" + id + "/VibeRing-v" + version + "-" + id + "-ota.bin";
+}
 
 static void versions() {
     Version v{};
@@ -25,29 +41,27 @@ static void versions() {
 }
 
 static void urls() {
+    assert(board == VIBERING_BOARD_ID);
+    assert(kManifestPath == "/api/companions/firmware/" + board + "/latest");
+    const std::string expected = releasePath(board, "2.1.0");
     char path[kPathSize];
-    const std::string origin = std::string("https://") + zenava::auth::kHost;
-    assert(extractSameOriginPath((origin + "/api/companions/firmware/download/2.1.bin").c_str(), path));
-    assert(std::string(path) == "/api/companions/firmware/download/2.1.bin");
-
-    assert(extractSameOriginPath((origin + ":443/fw.bin?v=2.1").c_str(), path));
-    assert(std::string(path) == "/fw.bin?v=2.1");
-
-    assert(extractSameOriginPath("/api/companions/firmware/download/2.1.bin", path));
-    assert(std::string(path) == "/api/companions/firmware/download/2.1.bin");
-
-    for (const char* bad : {
-             "", "/", "//evil.example/fw.bin",
-             "http://zenava-harness-dev.hs-sh.tinetcloud.com/fw.bin",
-             "https://evil.example/fw.bin",
-             "https://zenava-harness-dev.hs-sh.tinetcloud.com.evil.example/fw.bin",
-             "https://zenava-harness-dev.hs-sh.tinetcloud.com:444/fw.bin",
-             "/fw.bin#frag",
-             "/fw.bin HTTP/1.1\r\n",
-             "/fw with space.bin",
-         }) {
-        assert(!extractSameOriginPath(bad, path));
+    for (const auto& url : {expected, origin + expected, origin + ":443" + expected}) {
+        assert(firmwarePath(url.c_str(), "2.1.0", path) && expected == path);
     }
+    const std::string bad[] = {
+        "", "/", "//evil.example" + expected, "http://" + origin.substr(8) + expected,
+        "https://evil.example" + expected, origin + ".evil.example" + expected,
+        origin + ":444" + expected, origin + "@evil.example" + expected,
+        expected + "#frag", expected + "?v=2.1.0", expected + " HTTP/1.1\r\n",
+        "/.." + expected, "/%2e%2e" + expected, "/api/companions/firmware/download/2.1.bin",
+        "/firmware/VibeRing-v2.1.0-ota.bin", releasePath(other, "2.1.0"),
+        "/firmware/" + board + "/VibeRing-v2.1.0-" + other + "-ota.bin",
+        "/firmware/" + other + "/VibeRing-v2.1.0-" + board + "-ota.bin",
+        releasePath(board, "2.1.1")
+    };
+    for (const auto& url : bad) assert(!firmwarePath(url.c_str(), "2.1.0", path));
+    for (const char* version : {"2", "2.1", "2.1.0.0", "2.01.0", "v2.1.0", "2.1.0-beta", "2.1.0/.."})
+        assert(!firmwarePath(releasePath(board, version).c_str(), version, path));
 }
 
 static void hashes() {
@@ -64,32 +78,66 @@ static void hashes() {
 
 static void manifests() {
     const std::string sha(64, 'f');
-    const std::string origin = std::string("https://") + zenava::auth::kHost;
-    const std::string good =
-        "{\"version\":\"2.1.0\",\"url\":\"" + origin +
-        "/api/companions/firmware/2.1.0.bin\",\"sha256\":\"" + sha + "\",\"size\":1048576}";
+    const std::string path = releasePath(board, "2.1.0");
+    const std::string id = "\"boardId\":\"" + board + "\",";
+    const std::string fields = "\"version\":\"2.1.0\",\"url\":\"" + origin + path +
+        "\",\"sha256\":\"" + sha + "\",\"size\":1048576}";
+    const std::string good = "{" + id + fields;
     Manifest m{};
     assert(parseManifest(good.data(), good.size(), m));
     assert(std::string(m.version) == "2.1.0");
-    assert(std::string(m.path) == "/api/companions/firmware/2.1.0.bin");
+    assert(m.path == path);
     assert(std::string(m.sha256) == sha);
     assert(m.size == 1048576u);
 
-    // Reject trailing garbage, cross-origin URL, zero/oversized size, bad hash.
-    const std::string trailing = good + " extra";
-    assert(!parseManifest(trailing.data(), trailing.size(), m));
+    auto replace = [&](const std::string& from, const std::string& to) {
+        return std::string(good).replace(good.find(from), from.size(), to);
+    };
+    for (const auto& bad : {
+        good + " extra", "{" + fields, "{\"boardId\":42," + fields,
+        replace(board, other), replace(board, board + "\\u0000other"),
+        replace(origin, "https://evil.example"), replace(path, releasePath(other, "2.1.0")),
+        replace(path, path + "\\u0000evil"), replace("2.1.0", "2.1.1"),
+        replace(sha, "bad"), replace("1048576", "0"), replace("1048576", "9999999")
+    }) assert(!parseManifest(bad.data(), bad.size(), m));
+}
 
-    const std::string crossOrigin =
-        "{\"version\":\"2.1.0\",\"url\":\"https://evil.example/fw.bin\",\"sha256\":\"" + sha + "\",\"size\":1024}";
-    assert(!parseManifest(crossOrigin.data(), crossOrigin.size(), m));
-
-    const std::string zeroSize =
-        "{\"version\":\"2.1.0\",\"url\":\"/fw.bin\",\"sha256\":\"" + sha + "\",\"size\":0}";
-    assert(!parseManifest(zeroSize.data(), zeroSize.size(), m));
-
-    const std::string tooBig =
-        "{\"version\":\"2.1.0\",\"url\":\"/fw.bin\",\"sha256\":\"" + sha + "\",\"size\":9999999}";
-    assert(!parseManifest(tooBig.data(), tooBig.size(), m));
+static void targets() {
+    const std::string prefix = "VIBERING_TARGET:";
+    const std::string marker = prefix + board + ":2.1.0:END";
+    const std::string wrong = prefix + other + ":2.1.0:END";
+    assert(kRunningTarget == prefix + board + ":" VIBERING_VERSION ":END");
+    auto check = [](const std::string& bytes, bool want) {
+        // Every possible two-chunk split, including within the reserved prefix.
+        for (size_t cut = 0; cut <= bytes.size(); ++cut) {
+            ImageTarget scan("2.1.0");
+            bool ok = scan.feed(bytes.data(), cut);
+            ok = scan.feed(bytes.data() + cut, bytes.size() - cut) && ok;
+            assert(scan.valid() == want && (!want || ok));
+        }
+        ImageTarget scan("2.1.0");
+        for (char c : bytes) scan.feed(&c, 1);
+        assert(scan.valid() == want);
+    };
+    check(marker, true);
+    check(std::string("\xff\0VIBER", 7) + marker + std::string("\0\x80", 2), true);
+    check("", false);
+    check("no target", false);
+    check(wrong, false);
+    check(prefix + board + ":2.1.00:END", false);
+    check(prefix + board + ":2.1.1:END", false);
+    check(marker.substr(0, marker.size() - 1), false);
+    check(marker + marker, false);
+    check(marker + wrong, false);
+    check(wrong + marker, false);
+    check(marker + prefix, false);
+    check(prefix + std::string(1, '\0') + marker, false);
+    for (size_t i = 1; i < marker.size(); ++i) {
+        const std::string bytes = std::string(2048 - i, '\0') + marker;
+        ImageTarget scan("2.1.0");
+        assert(scan.feed(bytes.data(), 2048) && !scan.valid());
+        assert(scan.feed(bytes.data() + 2048, bytes.size() - 2048) && scan.valid());
+    }
 }
 
 static void stateMachine() {
@@ -167,6 +215,7 @@ int main() {
     urls();
     hashes();
     manifests();
+    targets();
     stateMachine();
     manualUpdate();
     return 0;

@@ -57,6 +57,23 @@ int main() {
         input(Event::Tap, b.x, b.y, 1000);
         paint();
     };
+    const Box rows[] = {dial::menuRow(0), dial::menuRow(1), dial::menuRow(2)};
+    const auto swipeUp = [&] {
+        settings::Keys keys;
+        keys.poll(0, false, false, false, false, false);
+        keys.poll(20, false, false, true, false, false, 0, 60);
+        scroll(20, keys, 60, true);
+        keys.poll(60, false, false, true, false, false, 0, 20);
+        assert(scroll(60, keys, 20, true));
+        paint();
+        assert(frame.readPixel(face.x, face.y+rows[1].y-40-35) != 0);
+        keys.poll(100, false, false, true, false, false, 0, -18);
+        assert(scroll(100, keys, -18, true));
+        assert(keys.poll(110, false, false, false, false, false) == Event::Newer);
+        scroll(110, keys, 0, true);
+        scroll(310, keys, 0, true);
+        paint();
+    };
     const auto swipeBack = [&]() {
         settings::Keys keys;
         keys.poll(0, false, false, false, false, false);
@@ -89,7 +106,9 @@ int main() {
     assert(cue == sound::Cue::Blocked);
     swipeBack();
     tap(next);
-    tap(rows[0]);
+    tap(prev);
+    swipeUp();
+    tap(rows[2]);
     // Use A to step across letters and B to confirm input.
     input(Event::ClickB, 0, 0, 1000); // 'q'
     assert(cue == sound::Cue::Key);
@@ -127,35 +146,37 @@ int main() {
     open();
     tap(tabs[1]);
     tap(rows[1]);
-    tap(actions[0]);
+    tap(rows[0]);
     assert(joins == 2 && lastName == "办公室" && lastPassword == "(stored)");
     radio.state = "joined";
     assert(tick(9000));
     swipeBack();
     tap(rows[0]);
-    tap(actions[1]);
+    tap(rows[1]);
     tap(submit);
     assert(joins == 2);
     swipeBack(); // Password editor returns to this network's actions.
     swipeBack();
     tap(rows[1]);
-    tap(actions[2]);
+    tap(rows[2]);
     assert(writes == 1 && slot == 2 && operation == "prefer");
     swipeBack();
     tap(rows[0]);
-    tap(actions[3]);
+    swipeUp();
+    tap(rows[2]);
     assert(writes == 1);
     swipeBack(); // cancel deletion
-    tap(actions[3]);
+    tap(rows[2]);
     strcpy(radio.names[0], "搬家后");
-    tap(actions[2]); // Tapping the confirmation can never delete.
+    tap(deletePrompt); // Tapping the confirmation can never delete.
     assert(confirmingDelete() && writes == 1);
     input(Event::Confirm, 0, 0, 9000); // Stale selection must not affect a different profile.
     assert(writes == 1);
     swipeBack();
     tap(rows[1]);
-    tap(actions[3]);
-    tap(actions[2]);
+    swipeUp();
+    tap(rows[2]);
+    tap(deletePrompt);
     assert(confirmingDelete() && writes == 1);
     input(Event::Confirm, 0, 0, 9000);
     assert(writes == 2 && slot == 2 && operation == "remove");
@@ -218,7 +239,7 @@ int main() {
     radio.state = "scanned";
     assert(tick(12000));
     advance(0, rows[0]);
-    advance(3, rows[0]); // fourth network, second page
+    advance(3, rows[2]); // fourth network scrolls fully into view
     advance(1, tabs[0]);
     advance(1, tabs[1]);
     advance(1, tabs[2]);
@@ -233,7 +254,7 @@ int main() {
     confirm();
     advance(1, rows[1]);
     confirm();
-    advance(3, actions[3]);
+    advance(3, rows[2]);
     confirm();
     assert(confirmingDelete());
     paint();
@@ -243,10 +264,10 @@ int main() {
     paint();
     assert(!confirmingDelete());
     confirm();
-    advance(0, actions[3]);
+    advance(0, rows[2]);
     confirm();
     input(Event::LongA, 0, 0, 14000);
-    advance(0, actions[3]);
+    advance(0, rows[2]);
     assert(!confirmingDelete() && joins == 3 && writes == 2);
     confirm();
     settings::Keys keys;

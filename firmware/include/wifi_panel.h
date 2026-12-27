@@ -7,14 +7,12 @@ namespace dial { struct Face; }
 
 namespace wifi_panel {
 using dial::Box;
-constexpr int pageSize = 3;
+constexpr int pageSize = dial::menuVisible;
 constexpr Box tabs[] = {{-110,-131,102,45,20}, {0,-131,106,45,20}, {110,-131,102,45,20}};
-constexpr Box rows[] = {{0,-63,350,74,25}, {0,18,350,74,25}, {0,99,348,74,25}};
-constexpr Box prev = {-70,168,130,50,25}, next = {70,168,130,50,25};
-constexpr Box actions[] = {{0,-72,294,66,27}, {0,1,294,66,27},
-                           {0,74,294,66,27}, {0,147,266,66,27}};
+constexpr Box prev = {-62,177,116,44,22}, next = {62,177,116,44,22};
+constexpr Box deletePrompt = {0,74,294,66,27};
 constexpr Box submit = {0,164,210,64,30};
-constexpr Box keepEditing = {0,0,284,66,30}, discardPassword = {0,84,284,66,30};
+constexpr Box keepEditing = {0,0,300,72,30}, discardPassword = {0,81,300,72,30};
 constexpr Box tools[] = {{-130,99,80,44,14}, {-44,99,82,44,14},
                          {44,99,82,44,14}, {130,99,80,44,14}};
 
@@ -127,6 +125,7 @@ bool active();
 bool editingPassword();
 bool confirmingDelete();
 bool tick(uint32_t now);
+bool scroll(uint32_t now, settings::Keys& keys, int y, bool animate);
 void input(settings::Event event, int x, int y, uint32_t now);
 void draw(dial::Face& face);
 }  // namespace wifi_panel

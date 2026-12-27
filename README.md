@@ -2,10 +2,10 @@
 
 在 466 × 466 的圆屏上同时查看五个会话。点橙色待办处理选择，或打开会话阅读最新回复、按住 B（微雪为 BOOT）说话。VibeRing 通过 2.4 GHz Wi-Fi 直连 Zenava Harness。联网和绑定都在表上完成，不需要电脑常驻程序或手机 App。
 
-**v2.3.0 正式支持两款设备。** 先核对机身型号和板型，再从 [GitHub Releases](https://github.com/Tinet-AaronAn/VibeRing/releases) 选包。两包中的 `factory.bin` 不通用，首刷会清除配置，请分目录解压并先备份。
+**本分支面向 v2.4.0，尚未发布。** 安装正式版请先核对机身型号，再从 [GitHub Releases](https://github.com/Tinet-AaronAn/VibeRing/releases) 选择已发布版本的对应包，按包内说明操作。两包中的 `factory.bin` 不通用，首刷会清除配置，请分目录解压并先备份。
 
-- **M5Stack StopWatch（16 MB）**：[首次烧录](docs/first-flash.md)用 `VibeRing-v2.3.0-factory.zip`，后续通过 Harness OTA 更新。
-- **Waveshare ESP32-S3-Touch-AMOLED-1.75C（32 MB）**：[首刷和升级](firmware/waveshare-175c.md)只用 `VibeRing-v2.3.0-waveshare-175c-usb.zip`，仅支持 USB。
+- **M5Stack StopWatch（16 MB）**：[首次烧录](docs/first-flash.md)用 `VibeRing-vX.Y.Z-factory.zip`。已有 OTA 的旧版可通过 Harness 升级。
+- **Waveshare ESP32-S3-Touch-AMOLED-1.75C（32 MB）**：[首刷和旧版迁移](firmware/waveshare-175c.md)用 `VibeRing-vX.Y.Z-waveshare-175c-usb.zip`。从 2.3.x 及更早版本需先用 USB 升级一次到 2.4.0 或更高版本，后续走微雪独立 OTA。
 
 <p align="center">
   <img src="docs/images/v2.0.4/overview.png" width="290" alt="总览：语音回复正在进行，导出会话有一项待办">
@@ -31,11 +31,11 @@
 
 ## 固件更新
 
-**微雪 1.75C：** 不检查或安装 OTA。只有已装 VibeRing、沿用前 16 MiB 分区布局且已核实活动槽为 `app0`（`0x10000`）时，才可按[微雪 USB 指南](firmware/waveshare-175c.md)写入 `application.bin` 保留 NVS。
+两款设备分别从 Harness 获取本型号的更新，不混用镜像。旧 `ota.json` 和无型号的 `VibeRing-vX.Y.Z-ota.bin` 只供旧版 StopWatch 兼容。GitHub 发布不代表 Harness 已上架。
 
-**仅 StopWatch：** `VibeRing-v2.3.0-ota.bin` 和 `ota.json` 只供 Harness 分发。GitHub 发布不代表 Harness 已上架。以下两种 OTA 方式都只适用于 StopWatch。
+**微雪旧版迁移：** 只有已装 VibeRing、沿用前 16 MiB 分区布局且核实从 `app0`（`0x10000`）启动时，才可按[微雪 USB 指南](firmware/waveshare-175c.md)写入 `application.bin` 保留 NVS。**OTA 后绝不能假定仍从 `app0` 启动。**
 
-**手动更新：** 进入「设置 → 系统」，或点设置首页底部的版本号。短按 A 切换行，长按 A 返回。选中首行后短按 B 检查，发现新版后核对版本号，长按 B 约 0.8 秒安装。检查期间会话可能短暂断开。
+**手动更新：** 在「设置 → 系统」点首行「检查更新」。发现新版后核对版本，选中首行，长按 B（微雪长按 BOOT）约 0.8 秒确认安装。检查期间会话可能短暂断开。
 
 **开机更新：** 联网校时后自动检查，有更高版本时自动下载安装。镜像写入非活动应用分区，通过长度和 SHA-256 校验后才切换启动分区。检查失败不阻止后续连接。
 
@@ -43,7 +43,8 @@
 
 ## 在手表上操作
 
-- 首页左右翻页，点会话看详情。普通详情每屏最多 7 行，拖动时文字跟手，短文轻拉后回弹。列表、审批和答题上下翻页；子页右滑返回。
+- 首页左右翻页，点会话看详情。普通详情每屏最多 7 行，拖动时文字跟手，短文轻拉后回弹。审批和答题上下翻页；子页右滑返回。
+- 设置首页点中心圆看「昨日统计」，圆外从正上方顺时针是「连接、显示、提醒、语音、系统」。两款设备的设置列表统一采用「语音」页的行尺寸；超过三行可上下跟手滑动，边缘有阻尼，松手后对齐整行。微雪「系统」保留电池、熄屏和关机项。
 - StopWatch 保留 A/B 快捷键和震动，首页长按 A 熄屏。微雪没有 A 键和震动，点屏幕选择，BOOT 相当于下文的 B，首页短按 PWR 熄屏。
 - 最近更新的 10 个会话始终保留，进行中和待办不超时。其余会话结束满 30 分钟才清理。重启或断网时可看到已缓存的简称；标为「历史」或「离线」的会话只读，不能提交操作。详见[表盘规则](docs/介绍.md#读懂表盘)。
 - 等待中的审批和普通提问分开处理。手表支持[分页选择、多选、连续答题和语音自填](docs/介绍.md#处理待办)。仅在能完整核对内容时才可在表上确认。专用权限卡片请在工作台处理。

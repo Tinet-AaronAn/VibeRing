@@ -1,5 +1,6 @@
 #include "ota.h"
 #include "ota_logic.h"
+#include "ota_target.h"
 #include "zenava_auth.h"
 
 #include <Arduino.h>
@@ -12,10 +13,6 @@
 #include <cstring>
 #include <memory>
 #include <new>
-
-#ifndef VIBERING_VERSION
-#define VIBERING_VERSION "0.0"
-#endif
 
 namespace ota {
 namespace {
@@ -96,32 +93,34 @@ struct FirmwareStream {
     char chunk[2048];
     esp_ota_handle_t handle = 0;
     mbedtls_sha256_context sha{};
-    uint32_t expectedSize = 0;
+    const Manifest& image;
+    ImageTarget target;
     uint32_t written = 0;
     int http = 0;
     bool complete = false;
     bool failed = false;
     bool handleOpen = false;
 
-    FirmwareStream() { mbedtls_sha256_init(&sha); }
+    explicit FirmwareStream(const Manifest& offered) : image(offered), target(offered.version) {
+        mbedtls_sha256_init(&sha);
+    }
     ~FirmwareStream() {
         mbedtls_sha256_free(&sha);
         if (handleOpen) esp_ota_abort(handle);
     }
 
-    bool downloadAndFlash(const Manifest& manifest) {
+    bool downloadAndFlash() {
         const esp_partition_t* next = esp_ota_get_next_update_partition(nullptr);
-        if (!next || manifest.size == 0 || manifest.size > next->size) return false;
+        if (!next || image.size == 0 || image.size > next->size) return false;
 
-        expectedSize = manifest.size;
-        if (esp_ota_begin(next, expectedSize, &handle) != ESP_OK) return false;
+        if (esp_ota_begin(next, image.size, &handle) != ESP_OK) return false;
         handleOpen = true;
         if (mbedtls_sha256_starts_ret(&sha, 0) != 0) return false;
 
         const int n = snprintf(chunk, sizeof(chunk),
             "GET %s HTTP/1.1\r\nHost: %s\r\nConnection: close\r\n"
             "Accept: application/octet-stream\r\nX-VibeRing-Version: %s\r\n\r\n",
-            manifest.path, zenava::host(), VIBERING_VERSION);
+            image.path, zenava::host(), VIBERING_VERSION);
         WiFiClientSecure tls;
         if (n <= 0 || size_t(n) >= sizeof(chunk) || !zenava::connectTls(tls)) return false;
         if (tls.write(reinterpret_cast<const uint8_t*>(chunk), n) != size_t(n)) return false;
@@ -141,7 +140,7 @@ struct FirmwareStream {
         };
         settings.on_body = [](http_parser* p, const char* bytes, size_t len) -> int {
             auto& s = *static_cast<FirmwareStream*>(p->data);
-            if (len > s.expectedSize - s.written) {
+            if (len > s.image.size - s.written || !s.target.feed(bytes, len)) {
                 s.failed = true;
                 return 1;
             }
@@ -152,7 +151,7 @@ struct FirmwareStream {
             }
             s.written += uint32_t(len);
             Guard guard;
-            flow.onProgress(s.written, s.expectedSize);
+            flow.onProgress(s.written, s.image.size);
             return 0;
         };
         settings.on_message_complete = [](http_parser* p) -> int {
@@ -186,7 +185,7 @@ struct FirmwareStream {
                 break;
             }
         }
-        if (failed || !complete || parser.status_code != 200 || written != expectedSize)
+        if (failed || !complete || parser.status_code != 200 || written != image.size || !target.valid())
             return false;
 
         unsigned char digest[32];
@@ -198,7 +197,7 @@ struct FirmwareStream {
             actualHex[i * 2 + 1] = kHex[digest[i] & 0x0f];
         }
         actualHex[64] = 0;
-        if (!equalSha256(actualHex, manifest.sha256)) return false;
+        if (!equalSha256(actualHex, image.sha256)) return false;
 
         handleOpen = false;
         if (esp_ota_end(handle) != ESP_OK) return false;
@@ -257,8 +256,8 @@ void tick() {
         if (!flow.onManifest(VIBERING_VERSION, manifest)) return;
     }
 
-    std::unique_ptr<FirmwareStream> stream(new (std::nothrow) FirmwareStream());
-    if (!stream || !stream->downloadAndFlash(manifest)) return fail(stream ? stream->http : 0);
+    std::unique_ptr<FirmwareStream> stream(new (std::nothrow) FirmwareStream(manifest));
+    if (!stream || !stream->downloadAndFlash()) return fail(stream ? stream->http : 0);
 
     {
         Guard guard;

@@ -60,12 +60,14 @@ def check_application(app, board, version):
         raise ValueError(f"{board}: application must be between 1 byte and 6 MiB")
     if f"VibeRing v{version}\0".encode() not in app:
         raise ValueError(f"{board}: version mismatch; rebuild with make firmware")
-    # Both MCUs and partition tables look identical. Require the identity
-    # emitted by USB status AND the expected presence of the OTA client.
+    # Require independently compiled USB, HTTP and embedded OTA identities.
     markers = re.findall(rb'"boardId":"([^"]+)","ota":(true|false)', app)
-    has_ota = b"/api/companions/firmware/latest" in app
-    if (board not in (STOPWATCH, WAVESHARE) or has_ota != (board == STOPWATCH)
-            or markers != [(board.encode(), b"true" if has_ota else b"false")]):
+    paths = re.findall(rb'/api/companions/firmware/([a-z0-9-]+)/latest', app)
+    target = f"VIBERING_TARGET:{board}:{version}:END".encode()
+    if (board not in (STOPWATCH, WAVESHARE) or paths != [board.encode()]
+            or b"/api/companions/firmware/latest" in app
+            or markers != [(board.encode(), b"true")]
+            or app.count(b"VIBERING_TARGET:") != 1 or target not in app):
         raise ValueError(f"{board}: board identity or OTA support mismatch")
 
 
@@ -114,14 +116,25 @@ def package(version, tag):
     write_bundle(usb, ROOT / "firmware/waveshare-175c.md",
                  {"factory.bin": ws_factory, "application.bin": ws_app})
 
-    ota = OUTPUT / f"{prefix}-ota.bin"
-    ota.write_bytes(app)
-    # Harness provides the same-origin download URL, not GitHub Releases.
+    assets = [archive, usb]
+    boards = []
+    for board, image in ((STOPWATCH, app), (WAVESHARE, ws_app)):
+        ota = OUTPUT / f"{prefix}-{board}-ota.bin"
+        ota.write_bytes(image)
+        boards.append(dict(boardId=board, version=version, file=ota.name,
+                           size=len(image), sha256=sha256(image).hexdigest()))
+        assets.append(ota)
+    index = OUTPUT / "ota-boards.json"
+    index.write_text(json.dumps({"schemaVersion": 1, "boards": boards}, indent=2) + "\n", encoding="ascii")
+    # Pre-2.4 sync jobs only understand this exact pair. Never alias Waveshare.
+    legacy = OUTPUT / f"{prefix}-ota.bin"
+    legacy.write_bytes(app)
     metadata = OUTPUT / "ota.json"
     metadata.write_text(json.dumps({
-        "version": version, "file": ota.name, "size": len(app), "sha256": sha256(app).hexdigest(),
+        "version": version, "file": legacy.name, "size": len(app), "sha256": sha256(app).hexdigest(),
     }, indent=2) + "\n", encoding="utf-8")
-    sums = "".join(checksum(path.name, path.read_bytes()) for path in (archive, usb, ota, metadata))
+    assets.extend([index, legacy, metadata])
+    sums = "".join(checksum(path.name, path.read_bytes()) for path in assets)
     (OUTPUT / "SHA256SUMS").write_text(sums, encoding="ascii")
     print(f"{OUTPUT}\n{sums}")
 

@@ -1,13 +1,15 @@
-# VibeRing v2.3.0 · 微雪 1.75C 的 USB 首刷与升级
+# VibeRing · 微雪 1.75C 的 USB 首刷、旧版迁移与 OTA
 
 仅适用于 **Waveshare ESP32-S3-Touch-AMOLED-1.75C**（32 MB Flash、8 MB OPI PSRAM、466 × 466 圆屏）。先核对机身、板上丝印和购买型号。不要用于微雪 1.75、1.8 或 M5Stack StopWatch。USB 端口名、VID/PID 和圆屏外观都不能证明板型。
 
-从 [GitHub Releases](https://github.com/Tinet-AaronAn/VibeRing/releases) 下载 `VibeRing-v2.3.0-waveshare-175c-usb.zip`，单独解压到新目录。**微雪只用 USB，不接入 Harness OTA。** 不要下载 StopWatch 的 `*-factory.zip` 或 `*-ota.bin`，不要向 Harness 上传本包。
+**本指南面向 v2.4.0（开发中，未发布）。** 微雪 2.3.x 及更早版本只支持 USB，需先用 USB 迁移一次到 2.4.0 或更高版本。已迁移的设备直接看[表端 OTA](#4-表端-ota)。**OTA 后不能假定活动槽仍是 `app0`，不要照搬第 2B 步。**
+
+首刷或迁移请等目标版本在 [GitHub Releases](https://github.com/Tinet-AaronAn/VibeRing/releases) 发布后，下载 `VibeRing-vX.Y.Z-waveshare-175c-usb.zip`，单独解压到新目录。不要使用 StopWatch 的 `*-factory.zip`，也不要用 `*-ota.bin` 首刷。
 
 包内有 `README.md`、`SHA256SUMS` 和两个镜像。完成下面的检查和备份后，**只选一种写法**：
 
 - **首次安装**：`factory.bin` 从 `0x0` 写入，替换引导程序、分区表、启动记录和应用，**清除 NVS 配置**，需重新配网和绑定。
-- **保留配置升级**：`application.bin` 只写 `0x10000`。仅限已运行 VibeRing 的 1.75C，且确认沿用原 16 MiB 布局、当前从 `app0` 启动。不能确认时停止，不要试写或改刷首刷包。
+- **保留配置迁移**：`application.bin` 只写 `0x10000`。仅限运行 USB 专用旧版 VibeRing 的 1.75C，且确认沿用原 16 MiB 布局、当前从 `app0` 启动。不能确认时停止，不要试写或改刷首刷包。
 
 ## 1. 校验与备份（两种方式都要做）
 
@@ -47,7 +49,7 @@ mkdir ws-original &&
 esp write-flash 0x0 factory.bin
 ```
 
-## 2B. 已装 VibeRing 的 USB 升级（保留 NVS）
+## 2B. 从 USB 专用旧版迁移（保留 NVS）
 
 先确认本机能正常启动旧版 VibeRing，且确为 1.75C。用第 1 步从本机读出的备份，对比包内首刷镜像的分区表（`0x8000`）和初始 `app0` 启动记录（`otadata`，`0xe000`）。本布局只有两个应用槽：`app0` 在 `0x10000`，`app1` 在 `0x650000`，各 `0x640000` 字节。
 
@@ -83,7 +85,13 @@ esp write-flash 0x10000 application.bin
 
 写入和校验期间不要断电、拔线或按键。校验通过并重启后，长按表盘中心约 0.8 秒，在设置首页核对版本。首刷后进入「连接 → Wi-Fi 管理」，连上能访问 Zenava Harness 的 2.4 GHz 网络，在「连接」申请配对码，在工作台「设置 → Zenava → 伴随设备 → 添加设备」完成绑定。升级后先核对原网络和绑定状态。
 
-微雪没有 A 键和震动，BOOT 相当于 B。首页左右翻页，子页右滑返回，列表上下翻页；普通详情可拖动阅读，按住 BOOT 说话。审批和答题核对后需重新长按 BOOT 约 0.8 秒确认。首页短按 PWR 熄屏；也可在「系统」点熄屏，或选关机再长按 BOOT。接 USB 时关机表现可能不同。
+微雪没有 A 键和震动，BOOT 相当于 B。首页左右翻页，子页右滑返回；普通详情可拖动阅读，按住 BOOT 说话。审批和答题核对后需重新长按 BOOT 约 0.8 秒确认。
+
+设置首页点中心圆看「昨日统计」，圆外五区是「连接、显示、提醒、语音、系统」。设置行与「语音」页同尺寸，超过三行可上下拖动，边缘有阻尼，松手对齐整行。首页短按 PWR 熄屏；「系统」向上滑可查看电池、点「熄屏」或选「关机」再长按 BOOT。接 USB 时关机表现可能不同。
+
+## 4. 表端 OTA
+
+2.4.0 起只从 Harness 的 `waveshare-175c` 通道更新。GitHub 发布不代表 Harness 已上架。在「设置 → 系统」点首行「检查更新」，核对新版本后选中首行，**长按 BOOT 约 0.8 秒确认安装**。开机联网校时后也会自动检查并安装更高版本。安装时保持供电和联网，自动重启后核对版本、网络和绑定。不要使用旧版 StopWatch 的无型号镜像。
 
 ## 恢复原系统
 

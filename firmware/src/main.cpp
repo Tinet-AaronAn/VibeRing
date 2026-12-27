@@ -19,6 +19,7 @@
 #include "ota.h"
 #include "photo.h"
 #include "photo_render.h"
+#include "photo_sync.h"
 #include "settings.h"
 #include "sound_events.h"
 #include "transport.h"
@@ -81,9 +82,7 @@ constexpr uint32_t dimTimes[] = {motion::idleMs, 30000, 60000};
 uint8_t values[Options] = {1, 0, settings::defaultOffTime, 1, 1, 0, 1, settings::defaultBuzzTime,
                            sound::Full, sound::defaultVolume, 1, 0, 0};
 photo::Splash wakeSplash;
-bool photoNeeded = false;  // welcome advertised a photo for this connection
-bool photoSyncing = false;
-uint32_t photoSyncOffset = 0;
+photo::Sync photoSync;
 int choices(int option) {
   if (option == ScreenOff) return settings::offChoices;
   if (option == BuzzTime) return settings::buzzChoices;
@@ -233,9 +232,7 @@ void finish(const char* message, Cue cue = Cue::Failed) {
 
 void invalidate() {
   const bool uncertain = receipt.pending() || dictation::directPending();
-  photo::uploadAbort();
-  photoNeeded = false;
-  photoSyncing = false;
+  photoSync.reset();
   dictation::leaveSession();
   if (session.synced && session.caps.preview) resuming = true;
   session = {};
@@ -700,25 +697,13 @@ String optionValue(int i) {
   return values[i] ? "开" : "关";
 }
 
-String summary() {
-  switch (menu.section) {
-    case settings::Connection: return linkState();
-    case settings::Display: return "亮度 " + optionValue(Brightness);
-    case settings::Alerts: return "声音 " + optionValue(SoundMode) +
-        (waveshare ? "" : values[Vibration] ? " · 有震动" : " · 无震动");
-    case settings::Voice: return optionValue(ToggleRecord) + " · " + optionValue(VoiceDuration);
-    case settings::Yesterday: return "昨日统计";
-    default: return waveshare ? "电源与诊断" : "更新与诊断";
-  }
-}
-
 String updateLabel(const ota::Status& update) {
   using ota::State;
   if (!transportWifi() && !update.installing()) return "需连接 Wi-Fi";
   switch (update.state) {
     case State::Pending: return "等待检查";
     case State::Checking: return "检查中";
-    case State::Available: return "长按 B 安装";
+    case State::Available: return waveshare ? "长按 BOOT 安装" : "长按 B 安装";
     case State::InstallPending: return "准备安装";
     case State::Downloading: return String(update.progress) + "%";
     case State::UpToDate: return "已是最新";
@@ -731,37 +716,36 @@ String updateLabel(const ota::Status& update) {
 }
 
 void drawSystem() {
-#ifdef VIBERING_WS175C
-  const bool offer = false;
-  label("电源与诊断", 0, -150, cyan, large);
-  face.text(menuError ? menuError : "1.75C  v" VIBERING_VERSION " · 仅 USB 更新",
-            0, -107, menuError ? orange : muted, 316, 17);
-  const char* names[] = {"Wi-Fi", "链路", "电池", "熄屏", "关机"};
-  const String values[] = {transportWifi() ? "已连接" : String("未连接 ") + transportReason(),
-      linkState(), battery.percent == -2 ? String("仅 USB") : battery.percent < 0 ? String("未知") :
-      String(battery.percent) + (battery.charging ? "% 充电" : "%"),
-      "立即熄屏", menu.row == 4 ? "长按 BOOT" : "点此选择"};
-#else
   const auto update = ota::status();
   const bool offer = update.state == ota::State::Available;
   label("更新与诊断", 0, -150, cyan, large);
-  if (menuError) label(menuError, 0, -107, orange);
-  else if (update.installing()) label("更新中，请勿关机", 0, -107, orange);
+  if (update.installing()) label("更新中，请勿关机", 0, -107, orange);
+  else if (menuError) label(menuError, 0, -107, orange);
   else if (offer) face.text((String("新版本 v") + update.version).c_str(), 0, -107, green, 316, 17);
+  else if (waveshare) face.text(menu.onUpdate() ? "1.75C  v" VIBERING_VERSION "  BOOT 检查" :
+                                                  "1.75C  v" VIBERING_VERSION, 0, -107, muted, 300, 17);
   else face.text(menu.onUpdate() ? "v" VIBERING_VERSION "  A 切换  长按 A 返回  B 检查" :
                                    "v" VIBERING_VERSION "  A 切换  长按 A 返回", 0, -107, muted, 316, 17);
-  const char* names[] = {offer ? "安装更新" : update.installing() ? "正在更新" : "检查更新",
-                         "Wi-Fi", "原因码", "链路"};
+  const char* action = offer ? "安装更新" : update.installing() ? "正在更新" : "检查更新";
+#ifdef VIBERING_WS175C
+  const char* names[] = {action, "Wi-Fi", "链路", "电池", "熄屏", "关机"};
+  const String values[] = {updateLabel(update), transportWifi() ? "已连接" : String("未连接 ") + transportReason(),
+      linkState(), battery.percent == -2 ? String("仅 USB") : battery.percent < 0 ? String("未知") :
+      String(battery.percent) + (battery.charging ? "% 充电" : "%"),
+      "立即熄屏", menu.onShutdown() ? "长按 BOOT" : "点此选择"};
+#else
+  const char* names[] = {action, "Wi-Fi", "原因码", "链路"};
   const String values[] = {updateLabel(update), transportWifi() ? "已连接" : "未连接",
                            String(transportReason()), linkState()};
 #endif
+  face.beginMenuRows(menu.rows(), menu.list.pixel());
   for (int i = 0; i < menu.rows(); ++i) {
-    const auto row = dial::menuRow(menu.rows(), i);
-    const bool active = i == menu.row;
-    face.box(row, active ? 0x0947 : panel, active ? cyan : 0x2147);
-    label(names[i], -65, row.y, white, large);
-    face.text(values[i].c_str(), 68, row.y, i == settings::updateRow && offer ? green : cyan, 136, 17);
+    const auto row = dial::menuRow(i, menu.list.pixel());
+    if (!dial::menuVisibleRow(row)) continue;
+    face.menuSetting(row, i == menu.row, names[i], values[i].c_str(),
+                     i == settings::updateRow && offer ? green : cyan);
   }
+  face.endMenuRows();
   face.text("右滑返回", 0, 166, muted, 150, 17);
 }
 
@@ -792,7 +776,7 @@ const char* dailyMessage() {
 void drawMenu() {
   if (wifi_panel::active()) return wifi_panel::draw(face);
   if (!menu.inside) {
-    face.settingsHub(menu.section, summary().c_str(), "VibeRing v" VIBERING_VERSION);
+    face.settingsHub(menu.section, "VibeRing v" VIBERING_VERSION);
     return;
   }
   face.menuRing(menu.section);
@@ -805,7 +789,7 @@ void drawMenu() {
     const bool restricted = transportWifi() && transportRestricted();
     face.connectionPage(status, menu.row, transportConfigured(), zenava::bound(),
                         revokeConfirm, zenava::code().c_str(), zenava::status().c_str(), menuError,
-                        restricted ? status.detail : network);
+                        restricted ? status.detail : network, menu.list.pixel());
     return;
   }
   if (menu.section == settings::Diagnostics) return drawSystem();
@@ -821,9 +805,10 @@ void drawMenu() {
     label(waveshare ? "按 BOOT 两秒启动，短按结束" : "按 B 两秒启动，短按结束", 0, -107, muted);
   else if (menu.onPreview()) label(waveshare ? "长按 BOOT 切换消息范围" : "B 试听  长按 B 切换消息范围", 0, -107, muted);
   else label(waveshare ? "点按修改" : "A 切换  B 修改", 0, -107, muted);
+  face.beginMenuRows(menu.rows(), menu.list.pixel());
   for (int i = 0; i < menu.rows(); ++i) {
-    const auto row = dial::menuRow(menu.rows(), i);
-    const bool active = i == menu.row;
+    const auto row = dial::menuRow(i, menu.list.pixel());
+    if (!dial::menuVisibleRow(row)) continue;
     const char* title;
     String value;
     if (menu.section == settings::Alerts && i == menu.rows()-1) {
@@ -833,10 +818,9 @@ void drawMenu() {
       title = options[menuOption(i)];
       value = optionValue(menuOption(i));
     }
-    face.box(row, active ? 0x0947 : panel, active ? cyan : 0x2147);
-    label(title, -61, row.y, white, large);
-    label(value, 76, row.y, cyan);
+    face.menuSetting(row, i == menu.row, title, value.c_str());
   }
+  face.endMenuRows();
   face.text("右滑返回", 0, 166, muted, 150, 17);
 }
 
@@ -994,10 +978,6 @@ void render(uint32_t now) {
   dirty = false;
 }
 
-int sector(int x, int y) {
-  return int((atan2f(x, -y)*RAD_TO_DEG + 396)/72) % pageSize;
-}
-
 void tap(int x, int y) {
   if (!detail) {
     if (dial::pending.contains(x, y)) {
@@ -1006,7 +986,7 @@ void tap(int x, int y) {
       for (int i = 0; i < int(session.tasks.size()); ++i)
         if (session.tasks[i].waiting()) return moveTo(deck.positionOfLive(i), true);
     }
-    int target = x*x+y*y < 116*116 ? focus : sector(x, y);
+    int target = x*x+y*y < 116*116 ? focus : dial::sector(x, y);
     for (int i = 0; i < pageSize; ++i) {
       if (dial::tiles[i].contains(x, y)) target = i;
     }
@@ -1021,7 +1001,8 @@ void tap(int x, int y) {
 void updateFirmware(bool confirmed) {
   if (!transportWifi()) menuError = "请先连接 Wi-Fi";
   else if (receipt.pending() || dictation::directPending()) menuError = "请等待回执";
-  else if (!confirmed && ota::status().state == ota::State::Available) menuError = "请长按 B 安装";
+  else if (!confirmed && ota::status().state == ota::State::Available)
+    menuError = waveshare ? "请长按 BOOT 安装" : "请长按 B 安装";
   else if (!(confirmed ? ota::requestInstall() : ota::requestCheck())) menuError = "暂时无法更新";
 }
 
@@ -1039,13 +1020,13 @@ void sleepDial();
 
 void activateRow() {
   if (menu.onSystem()) {
+    if (ota::status().installing()) return;
+    if (menu.onUpdate()) updateFirmware(false);
 #ifdef VIBERING_WS175C
-    if (menu.row == 3) {
+    else if (menu.row == settings::sleepRow) {
       menu = {};
       sleepDial();
     }
-#else
-    if (menu.onUpdate()) updateFirmware(false);
 #endif
   } else if (menu.onPreview()) {
     if (!waveshare) testPulse.start(millis(), values[Vibration], values[BuzzTime]);
@@ -1113,9 +1094,10 @@ void menuInput(settings::Event event, int x, int y) {
     return;
   }
 #ifdef VIBERING_WS175C
-  if (menu.onSystem() && menu.row == 4 && event == Event::Confirm) {
+  if (menu.onShutdown() && event == Event::Confirm) {
     if (!ws::hasPower()) menuError = "未检测到电源芯片";
-    else if (receipt.pending() || dictation::active()) menuError = "请先完成当前操作";
+    else if (receipt.pending() || dictation::active() || ota::status().installing())
+      menuError = "请先完成当前操作";
     else {
       shuttingDown = true;
       sound::farewell(millis());
@@ -1123,36 +1105,19 @@ void menuInput(settings::Event event, int x, int y) {
     return;
   }
 #endif
-  if (!waveshare && menu.onUpdate() && event == Event::Confirm) updateFirmware(true);
+  if (menu.onUpdate() && event == Event::Confirm) updateFirmware(true);
   else if (event == Event::ClickB) {
     if (menu.inside) activateRow();
     else enterSection();
   } else if (event == Event::Tap) {
     if (!menu.inside) {
-      if (dial::hubDaily.contains(x, y)) {
-        menu.section = settings::Yesterday;
-        enterSection();
-      } else if (dial::hubVersion.contains(x, y)) {
-        menu.section = settings::Diagnostics;
-        enterSection();
-      } else if (x*x+y*y > 91*91) {
-        menu.section = sector(x, y);
-        enterSection();
-      } else if (y < 30) enterSection();
-    } else if (menu.section == settings::Connection) {
-      for (int i = 0; i < menu.rows(); ++i) {
-        if (!dial::connectionControls[i].contains(x, y)) continue;
-        menu.row = i;
-        activateRow();
-        break;
-      }
-    } else if (abs(x) <= 150) {
-      for (int i = 0; i < menu.rows(); ++i) {
-        if (!dial::menuRow(menu.rows(), i).contains(x, y)) continue;
-        menu.row = i;
-        activateRow();
-        break;
-      }
+      menu.section = settings::hubSection(x, y);
+      enterSection();
+    } else {
+      const int row = dial::menuHit(menu.rows(), menu.list.pixel(), x, y);
+      if (row < 0) return;
+      menu.row = row;
+      activateRow();
     }
   } else menu.navigate(event);
   if (!menu.open) moveTo(indexOf(focus), false);
@@ -1174,11 +1139,7 @@ void menuAction(settings::Event event, int x, int y) {
     sound::play((menu.inside ? menu.row : menu.section) == 0 ? Cue::Wrap : Cue::Step);
   else if (old.inside && (event == Event::ClickB || event == Event::Tap)) {
     if (menu.section == settings::Alerts && (waveshare || menu.row != 0)) return; // preview or mute
-    if (event == Event::Tap && !menu.onDaily()) {
-      const auto box = menu.section == settings::Connection ? dial::connectionControls[menu.row] :
-                       dial::menuRow(menu.rows(), menu.row);
-      if (!box.contains(x, y)) return;
-    }
+    if (event == Event::Tap && dial::menuHit(menu.rows(), menu.list.pixel(), x, y) != menu.row) return;
     if (!menu.onDaily()) sound::play(Cue::Step);
   }
 }
@@ -1279,7 +1240,8 @@ void input(uint32_t now) {
     keys.drain();
     pick = -1;
     revokeConfirm = false;
-    if (waveshare && menu.onSystem()) menu.row = 0;
+    menu.list.stop();
+    if (waveshare && menu.onSystem()) menu.enter();
     // Blank the old frame before sleep so waking cannot flash stale task text.
     lcd.fillScreen(0);
     lcd.sleep();
@@ -1339,7 +1301,7 @@ void input(uint32_t now) {
   const bool confirming = keys.confirming(), recordingHold = keys.recordingHold(), center = keys.centerHold();
   const bool charging = confirming || keys.chording() || center;
   const float previous = charging ? keys.progress() : 0.f;
-  const bool systemConfirm = waveshare ? (menu.onSystem() && menu.row == 4) :
+  const bool systemConfirm = (menu.onShutdown() && !ota::status().installing()) ||
       (menu.onUpdate() && ota::status().state == ota::State::Available);
   const Event event = dictation::protectedInput()
       ? dictation::gesture(keys, now, a, b, touched, touch.x-cx, touch.y-cy)
@@ -1354,6 +1316,12 @@ void input(uint32_t now) {
            event != Event::ClickB) sound::play(Cue::Cancel);
   dirty |= confirming != keys.confirming() || recordingHold != keys.recordingHold() ||
            center != keys.centerHold();
+  if (menu.open && menu.inside && !menu.onDaily() && !revokeConfirm && !wakeSplash.showing(now)) {
+    if (wifi_panel::active()) dirty |= wifi_panel::scroll(now, keys, touch.y-cy, values[Animation]);
+    else dirty |= menu.list.update(now, keys, touch.y-cy, menu.rows(), menu.row, values[Animation]);
+    // The finger already moved the list; release must not navigate or act again.
+    if (event == Event::Older || event == Event::Newer) return;
+  }
   if (historyOpen() && !dictation::active() && !wakeSplash.showing(now) &&
       (keys.idle() || keys.touching())) {
     const bool wasBottom = reader.bottom();
@@ -1584,31 +1552,13 @@ void onCompanionScopeReset() {
   clearHome();
 }
 
-void abortPhotoSync() {
-  photo::uploadAbort();
-  photoSyncing = false;
-}
-
 void requestPhotoChunk() {
+  const unsigned offset = photo::uploadReceived();
   char request[128];
   snprintf(request, sizeof(request),
            "{\"type\":\"photo.get\",\"id\":\"photo-%u\",\"offset\":%u}",
-           unsigned(photoSyncOffset), unsigned(photoSyncOffset));
-  if (!transportSend(request)) abortPhotoSync();
-}
-
-void startPhotoSync() {
-  // transportSend() requires the current connection to have delivered its
-  // first snapshot. Synchronise after that snapshot, never inside welcome.
-  if (!photoNeeded || photoSyncing || !available()) return;
-  if (!session.photoRev || session.photoRev == photo::activeCrc()) {
-    photoNeeded = false;
-    return;
-  }
-  if (!photo::uploadBegin(photo::payloadSize, session.photoRev)) return;
-  photoSyncing = true;
-  photoSyncOffset = 0;
-  requestPhotoChunk();
+           offset, offset);
+  if (!transportSend(request)) photoSync.abort();
 }
 
 bool onCompanionMessage(const String& text) {
@@ -1620,40 +1570,19 @@ bool onCompanionMessage(const String& text) {
       invalidate();
       const bool ok = session.welcome(root);
       if (!session.caps.preview) clearHome();
-      photoNeeded = ok && session.photoRev != 0;
+      if (ok && root["photoRev"].is<uint32_t>()) photoSync.offer(session.photoRev);
       return ok;
     }
-    if (type == "photo.chunk") {
-      if (!photoSyncing || !photo::uploadActive() || !root["offset"].is<uint32_t>() ||
-          !root["data"].is<const char*>()) {
-        abortPhotoSync();
-        return true;
-      }
-      const char* data = root["data"].as<const char*>();
-      if (!photo::uploadBase64(root["offset"].as<uint32_t>(), data, strlen(data))) {
-        abortPhotoSync();
-        return true;
-      }
-      if (photo::uploadReceived() == photo::payloadSize) {
-        const bool saved = photo::uploadCommit();
-        photoSyncing = false;
-        photoNeeded = !saved;
-        dirty = true;
-      } else {
-        photoSyncOffset = photo::uploadReceived();
-        requestPhotoChunk();
-      }
-      return true;
-    }
-    if (type == "photo.error") {
-      abortPhotoSync();
-      photoNeeded = false;
+    if (photo::isReply(session.synced, root["type"])) {
+      const auto result = photoSync.receive(root);
+      if (result == photo::Sync::More) requestPhotoChunk();
+      if (result == photo::Sync::Saved) dirty = true;
       return true;
     }
     if (type == "ack" && available()) receiveAck(root);
     if (type != "snapshot") return true;
     if (snapshot(root)) {
-      startPhotoSync();  // A snapshot marks this connection online; resume/start here.
+      if (photoSync.start(available())) requestPhotoChunk();
       return true;
     }
   }
@@ -1762,9 +1691,9 @@ void loop() {
     // replace the closing phrase. A boot-time OTA may have begun meanwhile.
     if (sound::farewellFinished(now)) {
 #ifdef VIBERING_WS175C
-      if (ws::powerOff()) delay(300);
-      menu.row = 0;
-      menuError = "未断电，请检查供电";
+      if (!ota::status().installing() && ws::powerOff()) delay(300);
+      menu.enter();
+      menuError = ota::status().installing() ? "更新中，请勿关机" : "未断电，请检查供电";
 #else
       if (!ota::status().installing()) M5.Power.M5pm1.powerOff();
 #endif

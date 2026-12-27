@@ -498,12 +498,68 @@ int main() {
     w.sample(810, B, Event::Cancel);
     w.sample(1, Released);
 
-    // Entering System focuses the OTA row. A must still cycle all four rows;
+    // Entering System focuses the OTA row. A must still cycle all rows;
     // a held A returns once, without advancing the hub on release.
+#ifdef VIBERING_WS175C
+    constexpr int systemRows = 6, alertRows = 3;
+#else
+    constexpr int systemRows = 4, alertRows = 4;
+#endif
     settings::Menu systemMenu;
     systemMenu.open = true;
     systemMenu.section = settings::Diagnostics;
     systemMenu.enter();
+    {
+        settings::Menu display;
+        display.open = true;
+        display.section = settings::Display;
+        display.enter();
+        Watch finger;
+        const auto sample = [&](int input, int y, Event event = Event::None, int x = 0, bool animate = true) {
+            finger.sample(20, input, event, x, y);
+            display.list.update(finger.now, finger.keys, y, display.rows(), display.row, animate);
+            return display.list.pixel();
+        };
+        sample(Released, 0);
+        sample(Touch, 60);
+        assert(sample(Touch, 21) == 39);
+        assert(sample(Touch, -65) == 125);
+        assert(sample(Touch, -65, Event::None, 130) == 125); // side tail doesn't navigate
+        assert(sample(Released, 0, Event::Newer) == 125);
+        assert(display.row == 2 && display.list.moving());
+        for (int i = 0; i < 9; ++i) sample(Released, 0);
+        const int end = 2*dial::menuPitch;
+        assert(!display.list.moving() && display.list.pixel() == end);
+        assert(dial::menuHit(display.rows(), end, 0, 114) == 4);
+        sample(Touch, 70);
+        const int pull = sample(Touch, -110);
+        assert(pull > end && pull < end+30);
+        sample(Released, 0, Event::Newer);
+        assert(sample(Released, 0) < pull && display.list.pixel() > end);
+        sample(Touch, 114);  // Catching a bounce on a button must not activate it.
+        sample(Released, 0);
+        assert(display.list.pixel() == end);
+        sample(Touch, 0);
+        sample(Touch, 0, Event::None, 80);
+        sample(Released, 0, Event::LongA);
+        assert(display.list.pixel() == end);
+        display.enter();
+        sample(Touch, 0);
+        assert(sample(Touch, 160) < 0);
+        sample(Released, 0, Event::Older);
+        for (int i = 0; i < 9; ++i) sample(Released, 0);
+        assert(!display.list.moving() && display.list.pixel() == 0);
+        sample(Touch, 0);
+        assert(sample(Touch, -130, Event::None, 0, false) == 130);
+        assert(sample(Released, 0, Event::Newer, 0, false) == end);
+        display.section = settings::Voice;
+        display.enter();
+        sample(Touch, 0);
+        assert(sample(Touch, -130) > 0);
+        sample(Released, 0, Event::Newer);
+        for (int i = 0; i < 9; ++i) sample(Released, 0);
+        assert(display.list.pixel() == 0 && !display.list.moving());
+    }
     settings::Keys systemKeys;
     uint32_t systemTime = 0;
     auto pressA = [&](bool pressed) {
@@ -511,11 +567,11 @@ int main() {
         systemMenu.navigate(systemKeys.poll(systemTime, pressed, false, false, false, false));
     };
     pressA(false);
-    for (int row : {1, 2, 3, 0}) {
+    for (int row = 1; row <= systemRows; ++row) {
         pressA(true);
         pressA(false);
-        assert(systemMenu.onSystem() && systemMenu.row == row);
-        assert(systemMenu.onUpdate() == (row == settings::updateRow));
+        assert(systemMenu.onSystem() && systemMenu.row == row%systemRows);
+        assert(systemMenu.onUpdate() == (row%systemRows == settings::updateRow));
     }
     for (int i = 0; i < 7; ++i) pressA(true);
     pressA(false);
@@ -528,17 +584,19 @@ int main() {
         assert(!menu.onDaily());
         menu.enter();
         assert(menu.onDaily() == (i == settings::Yesterday));
-        assert(menu.row == 0 && menu.rows() >= 1 && menu.rows() <= 5);
+        assert(menu.row == 0 && menu.rows() >= 1 && menu.rows() <= 6);
         if (i == settings::Connection) assert(menu.rows() == settings::wifiRow + 1);
         if (i == settings::Display) assert(menu.rows() == 5);
-        if (i == settings::Alerts) assert(menu.rows() == 4);
-        if (i == settings::Diagnostics) assert(menu.rows() == 4 && menu.onUpdate());
+        if (i == settings::Alerts) assert(menu.rows() == alertRows);
+        if (i == settings::Diagnostics) assert(menu.rows() == systemRows && menu.onUpdate());
         for (int j = 0; j < menu.rows(); ++j) {
             assert(menu.row == j);
             assert(menu.onUpdate() == (i == settings::Diagnostics && j == settings::updateRow));
+            const auto b = dial::menuRow(j, menu.list.pixel());
+            assert(b.y-b.h/2 >= dial::menuTop && b.y+b.h/2 <= dial::menuBottom);
             menu.next();
         }
-        assert(menu.row == 0);
+        assert(menu.row == 0 && menu.list.pixel() == 0);
         menu.back();
         assert(!menu.inside && menu.open && !menu.onUpdate());
         menu.next();

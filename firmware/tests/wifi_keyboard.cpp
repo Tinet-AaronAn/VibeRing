@@ -16,10 +16,9 @@ static void checkButtons(const std::vector<Box>& controls) {
 }
 
 int main() {
-    checkButtons({tabs[0], tabs[1], tabs[2], rows[0], rows[1], rows[2], prev, next});
-    checkButtons({actions[0], actions[1], actions[2], actions[3]});
+    checkButtons({tabs[0], tabs[1], tabs[2], dial::menuRow(0), dial::menuRow(1), dial::menuRow(2), prev, next});
     checkButtons({keepEditing, discardPassword});
-    assert(rows[2].h >= 74 && actions[3].h >= 66 && submit.w >= 210);
+    assert(keepEditing.h == 72 && discardPassword.h == 72 && submit.w >= 210);
     Keyboard keyboard;
     assert(keyboard.tap(-74, 132) == Keyboard::Result::Stay);
     keyboard.clear();

@@ -1,16 +1,16 @@
-# VibeRing v2.3.0 · M5Stack StopWatch 首次烧录
+# VibeRing · M5Stack StopWatch 首次烧录
 
 适用于 **M5Stack StopWatch（ESP32-S3、16 MB Flash、8 MB PSRAM、466 × 466 圆屏）**。电脑需要一根支持数据传输的 USB-C 线和 [uv](https://docs.astral.sh/uv/getting-started/installation/)。烧录不需要安装 PlatformIO 或自行编译。
 
 **先核对机身型号和板型，不能只看圆屏、串口或 USB VID/PID。** 微雪 ESP32-S3-Touch-AMOLED-1.75C（32 MB）请停止，改用[微雪 USB 独立指南](https://github.com/Tinet-AaronAn/VibeRing/blob/HEAD/firmware/waveshare-175c.md)及对应包。两款包内都叫 `factory.bin`，不要解压到同一目录。
 
 - 原厂系统或从未安装过 VibeRing：按下文用 USB 首刷。首刷会覆盖引导程序、分区表、启动记录和 NVS，原有配置会丢失。
-- 已能进入 VibeRing：长按首页中心约 0.8 秒（旧版可按 A+B）进入「设置 → 系统」，选中首行后短按 B 检查，核对版本后长按 B 约 0.8 秒安装。正常 OTA 保留配置。**2.1.0 及更早版本即使显示「USB 初始化」，也表示固件已经在运行**，请按对应版本说明处理。
+- 已能进入 VibeRing：长按首页中心约 0.8 秒（旧版可按 A+B）进入「设置 → 系统」，选中首行后短按 B 检查，核对版本后长按 B 约 0.8 秒安装。正常 OTA 保留配置。旧版无型号 OTA 通道仅兼容 StopWatch，2.4.0 起改用 `m5stack-stopwatch` 通道。**2.1.0 及更早版本即使显示「USB 初始化」，也表示固件已经在运行**，请按对应版本说明处理。
 - 已初始化但无法 OTA：不要用首刷包。先检查网络和 Harness 是否已发布更高版本，再按[开发调试说明](https://github.com/Tinet-AaronAn/VibeRing/blob/HEAD/firmware/README.md#首次烧录与开发调试)核对活动分区。OTA 后启动地址不一定是 `0x10000`。
 
 ## 1. 下载并校验首刷包
 
-打开 [GitHub Releases](https://github.com/Tinet-AaronAn/VibeRing/releases)，在对应版本的 **Assets** 里下载 `VibeRing-v2.3.0-factory.zip`。如果没有正式版或缺少首刷包，先停止，向维护者确认。不要把 `Source code`、`*-ota.bin` 或 ZIP 本身写进手表。
+本分支面向 v2.4.0（未发布）。打开 [GitHub Releases](https://github.com/Tinet-AaronAn/VibeRing/releases)，在已发布版本的 **Assets** 里下载 `VibeRing-vX.Y.Z-factory.zip`。如果没有正式版或缺少首刷包，先停止，向维护者确认。不要把 `Source code`、`*-ota.bin` 或 ZIP 本身写进手表。
 
 解压到一个新目录，在该目录打开终端或 PowerShell。应能看到 `factory.bin`、`SHA256SUMS` 和 `README.md`。以下命令均在这个目录执行，直到第 4 步。
 
@@ -77,7 +77,7 @@ uvx --from esptool==5.7.0 esptool --chip esp32s3 -p "$PORT" write-flash 0x0 fact
 1. 长按表盘中心或按住 A+B 约 0.8 秒，进入「连接 → Wi-Fi 管理」，连接能访问 Zenava Harness 的 2.4 GHz 网络。
 2. 在「连接」页申请配对码，在工作台「设置 → Zenava → 伴随设备 → 添加设备」输入短码。表上显示「已绑定」「Zenava 在线」后即可拔线使用。
 
-想用电脑整理网络或设置照片时，可使用 [USB 桌面工具](https://github.com/Tinet-AaronAn/VibeRing/blob/HEAD/docs/desktop-install.md)。v2.3.0 在表上自行初始化后可直接使用，无需解绑。
+想用电脑整理网络或设置照片时，可使用 [USB 桌面工具](https://github.com/Tinet-AaronAn/VibeRing/blob/HEAD/docs/desktop-install.md)。2.1.6 起在表上自行初始化后可直接使用，无需解绑。
 
 ## 遇到问题
 

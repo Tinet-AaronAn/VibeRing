@@ -1,16 +1,18 @@
 #pragma once
 
+#include "board_identity.h"
 #include "ota.h"
 #include "zenava_auth_logic.h"
 
 #include <ArduinoJson.h>
 #include <stdint.h>
+#include <stdio.h>
 #include <string.h>
 
 namespace ota {
 namespace logic {
 
-constexpr char kManifestPath[] = "/api/companions/firmware/latest";
+constexpr char kManifestPath[] = "/api/companions/firmware/" VIBERING_BOARD_ID "/latest";
 constexpr size_t kVersionSize = sizeof(Status::version);
 constexpr size_t kPathSize = 256;
 constexpr size_t kSha256HexSize = 65;  // 64 hex chars + NUL
@@ -28,6 +30,7 @@ inline bool parseVersion(const char* text, Version& out) {
     const char* p = text;
     while (*p) {
         if (out.count >= 4 || *p < '0' || *p > '9') return false;
+        if (*p == '0' && p[1] >= '0' && p[1] <= '9') return false;
         uint32_t value = 0;
         while (*p >= '0' && *p <= '9') {
             const uint32_t digit = static_cast<uint32_t>(*p++ - '0');
@@ -82,16 +85,15 @@ inline bool equalSha256(const char* a, const char* b) {
     return diff == 0;
 }
 
-// Accept only same-origin HTTPS URLs on zenava::auth::kHost or relative paths.
-// Reject protocol-relative URLs, control characters, whitespace, and fragments.
-inline bool extractSameOriginPath(const char* url, char (&out)[kPathSize]) {
+// Accept only the canonical path for this build and release, optionally
+// qualified with the same HTTPS origin. Never send a server-supplied path.
+inline bool firmwarePath(const char* url, const char* version, char (&out)[kPathSize]) {
     out[0] = 0;
-    if (!url || !*url) return false;
-    const char* path = nullptr;
-    if (url[0] == '/') {
-        if (url[1] == '/') return false;
-        path = url;
-    } else {
+    Version parsed{};
+    if (!url || !parseVersion(version, parsed) || parsed.count != 3 ||
+        strlen(version) >= kVersionSize) return false;
+    const char* path = url;
+    if (*url != '/') {
         const size_t hostLen = sizeof(zenava::auth::kHost) - 1;
         if (strncmp(url, "https://", 8) != 0 ||
             strncmp(url + 8, zenava::auth::kHost, hostLen) != 0)
@@ -101,14 +103,9 @@ inline bool extractSameOriginPath(const char* url, char (&out)[kPathSize]) {
         else if (*suffix == '/') path = suffix;
         else return false;
     }
-    const size_t len = strlen(path);
-    if (len < 2 || len >= kPathSize) return false;
-    for (size_t i = 0; i < len; ++i) {
-        const unsigned char c = static_cast<unsigned char>(path[i]);
-        if (c <= 0x20 || c >= 0x7f || c == '#') return false;
-    }
-    memcpy(out, path, len + 1);
-    return true;
+    const int n = snprintf(out, sizeof(out),
+        "/firmware/" VIBERING_BOARD_ID "/VibeRing-v%s-" VIBERING_BOARD_ID "-ota.bin", version);
+    return n > 0 && size_t(n) < sizeof(out) && strcmp(path, out) == 0;
 }
 
 struct Manifest {
@@ -146,7 +143,9 @@ inline bool parseManifest(const char* data, size_t len, Manifest& out) {
         const JsonString s = item.value().as<JsonString>();
         if (s.size() != strlen(s.c_str())) return false;
     }
-    if (!doc["version"].is<const char*>() ||
+    if (!doc["boardId"].is<const char*>() ||
+        strcmp(doc["boardId"].as<const char*>(), VIBERING_BOARD_ID) != 0 ||
+        !doc["version"].is<const char*>() ||
         !doc["url"].is<const char*>() ||
         !doc["sha256"].is<const char*>() ||
         !doc["size"].is<uint32_t>())
@@ -157,9 +156,7 @@ inline bool parseManifest(const char* data, size_t len, Manifest& out) {
     const char* sha = doc["sha256"].as<const char*>();
     const uint32_t size = doc["size"].as<uint32_t>();
 
-    Version parsed{};
-    if (!parseVersion(ver, parsed) || strlen(ver) >= kVersionSize) return false;
-    if (!extractSameOriginPath(url, out.path)) return false;
+    if (!firmwarePath(url, ver, out.path)) return false;
     if (!validSha256(sha)) return false;
     if (size == 0 || size > kMaxFirmwareSize) return false;
 

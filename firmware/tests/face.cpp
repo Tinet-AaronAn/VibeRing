@@ -183,6 +183,44 @@ int main(int argc, char** argv) {
       }
       assert(pixel(-96, -70) && pixel(96, -70));
     }
+    frame.fillScreen(0);
+    face.settingsHub(settings::Yesterday, "VibeRing v2.0.4");
+    for (int sign : {-1, 1}) {
+      assert(pixel(sign*hubRadius, 0) == cyan && !pixel(sign*(hubRadius+1), 0));
+      assert(pixel(0, sign*hubRadius) == cyan && !pixel(0, sign*(hubRadius+1)));
+    }
+    const char* names[] = {"安装更新", "闲置降亮", "最长时长", "链路", "唤醒照片", "关机"};
+    const char* values[] = {"长按 BOOT 安装", "30 秒", "5 分钟", "工作台访问受限", "开", "长按 BOOT"};
+    for (int offset : {-22, 0, 37, 81, 124, 243, 264}) {
+      frame.fillScreen(0);
+      face.beginMenuRows(6, offset);
+      for (int i = 0; i < 6; ++i) {
+        const auto b = menuRow(i, offset);
+        if (menuVisibleRow(b)) face.menuSetting(b, i == 0, names[i], values[i]);
+        if (b.y-14 < menuTop || b.y+14 >= menuBottom) continue;
+        bool titleInk = false, valueInk = false;
+        for (int dy = -14; dy <= 14; ++dy) {
+          for (int dx = 5; dx < b.w/2-6; ++dx) {
+            titleInk |= pixel(-dx, b.y+dy) == white;
+            valueInk |= pixel(dx, b.y+dy) == cyan;
+          }
+        }
+        assert(titleInk && valueInk);
+      }
+      face.endMenuRows();
+      for (int y = -232; y < 233; ++y) {
+        if (y < menuTop || y >= menuBottom) assert(!pixel(0, y));
+        else if (menuHit(6, offset, 0, y) >= 0 && menuHit(6, offset, 0, y+1) >= 0)
+          assert(pixel(0, y));
+      }
+      assert(pixel(159, 0));
+    }
+    for (int focus = 0; focus < 3; ++focus) {
+      frame.fillScreen(0);
+      face.connectionPage({"已连接", "Wi-Fi 已连接", 0}, focus, true, true, false, "", "已绑定");
+      assert(pixel(0, menuRow(focus).y-35) == cyan);
+      assert(pixel(0, menuRow(focus).y+34) == cyan);
+    }
     approval::Review review;
     review.open("bash", "检查当前目录", "{\"command\":\"ls -l  " + std::string(195, 'a') + "\"}",
                 approvalAdvance);
@@ -280,7 +318,7 @@ int main(int argc, char** argv) {
   };
   if (argc == 2 && std::string(argv[1]) == "daily") {
     frame.fillScreen(0);
-    face.settingsHub(settings::Connection, "Zenava 在线", "VibeRing v2.0.4");
+    face.settingsHub(settings::Connection, "VibeRing v2.0.4");
     save("daily-settings");
     frame.fillScreen(0);
     face.dailyPage("2026-12-18", &sample, nullptr);

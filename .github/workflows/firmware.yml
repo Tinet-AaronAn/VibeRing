@@ -34,7 +34,7 @@ jobs:
         env:
           SDL_VIDEODRIVER: dummy
         run: make test
-      - name: Verify board identities and package StopWatch OTA and separate USB images
+      - name: Verify board identities and package both OTA and USB images
         run: |
           args=()
           if [[ "$GITHUB_REF_TYPE" == tag ]]; then
@@ -71,15 +71,17 @@ jobs:
           请按设备型号选择下载包，两个型号的固件不能混刷。**首刷会清除设备配置，请先备份。**
 
           - **M5Stack StopWatch**：新表下载 **VibeRing-$GITHUB_REF_NAME-factory.zip**，已有设备使用 Harness OTA。[首刷说明]($docs/docs/first-flash.md)
-          - **微雪 ESP32-S3-Touch-AMOLED-1.75C**：只下载 **VibeRing-$GITHUB_REF_NAME-waveshare-175c-usb.zip**。首刷使用 factory.bin；已装 VibeRing 且确认分区和 app0 启动槽后，可用 application.bin 保留配置升级。[USB 操作说明]($docs/firmware/waveshare-175c.md)
+          - **微雪 ESP32-S3-Touch-AMOLED-1.75C**：首次安装或从 USB 专用旧版升级，下载 **VibeRing-$GITHUB_REF_NAME-waveshare-175c-usb.zip**。确认原 VibeRing 分区和 app0 启动槽后可用 application.bin 保留配置。2.4.0 起支持独立 OTA。[USB 操作说明]($docs/firmware/waveshare-175c.md)
 
-          两款设备共用任务详情跟手滚动、短文回弹、子页右滑返回、长录音缓冲和 USB 网络诊断。微雪用 BOOT 代替 B 键，不支持震动或 OTA。
+          两款设备在配对及连接时上报型号和版本。设置列表支持跟手滚动，中心圆进入昨日统计。微雪用 BOOT 代替 B 键，不支持震动。
 
-          ota.bin 和 ota.json 仅供 StopWatch 的 Harness 分发流程使用。GitHub 发布不代表 Harness 已上架。
+          ota-boards.json 和各板型的 OTA 镜像供 Harness 分发；旧 ota.json 和无板型镜像仅限 StopWatch。GitHub 发布不代表 Harness 已上架。
           EOF
           )
           gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --verify-tag \
             --title "VibeRing $GITHUB_REF_NAME · M5Stack StopWatch / 微雪 1.75C" \
             --notes "$notes" \
             "VibeRing-$GITHUB_REF_NAME-factory.zip" "VibeRing-$GITHUB_REF_NAME-waveshare-175c-usb.zip" \
+            "VibeRing-$GITHUB_REF_NAME-m5stack-stopwatch-ota.bin" \
+            "VibeRing-$GITHUB_REF_NAME-waveshare-175c-ota.bin" ota-boards.json \
             "VibeRing-$GITHUB_REF_NAME-ota.bin" ota.json SHA256SUMS

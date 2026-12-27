@@ -1,5 +1,7 @@
 #pragma once
 
+#include <cmath>
+
 // All coordinates are relative to the dial centre, including the idle pixel shift.
 namespace dial {
 struct Box {
@@ -30,17 +32,29 @@ inline Box readerAction(int i, int count = 2) {
 }
 constexpr Box answerText = {0, -35, 300, 140, 24};
 
-// Narrow the final row to clear the hold ring on the round display.
-inline Box menuRow(int rows, int i) {
-  if (rows == 5) return {0, -68 + 49*i, i == 4 ? 250 : 300, 44, 21};
-  if (rows == 4) return {0, -62 + 62*i, i == 3 ? 254 : 300, 56, 25};
-  if (rows == 3) return {0, -48 + 81*i, i == 2 ? 262 : 300, 72, 30};
-  return {0, rows == 1 ? 16 : -46 + 64*i, 300, 54, 20};
+constexpr int hubRadius = 91;
+inline int sector(int x, int y) {
+  return int((atan2f(x, -y)*57.2957795f + 396)/72) % 5;
 }
-constexpr Box hubDaily = {0, 114, 126, 44, 22};
-constexpr Box hubVersion = {0, 159, 148, 40, 18};
-constexpr Box connectionControls[] = {
-  {0, 6, 304, 74, 32},
-  {-76, 93, 144, 74, 32}, {76, 93, 144, 74, 32}
-};
+
+// A three-row window, with the same dimensions as the voice controls.
+// Taper by screen position, not row index, to clear the r=192 hold ring.
+constexpr int menuVisible = 3, menuPitch = 81, menuHeight = 72;
+constexpr int menuTop = -84, menuBottom = menuTop + (menuVisible-1)*menuPitch + menuHeight;
+inline Box menuRow(int i, int offset = 0) {
+  const int y = menuTop + menuHeight/2 + menuPitch*i - offset;
+  const int inset = y <= 85 ? 0 : y >= 150 ? 44 : (y-85)*2/3;
+  return {0, y, 300-2*inset, menuHeight, 30};
+}
+inline bool menuVisibleRow(Box b) {
+  return b.y+b.h/2 > menuTop && b.y-b.h/2 < menuBottom;
+}
+inline int menuHit(int rows, int offset, int x, int y) {
+  if (y < menuTop || y >= menuBottom) return -1;
+  for (int i = 0; i < rows; ++i) {
+    const Box b = menuRow(i, offset);
+    if (y < b.y+b.h/2 && x < b.w/2 && b.contains(x, y)) return i;
+  }
+  return -1;
+}
 }  // namespace dial

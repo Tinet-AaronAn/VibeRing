@@ -2,8 +2,6 @@
 #include "settings.h"
 #include "ws_input.h"
 #include "task_reader.h"
-#include "ota.h"
-#include "../src/ws_usb_only.cpp"
 #include <cassert>
 
 int main() {
@@ -39,7 +37,15 @@ int main() {
   menu.row = 2;
   assert(menu.onPreview());
   menu.section = settings::Diagnostics;
-  assert(menu.rows() == 5 && !menu.onPreview());
+  menu.enter();
+  assert(menu.rows() == 6 && menu.onUpdate() && !menu.onShutdown());
+  for (int row = 1; row <= settings::shutdownRow; ++row) {
+    menu.next();
+    assert(!menu.onUpdate() && menu.onShutdown() == (row == settings::shutdownRow));
+    assert(dial::menuRow(row, menu.list.pixel()).y <= 114);
+  }
+  menu.next();
+  assert(menu.onUpdate() && menu.list.pixel() == 0);
 
   uint32_t ms = 820;
   dial::TaskReader reader;
@@ -117,8 +123,14 @@ int main() {
   reader.update(ms+=20, true, true, 0, 90, true);
   assert(!reader.moving() && reader.pixel() == 0);
 
-  ota::begin();
-  assert(!ota::pending() && !ota::requestCheck() && !ota::requestInstall());
-  ota::tick();
-  assert(!ota::status().installing());
+  // BOOT checks on a short click. An offer requires a new uninterrupted hold.
+  auto update = [&](bool down, bool offer) {
+    return keys.poll(ms+=100, false, down, false, false, menu.onUpdate() && offer);
+  };
+  update(false, false);
+  assert(update(true, false) == Event::None && update(false, false) == Event::ClickB);
+  assert(update(true, true) == Event::None && update(false, true) == Event::None);
+  for (int i = 0; i < 8; ++i) assert(update(true, true) == Event::None);
+  assert(update(true, true) == Event::Confirm);
+  assert(update(false, true) == Event::None);
 }

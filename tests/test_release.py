@@ -47,21 +47,21 @@ class FirmwareReleaseTests(unittest.TestCase):
                 release.check_layout(table)
 
     def test_mislabeled_or_wrong_ota_build_cannot_ship(self):
-        def image(marker, ota):
+        def image(marker, board, endpoint):
             data = bytearray(24)
             data[0], data[3], data[12], data[23] = 0xe9, 0x4f, 9, 1
             data += b"VibeRing v2.3.0\0" + marker
-            if ota:
-                data += b"/api/companions/firmware/latest"
+            data += f"VIBERING_TARGET:{board}:2.3.0:END\0/api/companions/firmware/{endpoint}/latest".encode()
             return data + hashlib.sha256(data).digest()
 
-        for board, other, ota in ((release.STOPWATCH, release.WAVESHARE, True),
-                                  (release.WAVESHARE, release.STOPWATCH, False)):
-            marker = f'"boardId":"{board}","ota":{json.dumps(ota)}'.encode()
-            good = image(marker, ota)
+        for board, other in ((release.STOPWATCH, release.WAVESHARE),
+                             (release.WAVESHARE, release.STOPWATCH)):
+            marker = f'"boardId":"{board}","ota":true'.encode()
+            good = image(marker, board, board)
             release.check_application(good, board, "2.3.0")
-            for bad in (image(b"", ota), image(marker, not ota), image(marker * 2, ota),
-                        image(marker.replace(board.encode(), other.encode()), ota)):
+            for bad in (image(b"", board, board), image(marker, board, other),
+                        image(marker, other, board), image(marker * 2, board, board),
+                        image(marker.replace(board.encode(), other.encode()), board, board)):
                 with self.assertRaises(ValueError):
                     release.check_application(bad, board, "2.3.0")
             with self.assertRaises(ValueError):
@@ -88,7 +88,18 @@ class FirmwareReleaseTests(unittest.TestCase):
                 self.assertEqual({k: bundle.read(k) for k in files}, files)
                 self.assertEqual(bundle.read("SHA256SUMS").decode(),
                                  "".join(release.checksum(k, v) for k, v in files.items()))
-        assets = {*archives, ota, "ota.json"}
+        assets = {*archives, ota, "ota.json", "ota-boards.json"}
+        index = json.loads((output / "ota-boards.json").read_bytes())
+        self.assertEqual(index["schemaVersion"], 1)
+        self.assertEqual([entry["boardId"] for entry in index["boards"]], list(images))
+        for item in index["boards"]:
+            board = item["boardId"]
+            data = images[board][1]
+            name = prefix + board + "-ota.bin"
+            self.assertEqual(item, dict(boardId=board, version="2.3.0", file=name,
+                                        size=len(data), sha256=hashlib.sha256(data).hexdigest()))
+            self.assertEqual((output / name).read_bytes(), data)
+            assets.add(name)
         self.assertEqual({p.name for p in output.iterdir()}, {*assets, "SHA256SUMS"})
         self.assertCountEqual((output / "SHA256SUMS").read_text().splitlines(keepends=True),
                               [release.checksum(k, (output / k).read_bytes()) for k in assets])

@@ -14,6 +14,7 @@ Keyboard password;
 WifiView view{};
 bool savedTab = false;
 int focus = 0;
+settings::ListScroll list;
 enum Tab { Network = -1, Nearby, Saved, Refresh };
 int tabFocus = Network;
 char target[33] = {};
@@ -48,6 +49,7 @@ void showList(bool saved) {
     message = nullptr;
     savedTab = saved;
     focus = 0;
+    list = {};
     tabFocus = Network;
     transportWifiView(view);
 }
@@ -87,6 +89,7 @@ void nextItem() {
         focus = 0;
         tabFocus = Network;
     }
+    if (tabFocus == Network) list.reveal(focus);
 }
 
 void connectTo(bool stored) {
@@ -114,6 +117,7 @@ void choose(int index) {
     sound::play(Cue::Enter);
     page = Page::Options;
     focus = 0;
+    list = {};
 }
 
 void manage(bool remove) {
@@ -141,12 +145,14 @@ void goBack() {
         password.clear();
         page = Page::Options;
         focus = 1;
+        list.reveal(focus);
         return;
     }
     if (page == Page::List) close();
     else if (page == Page::Delete) {
         page = Page::Options;
         focus = 3;  // Stay on Delete, never arm a connection on the next B.
+        list.reveal(focus);
     } else showList(savedTab);
 }
 
@@ -166,14 +172,15 @@ void networkName(Face& face, const char* name, int y, int width) {
 void drawList(Face& face) {
     const bool busy = scanning();
     const int tab = selectedTab();
+    const int first = list.first();
     char heading[48];
-    snprintf(heading, sizeof(heading), "Wi-Fi  ·  %d / %d", focus/pageSize+1,
-             count() ? (count()+pageSize-1)/pageSize : 1);
+    if (busy || !count()) strcpy(heading, "Wi-Fi");
+    else snprintf(heading, sizeof(heading), "Wi-Fi  ·  %d-%d / %d", first+1,
+                  first+pageSize < count() ? first+pageSize : count(), count());
     face.text(heading, 0, -184, cyan, 210);
     button(face, tabs[Nearby], "附近", tab == Nearby, savedTab ? muted : cyan);
     button(face, tabs[Saved], "已保存", tab == Saved, savedTab ? cyan : muted);
     button(face, tabs[Refresh], busy ? "扫描中" : "刷新", tab == Refresh, busy ? muted : white);
-    const int first = focus/pageSize*pageSize;
     if (busy || !count()) {
         face.text(busy ? "正在扫描 2.4 GHz" : state("scanError") ? "扫描失败"
                   : savedTab ? "还没有保存的网络" : "未发现网络",
@@ -181,15 +188,20 @@ void drawList(Face& face) {
         face.text(busy ? "可以切换到已保存列表"
                   : savedTab ? "在附近列表里选择，密码会完整显示" : "开启热点后，点刷新重试",
                   0, 27, muted, 320, 17);
-    } else for (int i = first; i < count() && i < first+pageSize; ++i) {
-        const Box b = rows[i-first];
+        face.text("右滑返回", 0, prev.y, muted, 120, 17);
+        return;
+    }
+    face.beginMenuRows(count(), list.pixel());
+    for (int i = 0; i < count(); ++i) {
+        const Box b = menuRow(i, list.pixel());
+        if (!menuVisibleRow(b)) continue;
         const auto& ap = view.nearby[i];
         const char* name = savedTab ? view.names[i] : ap.ssid;
         const uint8_t index = savedSlot(name);
         const bool connected = index && view.current == index;
         const bool selected = tab == Network && i == focus;
         face.box(b, selected ? 0x0947 : panel, selected ? cyan : 0x2948);
-        networkName(face, name, b.y-11, 317);
+        networkName(face, name, b.y-11, b.w-24);
         char info[96];
         const char* tag = connected ? "已连接" : index ? "已保存" : "";
         if (savedTab) {
@@ -200,9 +212,10 @@ void drawList(Face& face) {
                      ap.supported ? "加密" : ap.secure ? "不支持" : "开放 · 不支持",
                      index ? "  ·  " : "", tag);
         }
-        face.text(info, 0, b.y+15, connected ? green : !savedTab && !ap.supported ? orange : muted, 310, 17);
+        face.text(info, 0, b.y+15, connected ? green : !savedTab && !ap.supported ? orange : muted, b.w-24, 17);
     }
-    const bool previousPage = first && !busy, nextPage = first+pageSize < count() && !busy;
+    face.endMenuRows();
+    const bool previousPage = first > 0, nextPage = first+pageSize < count();
     if (previousPage) button(face, prev, "上页", false, cyan, 17);
     if (nextPage) button(face, next, "下页", false, cyan, 17);
     if (!previousPage || !nextPage)
@@ -279,7 +292,10 @@ bool tick(uint32_t now) {
     const int oldCount = count();
     transportWifiView(view);
     if (page == Page::List) {
-        if (focus >= count() || view.job != oldJob) focus = 0;
+        if (focus >= count() || view.job != oldJob || oldCount != count()) {
+            focus = 0;
+            list = {};
+        }
         return previous != view.state || current != view.current || oldCount != count() || view.job != oldJob;
     }
     if (view.job != job) notice("操作已变更，请检查列表");
@@ -291,6 +307,13 @@ bool tick(uint32_t now) {
     else if (state("saveError")) notice("保存失败，请检查列表");
     else notice("连接失败，请检查密码或信号");
     return true;
+}
+
+bool scroll(uint32_t now, settings::Keys& keys, int y, bool animate) {
+    if (page == Page::Options) return list.update(now, keys, y, 4, focus, animate);
+    if (page != Page::List || scanning() || !count()) return false;
+    if (keys.verticalDrag()) tabFocus = Network;
+    return list.update(now, keys, y, count(), focus, animate);
 }
 
 void input(settings::Event event, int x, int y, uint32_t) {
@@ -324,34 +347,39 @@ void input(settings::Event event, int x, int y, uint32_t) {
         if (tap) for (int i = Nearby; i <= Refresh; ++i)
             if (tabs[i].contains(x,y)) return selectTab(i);
         if (scanning() || !count()) return;
-        const int first = focus/pageSize*pageSize;
+        const int first = list.first();
         if (b) return choose(focus);
-        if (tap) for (int i = 0; i < pageSize; ++i)
-            if (rows[i].contains(x,y)) return choose(first+i);
-        if (event == Event::Newer || event == Event::NextPage || (tap && next.contains(x,y))) {
-            if (first+pageSize < count()) { focus = first+pageSize; tabFocus = Network; sound::play(Cue::Page); }
-        } else if (event == Event::Older || event == Event::PrevPage || (tap && prev.contains(x,y))) {
-            if (first) { focus = first-pageSize; tabFocus = Network; sound::play(Cue::Page); }
-        }
+        const int hit = tap ? menuHit(count(), list.pixel(), x, y) : -1;
+        if (hit >= 0) return choose(hit);
+        if ((event == Event::NextPage || (tap && next.contains(x,y))) && first+pageSize < count()) {
+            focus = first+pageSize;
+            list.reveal(focus+pageSize <= count() ? focus+pageSize-1 : count()-1);
+        } else if ((event == Event::PrevPage || (tap && prev.contains(x,y))) && first) {
+            focus = first > pageSize ? first-pageSize : 0;
+            list.reveal(focus);
+        } else return;
+        tabFocus = Network;
+        sound::play(Cue::Page);
     } else if (page == Page::Joining) {
         if (b) goBack();
     } else if (page == Page::Options) {
-        if (a) focus = (focus+1)%4;
-        for (int i = 0; i < 4; ++i) {
-            if (!(tap && actions[i].contains(x,y)) && !(b && focus == i)) continue;
-            if (i == 0) return connectTo(true);
-            if (i == 1) return edit();
-            if (i == 2) return manage(false);
-            sound::play(Cue::Enter);
-            page = Page::Delete;
-            focus = 0;
-            return;
+        if (a) {
+            focus = (focus+1)%4;
+            return list.reveal(focus);
         }
+        const int i = tap ? menuHit(4, list.pixel(), x, y) : b ? focus : -1;
+        if (i < 0) return;
+        if (i == 0) return connectTo(true);
+        if (i == 1) return edit();
+        if (i == 2) return manage(false);
+        sound::play(Cue::Enter);
+        page = Page::Delete;
+        focus = 0;
     } else if (page == Page::Delete) {
         // Only a new, uninterrupted B/BOOT hold can commit a deletion.
         if (a) focus = 1 - focus;
         else if (event == Event::Confirm && confirmingDelete()) manage(true);
-        else if (tap && actions[2].contains(x,y)) sound::play(Cue::Blocked);
+        else if (tap && deletePrompt.contains(x,y)) sound::play(Cue::Blocked);
         else if (b && !confirmingDelete()) goBack();
     } else if (a || b) goBack();
 }
@@ -373,19 +401,23 @@ void draw(dial::Face& face) {
         const char* secret = "";
         for (int i = 0; i < view.saved; ++i)
             if (!strcmp(view.names[i], target)) secret = view.secrets[i];
-        showSecret(face, secret, -140);
+        showSecret(face, secret, -131);
         const char* labels[] = {"切换到此网络", "修改密码", "设为首选", "删除网络"};
-        for (int i = 0; i < 4; ++i)
-            button(face, actions[i], labels[i], i == focus, i == 3 ? orange : white);
-        face.text("右滑返回", 0, 199, muted, 150, 17);
+        face.beginMenuRows(4, list.pixel());
+        for (int i = 0; i < 4; ++i) {
+            const Box b = menuRow(i, list.pixel());
+            if (menuVisibleRow(b)) button(face, b, labels[i], i == focus, i == 3 ? orange : white);
+        }
+        face.endMenuRows();
+        face.text("右滑返回", 0, 166, muted, 150, 17);
     } else if (page == Page::Delete) {
         networkName(face, target, -104, 310);
         face.text("删除后需重新输入密码", 0, -42, white, 310);
 #ifdef VIBERING_WS175C
-        face.text("长按 BOOT 确认删除", 0, actions[2].y, red, 280);
+        face.text("长按 BOOT 确认删除", 0, deletePrompt.y, red, 280);
         face.text("右滑取消", 0, 125, muted, 240, 17);
 #else
-        face.text("长按 B 确认删除", 0, actions[2].y, confirmingDelete() ? red : muted, 280);
+        face.text("长按 B 确认删除", 0, deletePrompt.y, confirmingDelete() ? red : muted, 280);
         face.text(confirmingDelete() ? "A 切换 · 右滑取消" : "按 B 取消", 0, 125,
                   confirmingDelete() ? muted : cyan, 240, 17);
 #endif

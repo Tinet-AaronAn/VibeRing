@@ -2,6 +2,7 @@
 
 #include <stdint.h>
 #include <string.h>
+#include "ui_layout.h"
 
 namespace settings {
 constexpr uint32_t holdMs = 800;
@@ -145,6 +146,7 @@ public:
     static constexpr int backThreshold = 60;
     bool touching() const { return state == Touching; }
     bool verticalDrag() const { return touching() && axis == Vertical; }
+    void suppressTap() { if (touching()) moved = true; }
     int backDrag() const {
         return touching() && axis == Horizontal && dx*2 > (dy < 0 ? -dy : dy)*3 ? dx : 0;
     }
@@ -294,19 +296,90 @@ public:
 };
 
 enum Section { Connection, Display, Alerts, Voice, Diagnostics, Yesterday, Sections };
+inline int hubSection(int x, int y) {
+    return x*x + y*y <= dial::hubRadius*dial::hubRadius ? Yesterday : dial::sector(x, y);
+}
+
+// Drag in pixels, then settle to a whole row. A touch that interrupts the
+// return animation can start another drag or a back swipe, never a tap.
+class ListScroll {
+    int position = 0, start = 0, target = 0;
+    uint32_t released = 0;
+    bool dragging = false;
+
+    static int pull(int distance) { return 30*distance/(90+distance); }
+public:
+    int pixel() const { return position; }
+    int first() const { return target / dial::menuPitch; }
+    bool moving() const { return dragging || position != target; }
+    void stop() {
+        position = target;
+        dragging = false;
+    }
+    void reveal(int row) {
+        if (row < first()) target = row*dial::menuPitch;
+        else if (row >= first()+dial::menuVisible)
+            target = (row-dial::menuVisible+1)*dial::menuPitch;
+        stop();
+    }
+    bool update(uint32_t now, Keys& keys, int y, int rows, int& focus, bool animate) {
+        const int before = position, oldTarget = target, oldFocus = focus;
+        const int limit = rows > dial::menuVisible ? (rows-dial::menuVisible)*dial::menuPitch : 0;
+        if (keys.touching()) {
+            if (!dragging && moving()) {
+                keys.suppressTap();
+                stop();
+            }
+            if (keys.verticalDrag()) {
+                dragging = true;
+                const int next = target + keys.touchY - y;
+                if (next < 0) position = animate ? -pull(-next) : 0;
+                else if (next > limit) position = limit + (animate ? pull(next-limit) : 0);
+                else position = next;
+            }
+        } else if (!keys.idle()) {
+            // A cancelled touch must not carry over into a later hold.
+            if (moving() && keys.confirming()) keys.drain();
+            stop();
+        } else if (moving()) {
+            if (dragging) {
+                dragging = false;
+                released = now;
+                start = position;
+                target = (position + dial::menuPitch/2)/dial::menuPitch * dial::menuPitch;
+                if (target > limit) target = limit;
+                if (focus < first()) focus = first();
+                if (focus >= first()+dial::menuVisible) focus = first()+dial::menuVisible-1;
+            }
+            constexpr int duration = 160;
+            const uint32_t elapsed = now-released;
+            if (!animate || elapsed >= duration) stop();
+            else {
+                const int left = duration - elapsed;
+                position = target + (start-target)*left*left/(duration*duration);
+            }
+        }
+        return before != position || oldTarget != target || oldFocus != focus;
+    }
+};
+
 constexpr int pairingRow = 0;
 constexpr int reconnectRow = 1;
 constexpr int wifiRow = 2;
 constexpr int updateRow = 0;
+#ifdef VIBERING_WS175C
+constexpr int sleepRow = 4, shutdownRow = 5;
+#endif
 struct Menu {
     bool open = false, inside = false;
     int section = Connection, row = 0;
+    ListScroll list;
 
     int rows() const {
         if (section == Connection) return wifiRow + 1;
 #ifdef VIBERING_WS175C
         if (section == Alerts) return 3;  // Sound, volume, preview.
-        if (section == Diagnostics) return 5;
+        if (section == Diagnostics) return shutdownRow+1;
 #endif
         if (section == Display) return 5;
         if (section == Voice) return 3;
@@ -316,11 +389,20 @@ struct Menu {
     bool onPreview() const { return open && inside && section == Alerts && row == rows()-1; }
     bool onSystem() const { return open && inside && section == Diagnostics; }
     bool onUpdate() const { return onSystem() && row == updateRow; }
-    void next() {
-        if (inside) row = (row + 1) % rows();
-        else section = (section + 1) % Sections;
+    bool onShutdown() const {
+#ifdef VIBERING_WS175C
+        return onSystem() && row == shutdownRow;
+#else
+        return false;
+#endif
     }
-    void enter() { inside = true; row = 0; }
+    void next() {
+        if (inside) {
+            row = (row + 1) % rows();
+            list.reveal(row);
+        } else section = (section + 1) % Sections;
+    }
+    void enter() { inside = true; row = 0; list = {}; }
     void back() {
         if (inside) inside = false;
         else open = false;

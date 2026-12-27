@@ -1,4 +1,5 @@
 #include "transport.h"
+#include "board_identity.h"
 #include "voice.h"
 #include "ws_diagnostics.h"
 #ifdef VIBERING_WS175C
@@ -12,6 +13,7 @@
 #include <WiFi.h>
 #include "ota.h"
 #include "photo.h"
+#include "photo_sync.h"
 #include "zenava_auth.h"
 #include "zenava_socket.h"
 #include <esp_wifi.h>
@@ -421,10 +423,9 @@ bool command(size_t len) {
         const int refused = upgradeRefusal.load();
         // "configured" keeps its USB meaning: a computer holds the management key.
         Serial.printf("{\"type\":\"status\",\"version\":\"%s\",\"configured\":%s,\"local\":%s,\"wifi\":%s,\"online\":%s,"
+                      "\"boardId\":\"" VIBERING_BOARD_ID "\",\"ota\":true,"
 #ifdef VIBERING_WS175C
-                      "\"boardId\":\"waveshare-175c\",\"ota\":false,\"display\":%s,\"touch\":%s,\"pmu\":%s,"
-#else
-                      "\"boardId\":\"m5stack-stopwatch\",\"ota\":true,"
+                      "\"display\":%s,\"touch\":%s,\"pmu\":%s,"
 #endif
                       "\"screenOff\":%s,\"screenOffSeconds\":%u,\"powerKeyGuard\":%s,"
                       "\"brightness\":%u,\"vibration\":%s,\"allMessages\":%s,\"vibrationMs\":%u,"
@@ -600,9 +601,10 @@ bool runSession(bool& incompatible) {
         return false;
     }
     phase.store("hello");
-    char hello[256];
+    char hello[320];
     const int size = snprintf(hello, sizeof(hello),
-        R"({"type":"hello","v":1,"token":"%s","caps":["status","preview","prompt","pcm","approval","answer"]})",
+        R"({"type":"hello","v":1,"token":"%s","caps":["status","preview","prompt","pcm","approval","answer"],)"
+        "\"boardId\":\"" VIBERING_BOARD_ID "\",\"firmwareVersion\":\"" VIBERING_VERSION "\",\"ota\":true}",
         zenava::token());
     const bool sent = size > 0 && size < int(sizeof(hello)) && ws.send(hello);
     mbedtls_platform_zeroize(hello, sizeof(hello));
@@ -665,7 +667,8 @@ bool runSession(bool& incompatible) {
                 snapshots.fetch_add(1);
                 phase.store("online");
             }
-            if (first || update || (snapshot && envelope["type"] == "ack")) {
+            if (first || update || (snapshot && envelope["type"] == "ack") ||
+                photo::isReply(snapshot, envelope["type"])) {
                 Frame* frame = new (std::nothrow) Frame{id, update, std::move(message), nullptr, 0};
                 if (!frame || xQueueSend(incoming, &frame, 0) != pdTRUE) {
                     WS_TRACE("ws.incoming_failed", !frame, uxQueueMessagesWaiting(incoming));

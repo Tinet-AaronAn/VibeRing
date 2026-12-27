@@ -1,4 +1,5 @@
 #include "zenava_auth.h"
+#include "board_identity.h"
 #include "zenava_auth_logic.h"
 #include "zenava_ca.h"
 #include "zenava_storage.h"
@@ -185,7 +186,10 @@ struct Exchange {
         const size_t size = strlen(data);
         const int n = snprintf(chunk, sizeof(chunk),
             "POST %s HTTP/1.1\r\nHost: %s\r\nConnection: close\r\nAccept: application/json\r\n"
-            "%s%s\r\nContent-Length: %u\r\n\r\n", path, kHost,
+            "%s%s%s\r\nContent-Length: %u\r\n\r\n", path, kHost,
+            action == Action::Device ? "X-VibeRing-Board: " VIBERING_BOARD_ID "\r\n"
+                                       "X-VibeRing-Version: " VIBERING_VERSION "\r\n"
+                                       "X-VibeRing-OTA: true\r\n" : "",
             revoke ? "Authorization: Bearer " : "Content-Type: application/x-www-form-urlencoded",
             revoke ? access : "", unsigned(size));
         WiFiClientSecure tls;

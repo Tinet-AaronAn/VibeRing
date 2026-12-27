@@ -61,12 +61,15 @@ struct Face {
   void text(const char* s, int dx, int dy, uint16_t color, int width, int size = 24);
   void box(Box b, uint16_t fill, uint16_t edge);
   void menuRing(int selected);
-  void settingsHub(int selected, const char* summary, const char* version);
+  void settingsHub(int selected, const char* version);
+  void beginMenuRows(int rows, int offset);
+  void menuSetting(Box row, bool active, const char* name, const char* value, uint16_t ink = cyan);
+  void endMenuRows() { g->clearClipRect(); }
   void dailyPage(const char* date, const daily::Report* report, const char* message);
   void dailyRing(const daily::Report* report, uint32_t elapsed, bool animate);
   void connectionPage(connection::Status status, int focus, bool configured, bool bound,
                       bool confirming, const char* code, const char* auth, const char* error = nullptr,
-                      const char* network = nullptr);
+                      const char* network = nullptr, int offset = 0);
   void choice(Box b, const char* option, bool picked, const char* description = nullptr);
   void approvalPage(int index, const approval::Review& review, const std::string* labels, int pick);
   void questionPage(int slot, const questions::Items& items, const questions::Form& form,

@@ -74,27 +74,49 @@ void Face::menuRing(int selected) {
   }
 }
 
-void Face::settingsHub(int selected, const char* summary, const char* version) {
+void Face::settingsHub(int selected, const char* version) {
   static_assert(settings::Yesterday == motion::count, "Five sectors plus one shortcut");
   constexpr int dx[] = {0, 130, 105, -105, -130};
-  constexpr int dy[] = {-144, -43, 105, 105, -43};
+  constexpr int dy[] = {-133, -43, 105, 105, -43};
   constexpr const char* labels[] = {"连接", "显示", "提醒", "语音", "系统"};
   menuRing(selected);
   for (int i = 0; i < motion::count; ++i)
     text(labels[i], dx[i], dy[i], i == selected ? cyan : white, 72);
-  g->fillCircle(x, y, 91, panel);
-  text("设置", 0, -52, cyan, 100);
-  text(summary, 0, -20, white, 174, 17);
-#ifdef VIBERING_WS175C
-  text("点按进入", 0, 13, muted, 170, 17);
-#else
-  text("A 切换  B 进入", 0, 13, muted, 170, 17);
-#endif
-  text("右滑返回", 0, 45, cyan, 146, 17);
+  text("设置", 0, -172, muted, 96, 17);
   const bool focused = selected == settings::Yesterday;
-  box(hubDaily, focused ? cyan : 0x0947, focused ? white : 0x2391);
-  text("昨日统计", 0, hubDaily.y, focused ? panel : cyan, 112);
-  text(version, 0, hubVersion.y, muted, hubVersion.w, 17);
+  g->fillCircle(x, y, hubRadius, focused ? cyan : 0x2391);
+  g->fillCircle(x, y, hubRadius-2, focused ? 0x0947 : panel);
+  for (int i = 0; i < 3; ++i) {
+    const int h = 12 + 8*i;
+    g->fillRoundRect(x-21+16*i, y-24-h, 10, h, 4, cyan);
+  }
+  text("昨日统计", 0, 4, white, 146);
+  text("点按查看", 0, 40, cyan, 128, 17);
+#ifdef VIBERING_WS175C
+  text("右滑返回", 0, 135, cyan, 146, 17);
+#else
+  text("A 切换  B 进入  右滑返回", 0, 139, cyan, 220, 17);
+#endif
+  text(version, 0, 166, muted, 148, 17);
+}
+
+void Face::beginMenuRows(int rows, int offset) {
+  if (rows > menuVisible) {
+    constexpr int track = 150;
+    const int limit = (rows-menuVisible)*menuPitch;
+    const int height = track*menuVisible/rows;
+    const int pos = std::max(0, std::min(offset, limit));
+    g->fillRoundRect(x+157, y-62, 4, track, 2, 0x31e8);
+    g->fillRoundRect(x+157, y-62+(track-height)*pos/limit, 4, height, 2, cyan);
+  }
+  g->setClipRect(x-150, y+menuTop, 300, menuBottom-menuTop);
+}
+
+void Face::menuSetting(Box row, bool active, const char* name, const char* value, uint16_t ink) {
+  box(row, active ? 0x0947 : panel, active ? cyan : 0x2147);
+  const int width = row.w/2-10;
+  text(name, -row.w/4+4, row.y, white, width);
+  text(value, row.w/4-4, row.y, ink, width, 17);
 }
 
 static int completion(const daily::Report& r) {
@@ -166,11 +188,10 @@ void Face::dailyPage(const char* date, const daily::Report* r, const char* messa
 
 void Face::connectionPage(connection::Status status, int focus, bool configured, bool bound,
                           bool confirming, const char* code, const char* auth, const char* error,
-                          const char* network) {
+                          const char* network, int offset) {
   const bool pairing = !bound && code && *code;
-  text(bound ? "Zenava · 已绑定" : "Zenava · 未绑定", 0, -162, bound ? green : cyan, 196, 17);
-  text(pairing ? code : status.title, 0, -122, pairing ? cyan : white, 260, pairing ? 38 : 24);
-  text(pairing ? "工作台设置 → Zenava → 伴随设备" : auth, 0, -84, muted, 300, 17);
+  text(bound ? "Zenava · 已绑定" : "Zenava · 未绑定", 0, -169, bound ? green : cyan, 174, 17);
+  text(pairing ? code : status.title, 0, -135, pairing ? cyan : white, 236, pairing ? 38 : 24);
   char countdown[80];
   if (network && *network && status.retrySeconds)
     snprintf(countdown, sizeof(countdown), "%s · %u 秒后重试", network, status.retrySeconds);
@@ -185,17 +206,23 @@ void Face::connectionPage(connection::Status status, int focus, bool configured,
                      status.retrySeconds ? countdown :
                      network && *network ? network :
                      "请在 Wi-Fi 管理中添加网络";
-  text(error ? error : hint, 0, -54, error || confirming ? orange : muted, 312, 17);
+  text(error ? error : hint, 0, -101, error || confirming ? orange : muted, 300, 17);
   const char* actions[] = {confirming ? "确认解绑" : bound ? "解除绑定" :
                             pairing ? "等待工作台授权" : "申请配对码", "立即重连", "Wi-Fi 管理"};
+  beginMenuRows(3, offset);
   for (int i = 0; i < 3; ++i) {
-    const Box b = connectionControls[i];
+    const Box b = menuRow(i, offset);
     const bool enabled = configured && !(i == settings::pairingRow && pairing);
     const auto ink = i == settings::pairingRow && confirming ? red : cyan;
     box(b, focus == i ? 0x0947 : panel, focus == i ? ink : 0x424b);
-    text(actions[i], b.x, b.y, !enabled ? muted : focus == i ? ink : white, b.w-12);
+    const char* sub = i == settings::pairingRow ?
+        (pairing ? "工作台设置 → Zenava → 伴随设备" : auth) : nullptr;
+    const bool twoLines = sub && *sub && !confirming;
+    text(actions[i], b.x, b.y-(twoLines ? 12 : 0), !enabled ? muted : focus == i ? ink : white, b.w-12);
+    if (twoLines) text(sub, b.x, b.y+16, muted, b.w-18, 17);
   }
-  text(confirming ? "右滑取消" : "右滑返回", 0, 159, muted, 154, 17);
+  endMenuRows();
+  text(confirming ? "右滑取消" : "右滑返回", 0, 166, muted, 154, 17);
 }
 
 void Face::choice(Box b, const char* option, bool picked, const char* description) {

@@ -52,7 +52,7 @@ make pair PORT=/dev/cu.usbmodem2101
 
 电脑端密钥保存在当前用户的 `~/.vibering/config.json`，不要共享或提交。`bridge` 是 USB 工具的 Python 包名，不提供网络监听服务。通过 `status` 依次检查：
 
-- `boardId`、`ota`：v2.3.0 报告固件对应的板型及 OTA 能力。仅 StopWatch 支持 OTA，微雪 1.75C 为 `ota=false`。刷写前仍需核对机身和实际板型。
+- `boardId`、`ota`：v2.4.0（开发中，未发布）的 `m5stack-stopwatch` 和 `waveshare-175c` 均报告 `ota=true`。微雪 2.3.x 的 `ota=false` 表示需先[用 USB 迁移一次](../firmware/waveshare-175c.md)。这些字段仅描述运行中的固件，刷写前仍需核对机身和实际板型。
 - `configured`：手表已完成 USB 初始化。未初始化的手表为 `false`，同时 `local` 为 `true`，表示使用自己生成的管理密钥，可以正常联网、绑定，并在 2.1.4 及以上固件通过 USB 设置唤醒照片、在 2.1.6 及以上固件通过 USB 查看和整理 Wi-Fi。
 - `wifi`：手表已获取无线网络地址。
 - `bound`：手表持有或正在恢复云端绑定。
