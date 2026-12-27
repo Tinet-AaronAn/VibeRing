@@ -637,8 +637,8 @@ void details() {
     const bool record = canDictate();
     const char* hint = reader.scrollable() ? "上下滑动 · 右滑返回" : "右滑返回";
     if (record)
-      hint = waveshare ? (values[ToggleRecord] ? "按 BOOT 两秒录音" : "按住 BOOT 说话")
-                       : (values[ToggleRecord] ? "按 B 两秒录音" : "按住 B 说话");
+      hint = waveshare ? (values[ToggleRecord] ? "按 BOOT 0.8 秒录音" : "按住 BOOT 说话")
+                       : (values[ToggleRecord] ? "按 B 0.8 秒录音" : "按住 B 说话");
     const char* status = task.id.empty() ? (available() ? "待同步 · 只读" : "离线 · 只读") : st.label;
     face.history(title.c_str(), status, st.color, history, historyOffset, hint,
                  preview() ? "暂无回复" : "未授权预览");
@@ -837,7 +837,7 @@ void drawMenu() {
   else if (menu.section == settings::Voice && menu.row == 1)
     label("长录音需工作台支持", 0, -107, muted);
   else if (menu.section == settings::Voice && values[ToggleRecord])
-    label(waveshare ? "按 BOOT 两秒启动，短按结束" : "按 B 两秒启动，短按结束", 0, -107, muted);
+    label(waveshare ? "按 BOOT 0.8 秒启动，短按结束" : "按 B 0.8 秒启动，短按结束", 0, -107, muted);
   else if (menu.onPreview()) label(waveshare ? "长按 BOOT 切换消息范围" : "B 试听  长按 B 切换消息范围", 0, -107, muted);
   else label(waveshare ? "点按修改" : "A 切换  B 修改", 0, -107, muted);
   face.beginMenuRows(menu.rows(), menu.list.pixel());

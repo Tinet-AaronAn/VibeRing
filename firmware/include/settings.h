@@ -7,7 +7,7 @@
 namespace settings {
 constexpr uint32_t holdMs = 800;
 constexpr uint32_t longAMs = 600;
-constexpr uint32_t recordMs = 450, toggleRecordMs = 2000;
+constexpr uint32_t recordMs = 450;
 constexpr uint16_t voiceSeconds[] = {30, 120, 300};
 constexpr uint32_t draftMs = 60000;
 constexpr uint32_t offTimes[] = {15000, 30000, 60000, 300000, 0};
@@ -273,7 +273,7 @@ public:
             since = now;
             held = 0;
             recordingKey = canRecord;
-            recordThreshold = toggleRecord ? toggleRecordMs : recordMs;
+            recordThreshold = toggleRecord ? holdMs : recordMs;
             if (a) state = A;
             if (b) state = canConfirm ? Confirming : B;
         } else if (!a && !b) {

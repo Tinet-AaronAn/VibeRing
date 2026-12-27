@@ -25,6 +25,15 @@ int main() {
 
   settings::Keys keys;
   using settings::Event;
+  // BOOT is the detail page's B input after debounce. Trigger once at 800 ms.
+  settings::Keys record;
+  record.poll(0, false, false, false, false, false);
+  for (int elapsed = 0; elapsed <= 1000; elapsed += 10) {
+    const auto event = record.poll(10 + elapsed, false, true, false, false, false,
+                                   0, 0, true, false, false, true);
+    assert(event == (elapsed == 800 ? Event::Record : Event::None));
+  }
+  assert(record.poll(1020, false, false, false, false, false) == Event::None);
   keys.poll(0, false, false, false, false, false);
   for (int ms = 10; ms <= 810; ms += 10) {
     const auto event = keys.poll(ms, false, false, true, false, false, 0, 0, false, true);

@@ -48,12 +48,14 @@ int main() {
     toggle.canRecord = toggle.toggle = true;
     toggle.sample(1, Released);
     toggle.sample(1, B);
-    toggle.hold(B, 1000);
+    toggle.hold(B, 400);
     assert(toggle.keys.progress() == 0.5f);
+    toggle.hold(B, 398);
     toggle.sample(1, Released); // Not a scroll, not a recording.
     toggle.sample(1, B);
-    toggle.hold(B, 1999);
+    toggle.hold(B, 799);
     toggle.sample(1, B, Event::Record);
+    toggle.hold(B, 1200); // Continuing to hold must not start a second recording.
     toggle.sample(1, Released);
     settings::Menu voiceMenu;
     voiceMenu.section = settings::Voice;
