@@ -4,6 +4,10 @@
 #include "ws_diagnostics.h"
 #ifdef VIBERING_WS175C
 #include "ws_board.h"
+#include "extended_storage.h"
+#include "flash_diagnostics.h"
+#include "wake_dial.h"
+#include <esp_ota_ops.h>
 #endif
 #include "wifi_radio.h"
 #include "wifi_storage.h"
@@ -439,6 +443,9 @@ bool command(size_t len) {
         const auto auth = zenava::diagnostic();
         const auto update = ota::status();
         const int refused = upgradeRefusal.load();
+#ifdef VIBERING_WS175C
+        const auto* running = esp_ota_get_running_partition();
+#endif
         // "configured" keeps its USB meaning: a computer holds the management key.
         const int n = snprintf(line, kLineSize,
                       "{\"type\":\"status\",\"version\":\"%s\",\"configured\":%s,\"local\":%s,\"wifi\":%s,\"online\":%s,"
@@ -446,7 +453,7 @@ bool command(size_t len) {
                       "\"otaState\":\"%s\",\"otaProgress\":%u,\"otaBytes\":%u,\"otaTotal\":%u,"
                       "\"otaBytesPerSecond\":%u,\"otaRetries\":%u,\"otaError\":\"%s\",\"otaHttp\":%d,\"otaCode\":%d,"
 #ifdef VIBERING_WS175C
-                      "\"display\":%s,\"touch\":%s,\"pmu\":%s,"
+                      "\"display\":%s,\"touch\":%s,\"pmu\":%s,\"extendedStorage\":%s,\"runningOffset\":%u,"
 #endif
                       "\"screenOff\":%s,\"screenOffSeconds\":%u,\"powerKeyGuard\":%s,"
                       "\"brightness\":%u,\"vibration\":%s,\"allMessages\":%s,\"vibrationMs\":%u,"
@@ -465,7 +472,8 @@ bool command(size_t len) {
                       update.http, update.code,
 #ifdef VIBERING_WS175C
                       ws::hasDisplay() ? "true" : "false", ws::hasTouch() ? "true" : "false",
-                      ws::hasPower() ? "true" : "false",
+                      ws::hasPower() ? "true" : "false", wsstore::available() ? "true" : "false",
+                      running ? unsigned(running->address) : 0u,
 #endif
                       display.asleep ? "true" : "false", unsigned(display.timeoutSeconds),
                       display.powerKeyGuard ? "true" : "false", unsigned(display.brightness),
@@ -483,6 +491,11 @@ bool command(size_t len) {
                       transportOnline() ? "zenava" : "offline");
         if (n <= 0 || size_t(n) >= kLineSize) return false;
         Serial.write(reinterpret_cast<const uint8_t*>(line), size_t(n));
+#ifdef VIBERING_WS175C
+    } else if ((*doc)["type"] == "flashDiagnostics" && doc->size() == 1) {
+        if (!flashdiag::encode(line, kLineSize)) return false;
+        Serial.println(line);
+#endif
     } else if ((*doc)["type"] == "diagnostics" && doc->size() == 1) {
         if (!wsdiag::encode(line, kLineSize)) return false;
         Serial.println(line);
@@ -490,12 +503,26 @@ bool command(size_t len) {
         return false;
     } else if ((*doc)["type"] == "photoInfo" && doc->size() == 1) {
         Serial.printf("{\"type\":\"photoInfo\",\"present\":%s,\"width\":%u,\"height\":%u,"
-                      "\"bytes\":%u,\"format\":%u,\"crc32\":%u}\n",
+                      "\"bytes\":%u,\"format\":%u,\"crc32\":%u,\"count\":%u,\"capacity\":%u}\n",
                       photo::ready() ? "true" : "false", unsigned(photo::width),
                       unsigned(photo::height), unsigned(photo::payloadSize),
-                      unsigned(photo::formatRgb565), unsigned(photo::activeCrc()));
+                      unsigned(photo::formatRgb565), unsigned(photo::activeCrc()),
+                      photo::count(), photo::capacity());
     } else if (!configured && photoEdit(*doc)) {
         return false;  // USB photo edits need a management identity, USB or watch-created
+    } else if (photo::cloudUploadActive() && photoEdit(*doc) && (*doc)["type"] != "photoClear") {
+        return false;  // USB must not append to, commit, or abort the cloud upload.
+#ifdef VIBERING_WS175C
+    } else if ((*doc)["type"] == "photoDial" && doc->size() == 3 &&
+               (*doc)["crc32"].is<uint32_t>() && (*doc)["data"].is<const char*>()) {
+        const JsonString data = (*doc)["data"].as<JsonString>();
+        const uint32_t crc = (*doc)["crc32"].as<uint32_t>();
+        if (!wake_dial::set(data.c_str(), data.size(), crc)) return false;
+        Serial.printf("{\"type\":\"photoDialSaved\",\"crc32\":%u}\n", unsigned(crc));
+    } else if ((*doc)["type"] == "photoDialClear" && doc->size() == 1) {
+        if (!wake_dial::clear()) return false;
+        Serial.println("{\"type\":\"photoDialCleared\"}");
+#endif
     } else if ((*doc)["type"] == "photoBegin" && doc->size() == 3 &&
                (*doc)["length"].is<uint32_t>() && (*doc)["crc32"].is<uint32_t>()) {
         const uint32_t length = (*doc)["length"].as<uint32_t>();
@@ -804,6 +831,9 @@ void networkTask(void*) {
     WiFi.onEvent([](arduino_event_id_t event, arduino_event_info_t info) {
         if (event == ARDUINO_EVENT_WIFI_STA_DISCONNECTED) {
             disconnectReason.store(info.wifi_sta_disconnected.reason);
+#ifdef VIBERING_WS175C
+            flashdiag::wifi(info.wifi_sta_disconnected.reason);
+#endif
             WS_TRACE("wifi.down", info.wifi_sta_disconnected.reason);
         } else if (event == ARDUINO_EVENT_WIFI_STA_GOT_IP) {
             disconnectReason.store(0);

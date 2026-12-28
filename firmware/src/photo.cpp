@@ -1,8 +1,11 @@
-#include "photo.h"
+#include "photo_album.h"
 
 #include <esp_heap_caps.h>
 #include <esp_partition.h>
 #include <mbedtls/base64.h>
+#if defined(VIBERING_WS175C) && defined(ESP_PLATFORM)
+#include "extended_storage.h"
+#endif
 
 namespace photo {
 namespace {
@@ -21,10 +24,12 @@ class EspFlash {
 };
 
 EspFlash flash;
-Store<EspFlash> store(flash);
+Album<EspFlash> store(flash);
 uint16_t* photoPixels = nullptr;
 bool loaded = false;
 bool uploading = false;
+Source uploadSource = Source::Usb;
+uint32_t cleared = 0;
 uint8_t* staging = nullptr;
 uint32_t expectedCrc = 0;
 uint32_t received = 0;
@@ -50,23 +55,38 @@ bool reloadPixels() {
 }  // namespace
 
 bool begin() {
+  loaded = false;
   flash.part = esp_partition_find_first(ESP_PARTITION_TYPE_DATA, ESP_PARTITION_SUBTYPE_DATA_SPIFFS,
                                         "spiffs");
-  if (!flash.part) return false;
-  if (!store.begin()) return false;
+  if (!flash.part || flash.part->size < 2 * slotSize) return false;
+  EspFlash* extra = nullptr;
+#if defined(VIBERING_WS175C) && defined(ESP_PLATFORM)
+  static EspFlash resources;
+  resources.part = wsstore::partition(wsstore::Region::Resources);
+  if (resources.part && resources.part->size == resourceSize) extra = &resources;
+#endif
+  if (!store.begin(extra)) return false;
   return reloadPixels();
 }
 
 bool ready() { return loaded && photoPixels && store.present(); }
+bool prepareWake() {
+  if (!ready()) return false;
+  loaded = store.prepareWake(reinterpret_cast<uint8_t*>(photoPixels));
+  return loaded;
+}
+unsigned count() { return ready() ? store.count() : 0; }
+unsigned capacity() { return store.capacity(); }
 const uint16_t* pixels() { return ready() ? photoPixels : nullptr; }
 uint32_t activeCrc() { return ready() ? store.payloadCrc() : 0; }
 
-bool uploadBegin(uint32_t length, uint32_t crc) {
+bool uploadBegin(uint32_t length, uint32_t crc, Source source) {
+  if (!flash.part || flash.part->size < 2 * slotSize || length != payloadSize) return false;
   uploadAbort();
-  if (length != payloadSize) return false;
   staging = static_cast<uint8_t*>(
       heap_caps_malloc(payloadSize, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
   if (!staging) return false;
+  uploadSource = source;
   expectedCrc = crc;
   received = 0;
   runningCrc = crc32Start();
@@ -107,7 +127,7 @@ bool uploadCommit() {
   uint8_t* data = staging;
   staging = nullptr;  // Keep the verified buffer alive until the flash write returns.
   uploading = false;
-  const bool saved = store.write(data);
+  const bool saved = store.write(data, uploadSource);
   heap_caps_free(data);
   releaseStaging();
   if (!saved) return false;
@@ -116,11 +136,15 @@ bool uploadCommit() {
 
 void uploadAbort() { releaseStaging(); }
 bool uploadActive() { return uploading; }
+bool cloudUploadActive() { return uploading && uploadSource == Source::Cloud; }
 uint32_t uploadReceived() { return received; }
 
 bool clear() {
+  ++cleared;
   uploadAbort();
   loaded = false;
+  if (photoPixels) memset(photoPixels, 0, payloadSize);
   return store.clear();
 }
+uint32_t clearGeneration() { return cleared; }
 }  // namespace photo

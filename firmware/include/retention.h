@@ -5,6 +5,8 @@
 
 namespace retention {
 constexpr int keep = 10;  // Independent of the number of tasks on the wire.
+constexpr int extendedKeep = 64;
+constexpr uint32_t previewLifetime = 7 * 86400;
 constexpr int legacyNames = 5;  // Fixed on-flash layout.
 constexpr uint32_t lifetime = 30 * 60;
 constexpr uint32_t firstClock = companion::firstClock;
@@ -19,7 +21,7 @@ inline uint64_t key(const std::string& text) {
 
 struct Stamp {
   uint64_t id, turn;
-  uint32_t ended, rank;  // 1 = most recent, 0 = outside the protected ten
+  uint32_t ended, rank;  // 1 = most recent, 0 = outside the protected set
 };
 
 // The original 560-byte blob stored only five names. Migrate in place on
@@ -37,8 +39,7 @@ constexpr size_t capacity = 32;  // at most 2 KiB in the shared 20 KiB NVS
 constexpr uint32_t retired = UINT32_MAX;
 using Cache = std::vector<Record>;
 
-// Volatile baseline for a returning session. No message contents, requests
-// or notification state are restored after a power cycle.
+// Volatile notification baseline. Never reconstructed from offline previews.
 struct Observation {
   uint64_t state = 0, reply = 0;
 
@@ -60,12 +61,17 @@ struct Observation {
 struct Preview {
   std::string id, title, reply;
   bool previous = false;
+  uint16_t pixel = 0;
+  uint32_t confirmed = 0;  // Last authenticated feed, never a local read.
 
   void update(const companion::Task& task, bool newTurn) {
     if (id != task.id) {
       *this = {};
       id = task.id;
     }
+    if (newTurn || (!task.reply.empty() && (previous || task.reply != reply)) ||
+        ((reply.empty() || previous) && !task.previousReply.empty() && task.previousReply != reply))
+      pixel = 0;
     if (!task.label().empty() && (title.empty() || !task.title.empty() || task.label() != "会话"))
       title = task.label();
     if (!task.reply.empty()) {
@@ -104,6 +110,14 @@ class Deck {
   std::vector<Row> rows;
   std::vector<size_t> visible;
   uint64_t clock = 0;
+  bool extended = false;
+
+  void rankRows() {
+    unsigned rank = 0;
+    const unsigned limit = extended ? extendedKeep : keep;
+    for (auto& row : rows)
+      row.stamp.rank = !row.hidden && rank < limit ? ++rank : 0;
+  }
 
   Row* find(uint64_t id) {
     for (auto& row : rows) if (row.stamp.id == id) return &row;
@@ -135,6 +149,46 @@ class Deck {
   }
 
  public:
+  void enableHistory() { extended = true; }
+
+  bool bookmark(int index, int pixel) {
+    if (!extended || !at(index) || !at(index)->readable() || pixel < 0 || pixel > UINT16_MAX)
+      return false;
+    auto& saved = rows[visible[index]].preview.pixel;
+    if (saved == pixel) return false;
+    saved = uint16_t(pixel);
+    return true;
+  }
+
+  // A live snapshot can arrive while the journal is being read. Never
+  // replace a live row or use an offline record to construct a live index.
+  void restoreHistory(std::vector<Row>&& saved) {
+    if (!extended) return;
+    for (auto& item : saved) {
+      if (auto* row = find(item.stamp.id)) {
+        auto& p = row->preview;
+        const auto& prior = item.preview;
+        if (!row->hidden && p.id == prior.id && row->stamp.turn == item.stamp.turn) {
+          if (p.reply.empty()) {
+            p.reply = std::move(item.preview.reply);
+            p.previous = prior.previous;
+            p.pixel = prior.pixel;
+          } else if (p.reply == prior.reply && p.previous == prior.previous && !p.pixel)
+            p.pixel = prior.pixel;
+        }
+        continue;
+      }
+      item.live = -1;
+      item.observed = {};
+      rows.push_back(std::move(item));
+    }
+    clock = rows.size();
+    for (size_t i = 0; i < rows.size(); ++i) rows[i].recent = clock - i;
+    rankRows();
+    trim();
+    rebuild(false);
+  }
+
   int size() const { return int(visible.size()); }
   int pages() const { return (size() + companion::pageSize - 1) / companion::pageSize; }
   const Row* at(int index) const {
@@ -203,11 +257,14 @@ class Deck {
 
   bool expire(uint32_t now) { return expireMs(uint64_t(now) * 1000); }
   bool expireMs(uint64_t now) {
-    if (now < uint64_t(firstClock) * 1000) return false;
+    if (!extended && now < uint64_t(firstClock) * 1000) return false;
     bool changed = false;
     for (auto& row : rows) {
-      if (!row.hidden && !row.stamp.rank && row.endedMs &&
-          now >= row.endedMs + uint64_t(lifetime) * 1000) {
+      const auto confirmed = row.preview.confirmed;
+      const bool stale = extended && row.live < 0 && confirmed &&
+          (now / 1000 < confirmed || now / 1000 - confirmed >= previewLifetime);
+      if (!row.hidden && (stale || (!row.stamp.rank && row.endedMs &&
+          now >= row.endedMs + uint64_t(lifetime) * 1000))) {
         row.hidden = true;
         row.live = -1;
         row.preview = {};
@@ -262,6 +319,8 @@ class Deck {
       row->hidden = false;
       row->observed.observe(task, newTurn);
       row->preview.update(task, newTurn);
+      if (extended && now / 1000 >= firstClock && now / 1000 <= UINT32_MAX)
+        row->preview.confirmed = uint32_t(now / 1000);
       label(row->name, row->preview.title);
     }
     std::stable_sort(rows.begin(), rows.end(), [](const Row& a, const Row& b) {
@@ -279,15 +338,14 @@ class Deck {
         std::swap(row, *wanted);
       }
     }
-    unsigned rank = 0;
-    for (auto& row : rows)
-      row.stamp.rank = !row.hidden && rank < keep ? ++rank : 0;
+    rankRows();
     trim();
     rebuild(false);
     expireMs(now);
   }
 
   Cache cache() const {
+    if (extended) return {};  // Never export private history into plaintext NVS.
     // Prefer protected entries, unfinished work, recent results, then
     // tombstones. Rows are kept in recent-activity order across reboot.
     size_t counts[4]{};
@@ -330,7 +388,7 @@ class Deck {
   }
 
   bool restore(const Cache& saved) {
-    if (saved.empty() || saved.size() > capacity) return false;
+    if (extended || saved.empty() || saved.size() > capacity) return false;
     Deck next;
     unsigned ranks = 0;
     for (const auto& record : saved) {

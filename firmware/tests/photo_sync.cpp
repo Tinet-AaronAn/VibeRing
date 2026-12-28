@@ -7,14 +7,18 @@
 // Buffered upload stand-in for this wire test. All chunks encode zero bytes.
 namespace photo {
 static uint32_t expected, received;
-static bool active, present;
+static uint32_t cleared;
+static bool active, present, cloud;
 constexpr uint32_t zeroBitmapCrc = 0xca02d5fcu;  // zlib.crc32(bytes(434312))
 bool ready() { return present; }
 uint32_t activeCrc() { return present ? zeroBitmapCrc : 0; }
 bool uploadActive() { return active; }
+bool cloudUploadActive() { return active && cloud; }
+uint32_t clearGeneration() { return cleared; }
 uint32_t uploadReceived() { return received; }
-bool uploadBegin(uint32_t size, uint32_t crc) {
+bool uploadBegin(uint32_t size, uint32_t crc, Source source) {
   assert(!active && size == payloadSize);
+  cloud = source == Source::Cloud;
   active = true;
   expected = crc;
   received = 0;
@@ -56,6 +60,7 @@ int main() {
   assert(!sync.start(session.synced));
   snapshot(session);
   assert(sync.start(session.synced) && photo::uploadReceived() == 0);
+  assert(photo::cloudUploadActive());
 
   // Harness replies only to the requested offset; another snapshot must
   // neither clear the offered CRC nor restart an in-flight transfer.
@@ -104,4 +109,17 @@ int main() {
   assert(sync.start(true));
   sync.reset();
   assert(!photo::uploadActive() && !sync.start(true) && photo::ready());
+
+  sync.offer(1);
+  ++photo::cleared;
+  assert(!sync.start(true));  // USB clear cancels pending welcome.
+  sync.offer(2);
+  assert(sync.start(true));
+  photo::uploadAbort();
+  assert(photo::uploadBegin(photo::payloadSize, 123));  // USB now owns staging.
+  assert(!photo::cloudUploadActive());
+  assert(sync.receive(reply.as<JsonObjectConst>()) == photo::Sync::Stop);
+  assert(photo::uploadActive());
+  photo::uploadAbort();
+  assert(!sync.start(true));
 }

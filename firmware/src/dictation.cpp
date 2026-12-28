@@ -6,6 +6,7 @@
 #include "transport.h"
 #endif
 #include "voice.h"
+#include "voice_cache.h"
 #include <ArduinoJson.h>
 #include <cstdio>
 #include <cstring>
@@ -34,6 +35,17 @@ size_t sent;
 int offset;
 std::vector<std::string> lines;
 bool answering, cancelled;
+#ifdef VIBERING_VOICE_CACHE
+bool attached, offline, replay, preparing, recovering, confirmed, wasSaving;
+uint32_t checkedAt;
+
+void forgetClip() {
+  if (attached) voice_cache::discard();
+  attached = offline = replay = preparing = recovering = confirmed = wasSaving = false;
+}
+#else
+constexpr bool replay = false;
+#endif
 bool discarding = false;
 uint32_t blockedAt;
 bool blocked = false, reportedBlock = false;
@@ -84,6 +96,9 @@ bool newId(char prefix) {
 }
 
 bool send(const char* type) {
+#ifdef VIBERING_VOICE_CACHE
+  if (offline) return false;
+#endif
   JsonDocument doc;
   doc["type"] = type;
   doc["id"] = id.c_str();
@@ -100,6 +115,9 @@ bool send(const char* type) {
 }
 
 void reset() {
+#ifdef VIBERING_VOICE_CACHE
+  forgetClip();
+#endif
   voice::clear();
   answering = false;
   cancelled = false;
@@ -138,9 +156,26 @@ void abortStream(const char* status) {
 }
 
 void uploadFailed(const char* status) {
+#ifdef VIBERING_VOICE_CACHE
+  if (attached) {
+    automatic = false;  // A retried recording always goes through review.
+    attached = voice_cache::seal(false);
+    if (attached) {
+      voice::clear();
+      wasSaving = voice_cache::saving();
+      checkedAt = millis();
+    }
+  }
+  if (!attached && (maxSeconds != 30 || !voice::ready())) return abortStream("上传失败，请重录");
+  if (offline) {
+    // A failed audio.start was never queued, unlike a timed-out handshake.
+    offline = false;
+  } else cancelled = send("audio.cancel");
+#else
   if (maxSeconds != 30) return abortStream("上传失败，请重录");
   // Keep the captured PCM so the user can retry without speaking again.
   cancelled = send("audio.cancel");
+#endif
   message = status;
   enter(Retry);
   sound::play(Cue::Failed);
@@ -150,16 +185,35 @@ void uploadFailed(const char* status) {
 // when capture stops; transcription starts once audio.end is sent.
 bool timedOut(uint32_t now) {
   if (!streamOpen()) return false;
+#ifdef VIBERING_VOICE_CACHE
+  if (offline) return false;
+  if (replay && (!voice_cache::frames() || now - checkedAt >= 1000)) {
+    checkedAt = now;
+    if (!voice_cache::valid()) {
+      abortStream("录音已失效，请重录");
+      return true;
+    }
+  }
+#endif
   if (phase == Recognizing) {
     if (now - since >= recognizeMs()) {
       WS_TRACE("asr.timeout", now-since);
+#ifdef VIBERING_VOICE_CACHE
+      if (attached) uploadFailed("转写超时");
+      else
+#endif
       abortStream("转写超时，请重录");
       return true;
     }
     return false;
   }
   if (stopped) {
-    if (now - stoppedAt >= uploadMs) {
+    uint32_t budget = uploadMs;
+#ifdef VIBERING_VOICE_CACHE
+    // A complete 120 s replay needs at least 72 s at the queue's 12 ms pace.
+    if (replay && phase == Streaming) budget += voice_cache::frames() * voice::frameMs;
+#endif
+    if (now - stoppedAt >= budget) {
       WS_TRACE("upload.timeout", sent, voice::samples()/voice::frameSamples);
       uploadFailed("上传超时");
       return true;
@@ -168,6 +222,14 @@ bool timedOut(uint32_t now) {
   }
   if (phase == Starting && now - since >= connectMs) {
     WS_TRACE("ready.timeout", now-since);
+#ifdef VIBERING_VOICE_CACHE
+    if (attached && voice::recording()) {
+      cancelled = send("audio.cancel");
+      offline = true;
+      automatic = false;
+      return true;
+    }
+#endif
     abortStream("录音连接超时");
     return true;
   }
@@ -329,11 +391,29 @@ void cancel() {
 
 void leaveSession() {
   if (active()) WS_TRACE("voice.link_lost", phase, sent);
+#ifdef VIBERING_VOICE_CACHE
+  if (attached && (streamOpen() || retrying())) {
+    // Freeze at the last published 20 ms block. A disconnect must never
+    // leave a hidden microphone running after the controller leaves detail.
+    const bool interrupted = voice::recording();
+    if (interrupted) voice::stop();
+    if (voice_cache::seal(interrupted)) voice_cache::detach();
+    attached = false; // moveTo() also calls cancel() while already idle.
+  }
+#endif
   reset();
 }
 
-void retry() {
-  if (discarding || phase != Retry || !voice::ready()) return;
+#ifdef VIBERING_VOICE_CACHE
+void tickCache() { voice_cache::tick(); }
+bool syncCache(const companion::Projection& session) { return voice_cache::reconcile(session); }
+void clearCache() {
+  if (attached) reset();
+  else voice_cache::discard();
+}
+#endif
+
+static void startRetry() {
   if (!cancelled) {
     if (!send("audio.cancel")) {
       message = "连接不可用";
@@ -357,8 +437,26 @@ void retry() {
   sound::play(Cue::Lock);
 }
 
+void retry() {
+  if (discarding || phase != Retry) return;
+#ifdef VIBERING_VOICE_CACHE
+  if (attached) {
+    if (preparing || voice_cache::saving()) return;
+    if (!voice_cache::valid()) return finish("录音已失效，请重录");
+    if (recovering && !confirmed) {
+      confirmed = true;
+      sound::play(Cue::Lock);
+      return;
+    }
+    preparing = true;
+    return;
+  }
+#endif
+  if (voice::ready()) startRetry();
+}
+
 void start(const String& selectedTask, const String& selectedTurn, bool forAnswer,
-           uint16_t seconds, bool autoSend, bool toggle) {
+           uint16_t seconds, bool autoSend, bool toggle, const char* request, const char* question) {
   if (active() || !validKey(selectedTask) || !validKey(selectedTurn)) return;
   answering = forAnswer;
   maxSeconds = answering ? 30 : seconds;
@@ -372,18 +470,51 @@ void start(const String& selectedTask, const String& selectedTurn, bool forAnswe
   task = selectedTask;
   turn = selectedTurn;
   resetUploadStats();
+#ifdef VIBERING_VOICE_CACHE
+  if (task != selectedTask || turn != selectedTurn) return finish("内存不足");
+  voice_cache::Target target{};
+  strcpy(target.task, task.c_str());
+  strcpy(target.turn, turn.c_str());
+  target.answer = answering;
+  if (answering && request && question && strlen(request) < sizeof(target.request) &&
+      strlen(question) < sizeof(target.question)) {
+    strcpy(target.request, request);
+    strcpy(target.question, question);
+  }
+  const auto source = voice_cache::open(target, maxSeconds);
+  attached = source != voice_cache::Source::Disabled;
+  if (source == voice_cache::Source::Interrupted || source == voice_cache::Source::Complete) {
+    message = source == voice_cache::Source::Interrupted ? "断线前录音" : "待上传录音";
+    maxSeconds = voice_cache::duration();
+    recovering = cancelled = true;
+    automatic = false;
+    wasSaving = voice_cache::saving();
+    checkedAt = millis();
+    enter(Retry);
+    return;
+  }
+#else
+  (void)request;
+  (void)question;
+#endif
   WS_TRACE("voice.start", maxSeconds, automatic | (latched << 1) | (answering << 2));
   if (task != selectedTask || turn != selectedTurn || !newId('a') || !voice::begin(sound::recordVolume(), maxSeconds)) {
     WS_TRACE("voice.start_failed");
     return finish("麦克风不可用");
   }
+  cancelled = false;
   if (!send("audio.start")) {
     WS_TRACE("audio.start_failed");
+#ifdef VIBERING_VOICE_CACHE
+    if (attached) {
+      offline = cancelled = true;
+      automatic = false;
+    } else
+#endif
     return finish("连接不可用");
   }
   sent = 0;
   stopped = false;
-  cancelled = false;
   shownSeconds = UINT16_MAX;
   enter(Starting);
 }
@@ -403,6 +534,34 @@ void confirm() {
 
 bool poll(bool held) {
   const uint32_t now = millis(), elapsed = now-since;
+#ifdef VIBERING_VOICE_CACHE
+  if (phase == Retry && attached && !voice_cache::saving()) {
+    if (wasSaving || now - checkedAt >= 1000) {
+      checkedAt = now;
+      if (!voice_cache::valid()) {
+        finish("录音已失效，请重录");
+        return true;
+      }
+    }
+    if (wasSaving) {
+      wasSaving = false;
+      return true;
+    }
+    if (preparing && !discarding) {
+      const auto result = voice_cache::prepare();
+      if (result == voice_cache::Read::More) return false;
+      preparing = false;
+      if (result == voice_cache::Read::Failed || !voice_cache::valid()) {
+        finish("录音不完整，请重录");
+      } else {
+        replay = true;
+        recovering = confirmed = false;
+        startRetry();
+      }
+      return true;
+    }
+  }
+#endif
   if (timedOut(now)) return true;
   if (phase == Starting || phase == Streaming) {
     const bool recording = voice::recording();
@@ -413,12 +572,15 @@ bool poll(bool held) {
       stoppedAt = now;
       sound::play(Cue::Stop);
     }
-    if (voice::failedCapture() || (!voice::recording() && !voice::ready())) {
+    if (!replay && (voice::failedCapture() || (!voice::recording() && !voice::ready()))) {
       WS_TRACE("mic.incomplete", voice::failedCapture(), sent);
       abortStream(voice::failedCapture() ? "录音中断，请重录" : "未录到完整音频");
       return true;
     }
-    const size_t samples = voice::samples();
+    size_t samples = voice::samples();
+#ifdef VIBERING_VOICE_CACHE
+    if (replay) samples = voice_cache::frames() * voice::frameSamples;
+#endif
     const size_t frames = samples / voice::frameSamples;
     if (frames < sent || samples % voice::frameSamples) {
       WS_TRACE("mic.incomplete", frames, sent);
@@ -432,6 +594,33 @@ bool poll(bool held) {
     }
     const bool redraw = recording && (stopped || (samples && shownSeconds != samples / voice::sampleRate));
     if (redraw) shownSeconds = samples / voice::sampleRate;
+#ifdef VIBERING_VOICE_CACHE
+    if (attached && !replay && maxSeconds != 30 && !voice_cache::append(frames)) {
+      // PSRAM pressure or >126 s: keep the original network stream, never
+      // publish or retry the captured prefix as if it were a whole clip.
+      voice_cache::discard();
+      attached = false;
+      if (offline) {
+        finish("无法保存，请联网重录");
+        return true;
+      }
+    }
+    if (attached && !offline && maxSeconds != 30 && recording &&
+        pending >= voice::ringFrames - 50) {
+      // A half-open socket can outlive the 12 s network ring. Leave one
+      // second of headroom and finish locally instead of losing the mic.
+      cancelled = send("audio.cancel");
+      offline = true;
+      automatic = false;
+    }
+    if (offline) {
+      // In local-only mode the PSRAM copy owns each released ring slot.
+      while (sent < frames) voice::releaseFrame(sent++);
+      if (!voice::ready()) return redraw;
+      uploadFailed("等待重连");
+      return true;
+    }
+#endif
     if (phase == Streaming) {
       // At most one frame per loop. Do not flood a small WS queue after
       // delayed ready, a redraw or a stalled capture.
@@ -440,7 +629,12 @@ bool poll(bool held) {
       // source; only speed up while more than one frame awaits delivery.
       if (pending && gap >= (pending > 1 ? voice::catchUpMs : voice::frameMs)) {
         uint8_t frame[voice::frameBytes];
-        if (!voice::readFrame(sent, frame)) {
+#ifdef VIBERING_VOICE_CACHE
+        const bool ok = replay ? voice_cache::readFrame(sent, frame) : voice::readFrame(sent, frame);
+#else
+        const bool ok = voice::readFrame(sent, frame);
+#endif
+        if (!ok) {
           WS_TRACE("pcm.missing", sent, frames);
           abortStream("录音中断，请重录");
           return true;
@@ -451,15 +645,20 @@ bool poll(bool held) {
         const bool queued = transportAudio(frame, sizeof(frame));
         traceQueue(now, queued, pending);
         if (!queued) return redraw;
-        voice::releaseFrame(sent);
+        if (!replay) voice::releaseFrame(sent);
         ++sent;
       }
-      if (voice::ready() && sent == frames) {
+      if ((replay || voice::ready()) && sent == frames) {
         if (!send("audio.end")) {
           WS_TRACE("audio.end_failed", sent);
           uploadFailed("网络拥塞，请重试");
         } else {
           WS_TRACE("audio.end", sent, peakBacklog);
+#ifdef VIBERING_VOICE_CACHE
+          // Keep the original until the draft arrives. audio.end being
+          // enqueued does not prove the gateway received the last frames.
+          if (!attached)
+#endif
           voice::clear();
           enter(Recognizing);
         }
@@ -484,13 +683,31 @@ bool poll(bool held) {
 
 bool receive(const String& key, const String& code, const String& text) {
   if ((!streamOpen() && !directPending()) || key != id) return false;
+#ifdef VIBERING_VOICE_CACHE
+  if (offline && code != "forbidden" && code != "unsupported" && code != "stale") return false;
+#endif
   if (timedOut(millis())) return true;
+#ifdef VIBERING_VOICE_CACHE
+  if (attached && streamOpen() && (code == "busy" || code == "asr_unavailable")) {
+    if (voice::recording()) {
+      offline = cancelled = true;
+      automatic = false;
+    } else uploadFailed("转写服务繁忙");
+    return true;
+  }
+#endif
   if (code == "ready" && phase == Starting) {
     WS_TRACE("audio.ready", millis()-since, voice::samples()/voice::frameSamples);
     enter(Streaming);
     lastFrame = since - voice::frameMs;
   } else if (code == "draft" && phase == Recognizing) {
     WS_TRACE("asr.draft", millis()-since);
+#ifdef VIBERING_VOICE_CACHE
+    if (attached) {
+      forgetClip();
+      voice::clear();
+    }
+#endif
     review(text);
   } else if (directPending() && (code == "accepted" || code == "queued")) {
     WS_TRACE("prompt.accepted", code == "queued");
@@ -545,6 +762,25 @@ void draw(dial::Face& face, const char* title) {
   }
   if (retrying()) {
     face.text(title, 0, -146, cyan, 206);
+#ifdef VIBERING_VOICE_CACHE
+    if (attached) {
+      face.text(confirmed ? "确认重新上传？" : message, 0, -61, orange, 300);
+      char length[48];
+      const auto ms = voice_cache::frames() * voice::frameMs;
+      snprintf(length, sizeof(length), "%s %u.%02u 秒", answering ? "语音回答" : "语音续问",
+               unsigned(ms / 1000), unsigned(ms % 1000 / 10));
+      face.text(length, 0, -14, white, 270);
+      const char* action = voice_cache::saving() ? "正在保存录音" :
+          preparing ? "正在校验录音" : recovering && !confirmed ? "长按 PWR 恢复" :
+          "长按 PWR 确认重传";
+      face.text(action, 0, 37, cyan, 280);
+      face.text(voice_cache::stored() ? "重传后仍需核对" :
+                voice_cache::saving() ? "取消将删除录音" : "未保存，仅本次可重试",
+                0, 80, muted, 252, 17);
+      drawCancel(face);
+      return;
+    }
+#endif
     face.text(message ? message : "上传超时", 0, -50, orange, 280, 38);
 #ifdef VIBERING_WS175C
     face.text("长按 PWR 重试上传", 0, 4, cyan, 260);
@@ -563,6 +799,10 @@ void draw(dial::Face& face, const char* title) {
     face.text(timer, 0, 4, white, 220);
 #ifdef VIBERING_WS175C
     face.text(latched ? "短按 PWR 结束" : "松开 PWR 结束", 0, 58, white, 252);
+#ifdef VIBERING_VOICE_CACHE
+    if (offline) face.text("离线录音，结束后保存", 0, 96, orange, 260, 17);
+    else
+#endif
     face.text(answering ? "松开后查看草稿" : automatic ? "转写后自动发送" : "转写后确认发送",
               0, 96, muted, 252, 17);
 #else

@@ -14,12 +14,14 @@ inline bool isReply(bool snapshot, JsonVariantConst type) {
 class Sync {
  public:
   void offer(uint32_t crc) {
+    if (generation_ != clearGeneration()) reset();
+    generation_ = clearGeneration();
     revision_ = crc;
     pending_ = true;
   }
 
   void abort() {
-    if (active_) uploadAbort();
+    if (active_ && cloudUploadActive()) uploadAbort();
     active_ = false;
   }
 
@@ -29,18 +31,19 @@ class Sync {
   }
 
   bool start(bool online) {
+    if (cancelled()) return false;
     if (!pending_ || active_ || !online || uploadActive()) return false;
     if (ready() && activeCrc() == revision_) {
       pending_ = false;
       return false;
     }
-    active_ = uploadBegin(payloadSize, revision_);
+    active_ = uploadBegin(payloadSize, revision_, Source::Cloud);
     return active_;
   }
 
   enum Result { Stop, More, Saved };
   Result receive(JsonObjectConst root) {
-    if (!active_) return Stop;
+    if (cancelled() || !active_) return Stop;
     if (root["type"] == "photo.error") {
       reset();
       return Stop;
@@ -62,6 +65,15 @@ class Sync {
   }
 
  private:
+  // A late reply must not append to or abort a USB transfer. Clearing the
+  // watch also cancels the current welcome, including an offer not yet begun.
+  bool cancelled() {
+    if (generation_ == clearGeneration() && (!active_ || cloudUploadActive())) return false;
+    reset();
+    return true;
+  }
+
+  uint32_t generation_ = 0;
   uint32_t revision_ = 0;
   bool pending_ = false;
   bool active_ = false;

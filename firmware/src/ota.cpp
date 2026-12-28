@@ -1,6 +1,11 @@
 #include "ota.h"
 #include "ota_download.h"
 #include "zenava_auth.h"
+#ifdef VIBERING_WS175C
+#include "ota_cache.h"
+#include "extended_storage.h"
+#include <esp_rom_crc.h>
+#endif
 
 #include <Arduino.h>
 #include <WiFi.h>
@@ -19,9 +24,9 @@ const char* errorName(Error error) {
     static const char* const names[] = {
         "none", "offline", "memory", "tls", "request", "http", "protocol", "manifest", "range",
         "timeout", "deadline", "disconnect", "size", "target", "digest", "partition",
-        "flash-begin", "flash-write", "flash-end", "boot-slot"
+        "flash-begin", "flash-write", "flash-end", "boot-slot", "cache"
     };
-    static_assert(sizeof(names)/sizeof(*names) == size_t(Error::BootSlot)+1, "missing OTA error");
+    static_assert(sizeof(names)/sizeof(*names) == size_t(Error::Cache)+1, "missing OTA error");
     return size_t(error) < sizeof(names)/sizeof(*names) ? names[size_t(error)] : "unknown";
 }
 
@@ -128,18 +133,41 @@ struct ManifestExchange {
     }
 };
 
-struct FlashSink {
+struct Digest {
+    mbedtls_sha256_context sha{};
+    int error = 0;
+    Digest() {
+        mbedtls_sha256_init(&sha);
+        error = mbedtls_sha256_starts_ret(&sha, 0);
+    }
+    ~Digest() { mbedtls_sha256_free(&sha); }
+    bool hash(const char* bytes, size_t len) {
+        if (!error)
+            error = mbedtls_sha256_update_ret(&sha, reinterpret_cast<const unsigned char*>(bytes), len);
+        return !error;
+    }
+    bool matches(const char* expected) {
+        unsigned char digest[32];
+        if (error || mbedtls_sha256_finish_ret(&sha, digest)) return false;
+        char actualHex[kSha256HexSize];
+        static constexpr char hex[] = "0123456789abcdef";
+        for (int i = 0; i < 32; ++i) {
+            actualHex[i * 2] = hex[digest[i] >> 4];
+            actualHex[i * 2 + 1] = hex[digest[i] & 0x0f];
+        }
+        actualHex[64] = 0;
+        return equalSha256(actualHex, expected);
+    }
+};
+
+struct FlashSink : Digest {
     const esp_partition_t* next = esp_ota_get_next_update_partition(nullptr);
     esp_ota_handle_t handle = 0;
-    mbedtls_sha256_context sha{};
     const Manifest& image;
     bool handleOpen = false;
 
-    explicit FlashSink(const Manifest& offered) : image(offered) {
-        mbedtls_sha256_init(&sha);
-    }
+    explicit FlashSink(const Manifest& offered) : image(offered) {}
     ~FlashSink() {
-        mbedtls_sha256_free(&sha);
         if (handleOpen) esp_ota_abort(handle);
     }
 
@@ -152,26 +180,15 @@ struct FlashSink {
             const int rc = esp_ota_begin(next, OTA_WITH_SEQUENTIAL_WRITES, &handle);
             if (rc != ESP_OK) return {Error::FlashBegin, 0, rc};
             handleOpen = true;
-            if (mbedtls_sha256_starts_ret(&sha, 0)) return {Error::Digest};
         }
         const int rc = esp_ota_write(handle, bytes, len);
         if (rc != ESP_OK) return {Error::FlashWrite, 0, rc};
-        const int hash = mbedtls_sha256_update_ret(&sha, reinterpret_cast<const unsigned char*>(bytes), len);
-        if (hash) return {Error::Digest, 0, hash};
+        if (!hash(bytes, len)) return {Error::Digest, 0, error};
         return {};
     }
 
     Result finish() {
-        unsigned char digest[32];
-        if (mbedtls_sha256_finish_ret(&sha, digest)) return {Error::Digest};
-        char actualHex[kSha256HexSize];
-        static constexpr char kHex[] = "0123456789abcdef";
-        for (int i = 0; i < 32; ++i) {
-            actualHex[i * 2] = kHex[digest[i] >> 4];
-            actualHex[i * 2 + 1] = kHex[digest[i] & 0x0f];
-        }
-        actualHex[64] = 0;
-        if (!equalSha256(actualHex, image.sha256)) return {Error::Digest};
+        if (!matches(image.sha256)) return {Error::Digest, 0, error};
         handleOpen = false;
         const int end = esp_ota_end(handle);
         if (end != ESP_OK) return {Error::FlashEnd, 0, end};
@@ -181,8 +198,36 @@ struct FlashSink {
     }
 };
 
-using Transfer = Download<FlashSink>;
+#ifdef VIBERING_WS175C
+struct CacheFlash : Digest {
+    const esp_partition_t* image = wsstore::partition(wsstore::Region::Ota);
+    const esp_partition_t* journal = wsstore::partition(wsstore::Region::Diagnostics);
+    static constexpr uint32_t base = 0xf0000; // reserved tail, outside diagnostic ring
+    bool success(int rc) {
+        if (rc != ESP_OK) error = rc;
+        return rc == ESP_OK;
+    }
+    bool metadata(uint32_t pos, void* data, size_t n) {
+        return success(esp_partition_read(journal, base + pos, data, n));
+    }
+    bool publish(uint32_t pos, const void* data, size_t n) {
+        return success(esp_partition_write(journal, base + pos, data, n));
+    }
+    bool reset() { return success(esp_partition_erase_range(journal, base, 4096)); }
+    bool erase(uint32_t pos, size_t n) { return success(esp_partition_erase_range(image, pos, n)); }
+    bool read(uint32_t pos, void* data, size_t n) {
+        return success(esp_partition_read(image, pos, data, n));
+    }
+    bool write(uint32_t pos, const void* data, size_t n) {
+        return success(esp_partition_write(image, pos, data, n));
+    }
+    uint32_t checksum(uint32_t crc, const char* bytes, size_t n) {
+        return esp_rom_crc32_le(crc, reinterpret_cast<const uint8_t*>(bytes), n);
+    }
+};
+#endif
 
+template<class Transfer>
 struct Response {
     Transfer& transfer;
     RangeHeaders headers;
@@ -264,6 +309,35 @@ struct Response {
     }
 };
 
+template<class Sink>
+Result receive(Download<Sink>& download, char* chunk, Budget& budget) {
+    using Transfer = Download<Sink>;
+    return download.run([&](Transfer& t) {
+        return Response<Transfer>(t).receive(chunk, 2048, budget);
+    }, [&](Result error) { return retry(budget, error); });
+}
+
+Result install(char* chunk, Budget& budget) {
+    FlashSink sink(manifest);
+#ifdef VIBERING_WS175C
+    if (wsstore::available()) {
+        CacheFlash flash;
+        StagedImage<CacheFlash, FlashSink> cache(manifest, flash, sink, chunk, 2048);
+        Download<decltype(cache)> download(manifest, cache);
+        const Result restored = cache.restore(download.target, download.written);
+        if (restored.error != Error::None) return restored;
+        {
+            Guard guard;
+            flow.onProgress(download.written, manifest.size);
+        }
+        if (download.written == manifest.size) return cache.finish(true);
+        return receive(download, chunk, budget);
+    }
+#endif
+    Download<FlashSink> download(manifest, sink);
+    return receive(download, chunk, budget);
+}
+
 }  // namespace
 
 void begin() {
@@ -327,11 +401,7 @@ void tick() {
     }
     std::unique_ptr<char[]> chunk(new (std::nothrow) char[2048]);
     if (!chunk) return fail({Error::Memory});
-    FlashSink sink(manifest);
-    Transfer download(manifest, sink);
-    const Result result = download.run([&](Transfer& t) {
-        return Response(t).receive(chunk.get(), 2048, budget);
-    }, [&](Result error) { return retry(budget, error); });
+    const Result result = install(chunk.get(), budget);
     if (result.error != Error::None) return fail(result);
 
     {

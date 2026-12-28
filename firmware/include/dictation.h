@@ -6,6 +6,7 @@
 #endif
 
 namespace dial { struct Face; }
+namespace companion { struct Projection; }
 
 namespace dictation {
 bool active();
@@ -20,12 +21,20 @@ bool touchCancel(int x, int y);
 settings::Event gesture(settings::Keys& keys, uint32_t now, bool a, bool b, bool touch, int x, int y);
 bool canSend();
 void start(const String& task, const String& turn, bool forAnswer = false,
-           uint16_t seconds = 30, bool automatic = false, bool toggle = false);
+           uint16_t seconds = 30, bool automatic = false, bool toggle = false,
+           const char* request = "", const char* question = "");
+#ifdef VIBERING_WS175C
+// Call on every loop (including while disconnected), after accepting a full
+// snapshot, and BEFORE invalidating a revoked identity/grant, respectively.
+void tickCache();
+bool syncCache(const companion::Projection& session);
+void clearCache();
+#endif
 const char* answerDraft();
 bool directPending();
 const char* resultMessage();
 void cancel();       // Local input cannot retract an already submitted prompt.
-void leaveSession(); // Discard state when the original session is gone.
+void leaveSession(); // Drop live state. Eligible WS clips can be explicitly recovered.
 void confirm();
 void retry();
 void scroll(settings::Event event);

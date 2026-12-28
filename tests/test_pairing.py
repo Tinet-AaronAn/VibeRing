@@ -31,6 +31,36 @@ class PairingTests(unittest.TestCase):
     def requests(self):
         return [json.loads(call.args[0]) for call in self.device.write.call_args_list]
 
+    def test_flash_diagnostics_requires_extended_layout(self):
+        self.respond()
+        with self.assertRaisesRegex(ValueError, "32 MiB"):
+            self.run_cli("flash-diagnostics", "COM3")
+        self.assertEqual(self.requests(), [{"type": "status"}])
+
+    def test_running_offset_uses_known_waveshare_slots_only(self):
+        for value in (0x10000, 0x650000, 0, "0x650000", True, 0xc90000):
+            self.status.update(boardId="waveshare-175c", runningOffset=value)
+            self.respond()
+            self.assertEqual(pairing._status(self.device).get("runningOffset"),
+                             hex(value) if value in (0x10000, 0x650000) else None)
+
+    def test_flash_diagnostics_filters_device_input(self):
+        self.status.update(extendedStorage=True, boardId="waveshare-175c")
+        event = dict(type="ota", stage="install", error="cache", code=-1, http=206,
+                     progress=54, retries=3, seq=3, boot=1, ms=30000)
+        result = dict(available=True, events=[dict(type="boot", seq=1, boot=1, ms=0, reason=1),
+                                              dict(type="wifi", seq=2, boot=1, ms=42, reason=202), event])
+        self.respond(dict(type="flashDiagnostics", **result))
+        self.run_cli("flash-diagnostics", "COM3")
+        self.assertEqual(self.requests()[-1], {"type": "flashDiagnostics"})
+        self.assertEqual(json.loads(self.output.getvalue()), result)
+        for bad in (dict(event, ssid="private"), dict(event, progress=True),
+                    dict(event, error="private"), dict(event, stage="unknown")):
+            self.respond(dict(type="flashDiagnostics", available=True, events=[bad]))
+            with self.assertRaises(ValueError):
+                self.run_cli("flash-diagnostics", "COM3")
+        self.assertNotIn("private", self.output.getvalue())
+
     def test_first_pair_sends_only_token(self):
         self.tty.return_value = False
         self.respond({"type": "paired"})

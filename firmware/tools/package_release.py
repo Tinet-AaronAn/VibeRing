@@ -4,20 +4,25 @@ from hashlib import sha256
 import json
 from pathlib import Path
 import re
-import struct
 import subprocess
 import tempfile
 import tomllib
 import zipfile
 
+if __package__:
+    from . import migrate_waveshare as migration
+else:
+    import migrate_waveshare as migration
+
 
 ROOT = Path(__file__).resolve().parents[2]
 PIO = ROOT / "firmware/.pio"
-STOPWATCH = "m5stack-stopwatch"
-WAVESHARE = "waveshare-175c"
+STOPWATCH = migration.STOPWATCH
+WAVESHARE = migration.WAVESHARE
+MIGRATION_TOOL = Path(migration.__file__)
 BOOT_APP = PIO / "core/packages/framework-arduinoespressif32/tools/partitions/boot_app0.bin"
 OUTPUT = ROOT / "firmware/.build/release"
-MAX_OTA_SIZE = 6 * 1024 * 1024
+MAX_OTA_SIZE = migration.MAX_OTA_SIZE
 
 
 def check_version(version, tag):
@@ -28,26 +33,16 @@ def check_version(version, tag):
         raise ValueError(f"Tag {tag!r} does not match pyproject.toml (v{version})")
 
 
-def check_image(image, name):
-    # ESP image header: magic, 16 MB flash, ESP32-S3 chip ID and appended hash.
-    if (len(image) < 56 or image[0] != 0xe9 or image[3] >> 4 != 4
-            or image[12:14] != b"\x09\x00" or image[23] != 1
-            or sha256(image[:-32]).digest() != image[-32:]):
-        raise ValueError(f"Invalid ESP32-S3 16 MB image or checksum: {name}")
+def check_image(image, board):
+    if (board not in migration.FLASH_HEADER or
+            migration.image_bytes(image, (migration.FLASH_HEADER[board],), board) != image):
+        raise ValueError(f"{board}: unexpected board or trailing image data")
 
 
-def check_layout(table):
-    # The merge offsets below are valid only for the shipped default_16MB.csv.
-    slots = {}
-    for offset in range(0, len(table) - 31, 32):
-        magic, kind, subtype, addr, size = struct.unpack_from("<HBBII", table, offset)
-        if magic != 0x50aa:
-            break
-        if kind == 0 or (kind, subtype) == (1, 0):
-            slots[kind, subtype] = (addr, size)
-    if slots != {(1, 0): (0xe000, 0x2000), (0, 16): (0x10000, 0x640000),
-                 (0, 17): (0x650000, 0x640000)}:
-        raise ValueError("Unexpected OTA partition layout; review factory merge offsets")
+def check_layout(table, board):
+    # Exact match includes every label, offset, size, flag, MD5 and padding byte.
+    if board not in migration.FLASH_HEADER or table != migration.partition_table(board):
+        raise ValueError(f"{board}: unexpected partition layout")
 
 
 def checksum(name, data):
@@ -55,20 +50,12 @@ def checksum(name, data):
 
 
 def check_application(app, board, version):
-    check_image(app, board)
     if not 0 < len(app) <= MAX_OTA_SIZE:
         raise ValueError(f"{board}: application must be between 1 byte and 6 MiB")
-    if f"VibeRing v{version}\0".encode() not in app:
+    check_image(app, board)
+    if migration.image_version(app) != version:
         raise ValueError(f"{board}: version mismatch; rebuild with make firmware")
-    # Require independently compiled USB, HTTP and embedded OTA identities.
-    markers = re.findall(rb'"boardId":"([^"]+)","ota":(true|false)', app)
-    paths = re.findall(rb'/api/companions/firmware/([a-z0-9-]+)/latest', app)
-    target = f"VIBERING_TARGET:{board}:{version}:END".encode()
-    if (board not in (STOPWATCH, WAVESHARE) or paths != [board.encode()]
-            or b"/api/companions/firmware/latest" in app
-            or markers != [(board.encode(), b"true")]
-            or app.count(b"VIBERING_TARGET:") != 1 or target not in app):
-        raise ValueError(f"{board}: board identity or OTA support mismatch")
+    migration.check_identity(app, board, version)
 
 
 def images(board, version):
@@ -77,8 +64,12 @@ def images(board, version):
              0xe000: BOOT_APP, 0x10000: build / "firmware.bin"}
     app = parts[0x10000].read_bytes()
     check_application(app, board, version)
-    check_image(parts[0].read_bytes(), f"{board}: bootloader")
-    check_layout(parts[0x8000].read_bytes())
+    boot = parts[0].read_bytes()
+    check_image(boot, board)
+    table = parts[0x8000].read_bytes()
+    check_layout(table, board)
+    if len(boot) > 0x8000 or BOOT_APP.read_bytes() != migration.INITIAL_OTA:
+        raise ValueError(f"{board}: bootloader overlap or unexpected boot_app0.bin")
     with tempfile.TemporaryDirectory() as tmp:
         merged = Path(tmp) / "factory.bin"
         subprocess.run([
@@ -87,12 +78,9 @@ def images(board, version):
             *(arg for offset, path in parts.items() for arg in (hex(offset), path)),
         ], check=True)
         factory = merged.read_bytes()
-    for offset, path in parts.items():
-        data = path.read_bytes()
-        if not data or factory[offset:offset+len(data)] != data:
-            raise ValueError(f"{board}: factory mismatch at {offset:#x}")
-    if factory[0x9000:0xe000] != b"\xff" * 0x5000 or factory[0x10000:] != app:
-        raise ValueError(f"{board}: unexpected factory NVS or application")
+    expected = boot.ljust(0x8000, b"\xff") + table.ljust(0x6000, b"\xff") + migration.INITIAL_OTA + app
+    if factory != expected:
+        raise ValueError(f"{board}: unexpected factory image, offsets or padding")
     return factory, app
 
 
@@ -114,7 +102,8 @@ def package(version, tag):
     write_bundle(archive, ROOT / "docs/first-flash.md", {"factory.bin": factory})
     usb = OUTPUT / f"{prefix}-{WAVESHARE}-usb.zip"
     write_bundle(usb, ROOT / "firmware/waveshare-175c.md",
-                 {"factory.bin": ws_factory, "application.bin": ws_app})
+                 {"factory.bin": ws_factory, "application.bin": ws_app,
+                  MIGRATION_TOOL.name: MIGRATION_TOOL.read_bytes()})
 
     assets = [archive, usb]
     boards = []

@@ -3,6 +3,11 @@
 #ifdef VIBERING_WS175C
 #include "ws_board.h"
 #include "ws_display.h"
+#include "extended_storage.h"
+#include "flash_diagnostics.h"
+#include "history_cache.h"
+#include "private_cache.h"
+#include "wake_dial.h"
 #else
 #include <M5Unified.h>
 #endif
@@ -114,6 +119,9 @@ retention::Cache savedHome{};
 Preferences homePrefs;
 constexpr char homeKey[] = "home-v1";
 uint8_t cachedSlots = 0;
+#ifdef VIBERING_WS175C
+bool extendedHistory = false, historyStorage = false;
+#endif
 bool resuming = false;
 dial::Battery battery{-1, false};
 int wifiBars = -1;
@@ -200,6 +208,12 @@ void updateHistory(bool keepPlace = false) {
     append(saved->reply);
   }
   reader.layout(history.size(), oldStart, replyStart, keepPlace);
+#ifdef VIBERING_WS175C
+  if (extendedHistory && saved) {
+    if (keepPlace) deck.bookmark(indexOf(focus), reader.pixel());
+    else history_cache::seek(reader, saved->pixel);
+  }
+#endif
   historyOffset = reader.pixel();
 }
 
@@ -278,17 +292,44 @@ void abbreviate(char (&name)[40], const std::string& title) {
   face.slotName(name, fits(title, 2048) ? title.c_str() : nullptr, 196);
 }
 
+#ifdef VIBERING_WS175C
+void clearPrivateHistory() {
+  // Cancel first: a queued write must never recreate data under a new key.
+  history_cache::reset();
+  private_cache::clear();  // Shared epoch also invalidates all cached audio.
+  cachedSlots = 0;
+}
+#endif
+
 bool clearHome() {
   cachedSlots = 0;
   resuming = false;
   savedHome = {};
   deck = {};
+#ifdef VIBERING_WS175C
+  if (extendedHistory) {
+    clearPrivateHistory();
+    deck.enableHistory();
+  }
+#endif
   moveTo(0, false);
   return !homePrefs.isKey(homeKey) || homePrefs.remove(homeKey);
 }
 
 void restoreHome() {
   // Same namespace as USB unpair. Never import legacy, unscoped labels.
+#ifdef VIBERING_WS175C
+  extendedHistory = wsstore::available();
+  if (extendedHistory) {
+    deck.enableHistory();
+    // Even a missing key, clock or unavailable PSRAM must not switch this
+    // layout back to writing unencrypted labels in NVS.
+    historyStorage = homePrefs.begin("watch-net", false) &&
+                     (!homePrefs.isKey(homeKey) || homePrefs.remove(homeKey));
+    if (!historyStorage || !zenava::mayDisplay()) clearPrivateHistory();
+    return;  // Restore asynchronously once the wall clock is trustworthy.
+  }
+#endif
   if (!homePrefs.begin("watch-net", false)) return;
   if (!homePrefs.isKey(homeKey)) return;
   if (zenava::bound()) {
@@ -312,6 +353,12 @@ void restoreHome() {
 }
 
 void saveHome() {
+#ifdef VIBERING_WS175C
+  if (extendedHistory) {
+    history_cache::changed(millis());
+    return;
+  }
+#endif
   auto cache = deck.cache();
   const size_t length = cache.size() * sizeof(retention::Record);
   if (!length || (cache.size() == savedHome.size() &&
@@ -322,6 +369,31 @@ void saveHome() {
     for (const auto& r : savedHome) cachedSlots += r.stamp.rank != retention::retired;
   }
 }
+
+#ifdef VIBERING_WS175C
+void serviceHistory(uint32_t now) {
+  if (!historyStorage || !zenava::mayDisplay() || ota::status().installing() ||
+      dictation::active()) return;
+  const int open = historyOpen() ? indexOf(focus) : -1;
+  int resume = -1;
+  const auto result = history_cache::poll(deck, lastGrant, open, now, wallMillis() / 1000,
+      shuttingDown || (keys.idle() && !reader.moving() && !receipt.pending()),
+      shuttingDown, cachedSlots, resume);
+  if (result == history_cache::Result::WrongScope) {
+    // A newer welcome won the race with the scan. Only its live data is
+    // in the deck, so discard the old epoch without dropping that session.
+    dictation::clearCache();
+    clearPrivateHistory();
+    saveHome();
+  } else if (result == history_cache::Result::Restored) {
+    if (!session.synced && !menu.open && !detail && !receipt.pending() &&
+        keys.idle() && resume >= 0 && deck.at(resume)->live < 0)
+      moveTo(resume, true);
+    else if (open >= 0) updateHistory();
+    dirty = true;
+  }
+}
+#endif
 
 void updateDeck(const companion::Projection& previous, const companion::Projection& next) {
   if (!next.caps.preview) {
@@ -755,6 +827,7 @@ String updateLabel(const ota::Status& update, String& action) {
     case State::Available: return waveshare ? "长按 PWR 安装" : "长按 B 安装";
     case State::InstallPending: return "准备安装";
     case State::Downloading:
+      if (update.progress == 100) return "正在安装";
       action = String("下载 ") + update.progress + "%";
       return String(update.bytesPerSecond / 1024) + " KiB/s";
     case State::UpToDate: return "已是最新";
@@ -772,10 +845,16 @@ void drawSystem() {
   else if (update.installing()) label("更新中，请勿关机", 0, -107, orange);
   else if (menuError) label(menuError, 0, -107, orange);
   else if (offer) face.text((String("新版本 v") + update.version).c_str(), 0, -107, green, 316, 17);
-  else if (waveshare) face.text(menu.onUpdate() ? "1.75C  v" VIBERING_VERSION "  PWR 检查" :
-                                                  "1.75C  v" VIBERING_VERSION, 0, -107, muted, 300, 17);
+#ifdef VIBERING_WS175C
+  else {
+    String info = wsstore::available() ? "32 MiB  v" VIBERING_VERSION : "16 MiB  v" VIBERING_VERSION;
+    if (menu.onUpdate()) info += "  PWR 检查";
+    face.text(info.c_str(), 0, -107, muted, 316, 17);
+  }
+#else
   else face.text(menu.onUpdate() ? "v" VIBERING_VERSION "  A 切换  长按 A 返回  B 检查" :
                                    "v" VIBERING_VERSION "  A 切换  长按 A 返回", 0, -107, muted, 316, 17);
+#endif
   String action = offer ? "安装更新" : update.installing() ? "正在更新" : "检查更新";
   const String value = updateLabel(update, action);
 #ifdef VIBERING_WS175C
@@ -875,6 +954,21 @@ void drawMenu() {
   face.text("右滑返回", 0, 166, muted, 150, 17);
 }
 
+template<class Canvas>
+void drawWake(Canvas& canvas, const uint16_t* image) {
+  photo::drawSplash(canvas, image);
+#ifdef VIBERING_WS175C
+  const auto* pack = wake_dial::current();
+  const auto utc = time(nullptr);
+  if (!pack || utc < 1704067200) return;
+  canvas.fillRoundRect(145, 324, 176, 56, 28, 0);
+  uint16_t line[wake_dial::width];
+  for (unsigned y = 0; y < wake_dial::height; ++y) {
+    if (pack->row(utc, y, line)) photo::pushImage(canvas, 163, 336 + y, wake_dial::width, 1, line);
+  }
+#endif
+}
+
 void render(uint32_t now) {
   static bool wasMoving = false;
   static uint32_t lastFrame = 0, lastWave = 0;
@@ -886,11 +980,11 @@ void render(uint32_t now) {
     const auto* image = photo::pixels();
     if (image && (dirty || !splashDrawn)) {
       if (buffered) {
-        photo::drawSplash(frame, image);
+        drawWake(frame, image);
         frame.pushSprite(&lcd, 0, 0);
       } else {
         lcd.startWrite();
-        photo::drawSplash(lcd, image);
+        drawWake(lcd, image);
         lcd.endWrite();
       }
       splashDrawn = true;
@@ -1331,7 +1425,7 @@ void input(uint32_t now) {
     keys.drain();  // Single keys only wake. A+B can continue into settings.
     lcd.wakeup();
     if (notify) ++messageWakes;
-    if (interaction && values[WakePhoto] && photo::ready()) wakeSplash.start(now);
+    if (interaction && values[WakePhoto] && photo::prepareWake()) wakeSplash.start(millis());
   }
   if (notify || change == settings::Screen::Wake) {
     lcd.setBrightness(brightnessLevels[values[Brightness]]);
@@ -1412,6 +1506,10 @@ void input(uint32_t now) {
     reader.update(now, keys.touching(), keys.verticalDrag(), keys.touchY, touch.y-cy, values[Animation]);
     // A finger already moved the viewport while down. Only B/PWR adds a line.
     if (event == Event::ClickB) reader.step();
+#ifdef VIBERING_WS175C
+    if (extendedHistory && before != reader.pixel() &&
+        deck.bookmark(indexOf(focus), reader.pixel())) history_cache::changed(now);
+#endif
     if (!wasBottom && reader.bottom()) {
       sound::play(Cue::Bottom);
       if (!waveshare && values[Vibration] && !messagePulse.active) {
@@ -1484,7 +1582,9 @@ void input(uint32_t now) {
     if (event == Event::Confirm) return submit();
     if (event == Event::Record && voiceAnswer() && voiceAvailable()) {
       form.warning = nullptr;
-      dictation::start(current().id.c_str(), current().turn.c_str(), true, 30, false, waveshare);
+      const auto& card = current().card;
+      dictation::start(current().id.c_str(), current().turn.c_str(), true, 30, false, waveshare,
+                       card.request.c_str(), card.items[form.index].id.c_str());
     } else {
       const auto before = form.page;
       const auto result = form.input(current().card.items, event, keys.touchX, keys.touchY);
@@ -1629,6 +1729,9 @@ DisplayStatus displayStatus() {
 }
 
 void onCompanionScopeReset() {
+#ifdef VIBERING_WS175C
+  dictation::clearCache();
+#endif
   invalidate();
   clearHome();
   lastGrant = {};
@@ -1659,7 +1762,12 @@ bool onCompanionMessage(const String& text) {
         onCompanionScopeReset();
         return false;
       }
-      if (lastGrant.status && !lastGrant.sameGrant(next.caps)) onCompanionScopeReset();
+      bool changed = lastGrant.status && !lastGrant.sameGrant(next.caps);
+#ifdef VIBERING_WS175C
+      if (extendedHistory && (!next.caps.preview || history_cache::grantChanged(next.caps)))
+        changed = true;
+#endif
+      if (changed) onCompanionScopeReset();
       else if (!next.caps.preview) clearHome();
       lastGrant = next.caps;
       session = std::move(next);
@@ -1672,9 +1780,24 @@ bool onCompanionMessage(const String& text) {
       if (result == photo::Sync::Saved) dirty = true;
       return true;
     }
-    if (type == "ack" && available()) receiveAck(root);
+    if (type == "ack" && available()) {
+#ifdef VIBERING_WS175C
+      const auto before = session.caps;
+#endif
+      receiveAck(root);
+#ifdef VIBERING_WS175C
+      if (extendedHistory && companion::field(root["code"]) == "forbidden" &&
+          !before.sameGrant(session.caps)) {
+        onCompanionScopeReset();
+        return false;  // Require a fresh welcome after a grant was withdrawn.
+      }
+#endif
+    }
     if (type != "snapshot") return true;
     if (snapshot(root)) {
+#ifdef VIBERING_WS175C
+      dirty |= dictation::syncCache(session);
+#endif
       if (photoSync.start(available())) requestPhotoChunk();
       return true;
     }
@@ -1705,6 +1828,8 @@ void setup() {
   if (waveshare) values[Vibration] = 0;
 #ifdef VIBERING_WS175C
   if (const uint32_t pwrOffMs = ws::powerOffLevelMs()) powerKey.setWindow(pwrOffMs);
+  wsstore::begin();
+  flashdiag::begin();
 #endif
   sound::configure(sound::Mode(values[SoundMode]), values[Volume]);
   cx = lcd.width()/2;
@@ -1726,7 +1851,13 @@ void setup() {
 void loop() {
   if (session.synced && !transportOnline()) invalidate();
   transportLoop();
-#ifndef VIBERING_WS175C
+#ifdef VIBERING_WS175C
+  flashdiag::update(ota::status());
+  flashdiag::tick();
+  dictation::tickCache();
+  if (!ota::status().installing() && !dictation::active() && !history_cache::busy())
+    private_cache::tick();
+#else
   M5.update();
 #endif
   const uint32_t now = millis();
@@ -1738,7 +1869,14 @@ void loop() {
     photo::clear();
     wakeSplash.skip();
   }
-  if (!zenava::mayDisplay() && (session.caps.status || lastGrant.status || cachedSlots || deck.size()))
+  const bool allowed = zenava::mayDisplay();
+  bool resetScope = session.caps.status || lastGrant.status || cachedSlots || deck.size();
+#ifdef VIBERING_WS175C
+  static bool wasAllowed = false;
+  resetScope |= extendedHistory && wasAllowed;
+  wasAllowed = allowed;
+#endif
+  if (!allowed && resetScope)
     onCompanionScopeReset();
   wasBound = bound;
   wasConfigured = configured;
@@ -1777,6 +1915,9 @@ void loop() {
     pollDaily(now);
     input(now);
   }
+#ifdef VIBERING_WS175C
+  serviceHistory(millis());
+#endif
   if (shuttingDown) {
     // Keep draining the transport above, but do not let a new notification
     // replace the closing phrase. A boot-time OTA may have begun meanwhile.

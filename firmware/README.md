@@ -1,11 +1,13 @@
-# VibeRing v2.4.3 固件
+# VibeRing v2.5.0 固件
 
 每次交付新的固件改动（包括本地真机测试）都要先递增版本号，默认升补丁位，同步 `pyproject.toml` 和 `uv.lock` 后重新构建。刷写后通过 USB 回读 `version`，确认与本次构建一致。
 
 两款设备均为 ESP32-S3、8 MB OPI PSRAM、466 × 466 圆屏。先核对机身、板型和物理 Flash 容量，再选镜像。**不要混刷或将两个包解压到同一目录。**
 
 - `m5stack-stopwatch`：M5Stack StopWatch，16 MB Flash。[首次烧录](../docs/first-flash.md)用 `VibeRing-vX.Y.Z-factory.zip`，已有 OTA 的旧版可通过 Harness 兼容通道升级。
-- `waveshare-175c`：Waveshare ESP32-S3-Touch-AMOLED-1.75C，32 MB Flash，使用前 16 MiB。[首刷和旧版迁移](waveshare-175c.md)用 `VibeRing-vX.Y.Z-waveshare-175c-usb.zip`。从 2.3.x 及更早版本先用 USB 升级一次到 2.4.0 或更高版本，后续使用微雪独立 OTA。
+- `waveshare-175c`：Waveshare ESP32-S3-Touch-AMOLED-1.75C，32 MB Flash。[首刷和旧版迁移](waveshare-175c.md)用 `VibeRing-vX.Y.Z-waveshare-175c-usb.zip`。2.3.x 需用 USB 迁移；2.4.x 可走微雪独立 OTA，但只有 USB 更新引导程序和分区表后才能启用新增分区。
+
+微雪 v2.5.0 的引导程序和应用镜像头均为 32 MB。[分区表](waveshare-175c.csv)原位保留 `default_16MB.csv` 的 NVS、`otadata`、`app0`、`app1`、`spiffs` 和 `coredump`。后 16 MiB 依次为 `ota_cache`（6 MiB）、`voice_cache`（4 MiB）、`history`（3 MiB）、`resources`（2 MiB）和 `diagnostics`（1 MiB）。两板 OTA 槽均仍为 `0x640000` 字节，应用发布上限仍为 6 MiB。旧布局接收新版微雪应用后按实际分区降级运行，不会自动迁移或占用未知高区。
 
 固件直接连接 Zenava Harness。当前信任域名和根证书分别见 `include/zenava_auth_logic.h` 和 `include/zenava_ca.h`。变更部署时需要核对受信任的工作台域名和完整证书链后重新构建。不要用关闭验证的方式排查校时或证书问题。
 
@@ -28,7 +30,7 @@ make test
 
 [打包脚本](tools/package_release.py)与标签工作流约定共 **8 个附件**（`X.Y.Z` 为项目版本）：
 
-- 两个 USB 包：`VibeRing-vX.Y.Z-factory.zip`、`VibeRing-vX.Y.Z-waveshare-175c-usb.zip`。均含各自的 `factory.bin`、`SHA256SUMS`、`README.md`，仅微雪另含 `application.bin`。
+- 两个 USB 包：`VibeRing-vX.Y.Z-factory.zip`、`VibeRing-vX.Y.Z-waveshare-175c-usb.zip`。均含各自的 `factory.bin`、`SHA256SUMS`、`README.md`，仅微雪另含 `application.bin` 和离线工具 `migrate_waveshare.py`。包内 SHA-256 覆盖所有镜像及迁移工具。
 - 两个独立应用镜像：`VibeRing-vX.Y.Z-m5stack-stopwatch-ota.bin`、`VibeRing-vX.Y.Z-waveshare-175c-ota.bin`，各自内嵌 `VIBERING_TARGET:<boardId>:<version>:END`。
 - 双板索引 `ota-boards.json`：`schemaVersion: 1`，`boards` 每项含 `boardId`、`version`、`file`、`size`（字节）和 `sha256`。
 - 旧版兼容对：`ota.json` 和 `VibeRing-vX.Y.Z-ota.bin`，**只对应 StopWatch**，无型号镜像与 StopWatch 板型镜像内容相同。
@@ -53,7 +55,7 @@ make test
 
 先用 `uv run --locked python -m serial.tools.list_ports -v` 确认目标端口。两款设备首刷都从 `0x0` 写入各自的 `factory.bin`，会清除配置。先按对应指南验证型号、安全状态并完整备份。
 
-- **微雪旧版迁移**：严格按[包内说明](waveshare-175c.md)操作。仅限 USB 专用旧版沿用原 VibeRing 1.75C 的 16 MiB 布局，且已核实当前从 `app0`（`0x10000`）启动时，才可写 `application.bin` 保留 NVS。
+- **微雪旧版迁移**：严格按[包内说明](waveshare-175c.md)操作。离线工具要求已核对的 32 MiB 完整备份、空白高区、原版低区布局和独立确认的实际运行地址。核对启动记录两扇区和活动镜像后，只写引导程序、分区表和当前 `app0`（`0x10000`）或 `app1`（`0x650000`），全片回读确认 NVS、绑定、照片和另一槽未被覆盖。断电可能导致无法启动，须用原机备份恢复。不能确认时停止。
 - **StopWatch 开发调试**：仅当已经使用本项目默认 16 MB 分区、确认从 `0x10000` 启动，且未启用安全启动或 Flash 加密时，可用 `uvx --from esptool==5.7.0 esptool --chip esp32s3 -p /dev/cu.usbmodem2101 write-flash 0x10000 firmware/.pio/build/m5stack-stopwatch/firmware.bin` 仅写应用。替换示例端口。
 
 **OTA 之后不要假定活动分区仍在 `0x10000`。** 先核对分区表、当前启动槽和镜像大小。不能确定时优先使用表端更新。保留配置需要保留原 NVS 分区和 USB 管理身份，不要整片擦除。

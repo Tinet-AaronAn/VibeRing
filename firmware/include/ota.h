@@ -11,7 +11,7 @@ enum class State {
 enum class Error : uint8_t {
     None, Offline, Memory, Tls, Request, Http, Protocol, Manifest, Range,
     Timeout, Deadline, Disconnected, Size, Target, Digest, Partition,
-    FlashBegin, FlashWrite, FlashEnd, BootSlot
+    FlashBegin, FlashWrite, FlashEnd, BootSlot, Cache
 };
 const char* errorName(Error error);
 

@@ -3,6 +3,9 @@
 #include "zenava_auth_logic.h"
 #include "zenava_ca.h"
 #include "zenava_storage.h"
+#ifdef VIBERING_WS175C
+#include "private_cache.h"
+#endif
 
 #include <ArduinoJson.h>
 #include <WiFiClientSecure.h>
@@ -106,6 +109,9 @@ void publish() {
         memset(user, 0, sizeof(user));
     }
     if (!flow.bound && refresh[0]) {
+#ifdef VIBERING_WS175C
+        private_cache::clear();
+#endif
         persist(nullptr);
         mbedtls_platform_zeroize(refresh, sizeof(refresh));
         mbedtls_platform_zeroize(access, sizeof(access));
@@ -288,6 +294,11 @@ bool accept(Action action, const JsonDocument& doc, int64_t started) {
         !strcmp(nextRefresh, refresh)) return false;
     // Validate the entire response before replacing either token. No other
     // task can observe intermediate writes. Only the refresh token reaches NVS.
+#ifdef VIBERING_WS175C
+    // A new binding may be a different account on the same USB identity.
+    // Refresh rotations, on the other hand, must keep this binding's cache.
+    if (action == Action::Poll) private_cache::clear();
+#endif
     const bool saved = persist(nextRefresh);
     if (!saved && refresh[0]) persist(nullptr);
     memcpy(access, nextAccess, sizeof(access));
@@ -335,6 +346,9 @@ bool connectTls(WiFiClientSecure& client) {
 
 void setUsbIdentity(const char* token) {
     bindingKey.clear();
+#ifdef VIBERING_WS175C
+    private_cache::identity(token);
+#endif
 #if CONFIG_NVS_ENCRYPTION
     if (esp_flash_encryption_enabled()) return;
 #endif
@@ -356,6 +370,9 @@ void begin() {
         return;  // do not overwrite an unreadable binding
     }
     if (refresh[0]) flow.restored();
+#ifdef VIBERING_WS175C
+    else private_cache::clear();
+#endif
     publish();
 }
 

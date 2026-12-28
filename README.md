@@ -2,7 +2,7 @@
 
 在 466 × 466 的圆屏上同时查看五个会话。点橙色待办处理选择，或打开会话阅读最新回复、按住 B 说话（微雪为长按 PWR 约 0.8 秒启动录音、短按结束）。VibeRing 通过 2.4 GHz Wi-Fi 直连 Zenava Harness。联网和绑定都在表上完成，不需要电脑常驻程序或手机 App。
 
-**VibeRing v2.4.3**。安装正式版请先核对机身型号，再从 [GitHub Releases](https://github.com/Tinet-AaronAn/VibeRing/releases) 选择已发布版本的对应包，按包内说明操作。两包中的 `factory.bin` 不通用，首刷会清除配置，请分目录解压并先备份。
+**VibeRing v2.5.0**。安装正式版请先核对机身型号，再从 [GitHub Releases](https://github.com/Tinet-AaronAn/VibeRing/releases) 选择已发布版本的对应包，按包内说明操作。两包中的 `factory.bin` 不通用，首刷会清除配置，请分目录解压并先备份。
 
 - **M5Stack StopWatch（16 MB）**：[首次烧录](docs/first-flash.md)用 `VibeRing-vX.Y.Z-factory.zip`。已有 OTA 的旧版可通过 Harness 升级。
 - **Waveshare ESP32-S3-Touch-AMOLED-1.75C（32 MB）**：[首刷和旧版迁移](firmware/waveshare-175c.md)用 `VibeRing-vX.Y.Z-waveshare-175c-usb.zip`。从 2.3.x 及更早版本需先用 USB 升级一次到 2.4.0 或更高版本，后续走微雪独立 OTA。
@@ -33,13 +33,19 @@
 
 两款设备分别从 Harness 获取本型号的更新，不混用镜像。旧 `ota.json` 和无型号的 `VibeRing-vX.Y.Z-ota.bin` 只供旧版 StopWatch 兼容。GitHub 发布不代表 Harness 已上架。
 
-**微雪旧版迁移：** 只有已装 VibeRing、沿用前 16 MiB 分区布局且核实从 `app0`（`0x10000`）启动时，才可按[微雪 USB 指南](firmware/waveshare-175c.md)写入 `application.bin` 保留 NVS。**OTA 后绝不能假定仍从 `app0` 启动。**
+**已有微雪设备：** 普通 OTA 只更新应用，仍可在原 16 MiB 布局运行。要启用后 16 MiB，按[微雪 USB 指南](firmware/waveshare-175c.md)备份全片，用包内工具核对高区空白、旧分区表和实际启动槽，保留 NVS、照片和另一槽。不要直接写 `factory.bin`，也不要假定从 `app0` 启动。迁移后在「设置 → 系统」确认 `32 MiB` 或用 `make status PORT=...` 确认 `extendedStorage=true`。
 
 **手动更新：** 在「设置 → 系统」点首行「检查更新」。发现新版后核对版本，选中首行，长按 B（微雪长按 PWR）约 0.8 秒确认安装。检查期间会话可能短暂断开。
 
 **开机更新：** 联网校时后自动检查，有更高版本时自动下载安装。镜像写入非活动应用分区，通过长度和 SHA-256 校验后才切换启动分区。检查失败不阻止后续连接。
 
 **下载中断：** 运行 2.4.3 起的固件时，两板会在本次升级中对临时网络错误最多重试 3 次。下载页显示速度、进度和重试次数；失败后可用 `make status PORT=...` 读取错误。旧版本首次升到 2.4.3 仍由旧下载器执行。2.4.3 断电或重启后不会保留下载进度。
+
+**微雪 32 MiB 布局新增功能：**
+- OTA 每 64 KiB 保存一次进度。重启后联网重新核对清单，目标一致才续传，完整校验后再写备用槽。用 `make flash-diagnostics PORT=...` 查看跨重启的更新失败、断网和启动原因。
+- 最多保留 64 条只读会话预览和阅读位置，最长 7 天。冷启动需要有效时间才恢复；离线预览不能审批、答题或发送消息。
+- 录音中断或上传失败时，最多保留一段可恢复录音 15 分钟。重新进入同一轮对话或同一道题，按录音键按提示确认重传，不会自动发送。可覆盖 30 秒和 2 分钟档；5 分钟档超过缓存容量时不会用截断的片段重试。录音和预览加密保存，解绑失效。
+- [多张唤醒照片](docs/photo-resources.md)：`uv run --locked python -m bridge photo <PORT> set a.jpg b.jpg`。USB 最多保留 4 张，主动唤醒时轮换；`info` 查看数量，`clear` 清空。照片不属于加密缓存。
 
 **升级保留什么？** 从 2.0.1 起，正常重启、OTA 和保留 NVS 的应用刷写会保留已保存的绑定、Wi-Fi、USB 管理密钥与显示偏好。配对短码只用一次。「已绑定·仅本次」表示本次授权未保存。旧版未保存过绑定、主动解绑、授权失效或整片擦除后需重新配对。
 

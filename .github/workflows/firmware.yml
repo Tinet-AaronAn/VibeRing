@@ -71,7 +71,7 @@ jobs:
           请按设备型号选择下载包，两个型号的固件不能混刷。**首刷会清除设备配置，请先备份。**
 
           - **M5Stack StopWatch**：新表下载 **VibeRing-$GITHUB_REF_NAME-factory.zip**，已有设备使用 Harness OTA。[首刷说明]($docs/docs/first-flash.md)
-          - **微雪 ESP32-S3-Touch-AMOLED-1.75C**：首次安装或从 USB 专用旧版升级，下载 **VibeRing-$GITHUB_REF_NAME-waveshare-175c-usb.zip**。确认原 VibeRing 分区和 app0 启动槽后可用 application.bin 保留配置。2.4.0 起支持独立 OTA。[USB 操作说明]($docs/firmware/waveshare-175c.md)
+          - **微雪 ESP32-S3-Touch-AMOLED-1.75C**：首次安装或启用 32 MiB 布局，下载 **VibeRing-$GITHUB_REF_NAME-waveshare-175c-usb.zip**。旧布局 OTA 不会自动扩容。保留配置迁移须先备份全片，按包内指南用 migrate_waveshare.py 核对高区、分区和实际启动槽，不能直接刷 factory.bin。[USB 操作说明]($docs/firmware/waveshare-175c.md)
 
           两款设备在配对及连接时上报型号和版本。设置列表支持跟手滚动，中心圆进入昨日统计。微雪用 PWR 代替 B 键（BOOT 短按息屏/亮屏），不支持震动。
 

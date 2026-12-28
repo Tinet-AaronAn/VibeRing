@@ -20,6 +20,7 @@ constexpr uint32_t splashMs = 2000;
 constexpr uint32_t maxSourceBytes = 8 * 1024 * 1024;
 constexpr uint16_t minSourceSide = 256;
 constexpr uint16_t maxSourceSide = 4096;
+enum class Source : uint8_t { Usb, Cloud };
 
 #pragma pack(push, 1)
 struct Header {
@@ -97,6 +98,8 @@ class Store {
   explicit Store(Flash& flash) : flash_(flash) {}
 
   bool begin() {
+    active_ = -1;
+    header_ = {};
     Header a{}, b{};
     const bool va = readHeader(0, a), vb = readHeader(1, b);
     if (!va && !vb) return false;
@@ -124,7 +127,10 @@ class Store {
     return false;
   }
 
-  bool write(const uint8_t* data) {
+  // Optional metadata lives after the bitmap, outside the v1 header and CRC.
+  // It shares the slot's erase and header-last commit with the primary photo.
+  bool write(const uint8_t* data, const void* metadata = nullptr, size_t size = 0) {
+    if (size > 256 || (size && !metadata)) return false;
     uint32_t seq = 1;
     for (int slot = 0; slot < 2; ++slot) {
       Header h{};
@@ -151,6 +157,11 @@ class Store {
       check = crc32Update(check, chunk, n);
     }
     if (crc32Finish(check) != crc) return false;
+    if (size) {
+      const uint32_t offset = base + headerSize + payloadSize;
+      if (!flash_.write(offset, metadata, size) || !flash_.read(offset, chunk, size) ||
+          memcmp(chunk, metadata, size) != 0) return false;
+    }
     const Header next = makeHeader(seq, crc);
     if (!flash_.write(base, &next, sizeof(next))) return false;
     Header read{};
@@ -160,10 +171,10 @@ class Store {
     return true;
   }
 
-  bool clear() {
+  bool clear(bool full = false) {
     bool ok = true;
     for (int slot = 0; slot < 2; ++slot)
-      ok = flash_.erase(uint32_t(slot) * slotSize, 4096) && ok;
+      ok = flash_.erase(uint32_t(slot) * slotSize, full ? slotSize : 4096) && ok;
     active_ = -1;
     header_ = {};
     return ok;
@@ -191,14 +202,21 @@ namespace photo {
 // Firmware runtime (implemented in src/photo.cpp; not used by host unit tests).
 bool begin();
 bool ready();
+// Call once per interactive wake, not once per frame.
+bool prepareWake();
+unsigned count();
+unsigned capacity();
 const uint16_t* pixels();
+// The committed primary CRC is independent of the in-memory wake cursor.
 uint32_t activeCrc();
-bool uploadBegin(uint32_t length, uint32_t crc);
+bool uploadBegin(uint32_t length, uint32_t crc, Source source = Source::Usb);
 bool uploadChunk(uint32_t offset, const uint8_t* data, size_t length);
 bool uploadBase64(uint32_t offset, const char* encoded, size_t length);
 bool uploadCommit();
 void uploadAbort();
 bool uploadActive();
+bool cloudUploadActive();
 uint32_t uploadReceived();
 bool clear();
+uint32_t clearGeneration();
 }  // namespace photo

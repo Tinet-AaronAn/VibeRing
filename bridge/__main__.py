@@ -12,6 +12,7 @@ def main():
         ("pair", "首次通过 USB 写入管理密钥，Wi-Fi 在手表上配置"),
         ("status", "查看手表连接、云端绑定和 OTA 更新状态"),
         ("diagnostics", "读取本次开机以来最近的录音和网络事件"),
+        ("flash-diagnostics", "读取微雪 32 MiB 布局的跨重启故障记录"),
         ("unpair", "清除手表本地 USB 配对和 Wi-Fi，须先解除云端绑定"),
         ("wifi", "通过 USB 管理手表上的 Wi-Fi"),
     ):
@@ -23,7 +24,12 @@ def main():
     photo = commands.add_parser("photo", help="设置、查看或清除息屏唤醒照片")
     photo.add_argument("port", metavar="PORT", help="USB 串口，如 COM3 或 /dev/cu.usbmodem101")
     photo.add_argument("action", choices=("info", "set", "clear"))
-    photo.add_argument("file", nargs="?", help="set 时的 JPEG、PNG 或 WebP 照片")
+    photo.add_argument("files", nargs="*", metavar="FILE",
+                       help="set 时的 JPEG、PNG 或 WebP；支持多照片的微雪可按顺序上传 1–4 张")
+    dial = commands.add_parser("wake-dial", help="微雪 32 MiB：在唤醒照片上显示自定义时钟")
+    dial.add_argument("port", metavar="PORT")
+    dial.add_argument("action", choices=("set", "clear"))
+    dial.add_argument("files", nargs="*", metavar="FILE", help="set 时依次指定字体和 PNG 图标")
     commands.add_parser("wifi-gui", help="打开 USB Wi-Fi 配网窗口")
     args = parser.parse_args()
     if args.command == "wifi-gui":
@@ -34,10 +40,16 @@ def main():
         if indexed != (args.index is not None) or (indexed and args.index < 1):
             parser.error("remove 和 prefer 需要正整数序号；list 不接受额外参数")
         pairing.wifi(local.HOME, args.port, args.action, args.index)
+    elif args.command == "wake-dial":
+        from . import wake_dial
+        if len(args.files) != (2 if args.action == "set" else 0):
+            parser.error("wake-dial set 需要字体和 PNG 图标；clear 不接受额外参数")
+        wake_dial.manage(args.port, args.files)
     elif args.command == "photo":
-        if (args.action == "set") != (args.file is not None):
-            parser.error("photo set 需要照片路径；info 和 clear 不接受额外参数")
-        pairing.photo(local.HOME, args.port, args.action, args.file)
+        from . import photo as photos
+        if (args.action == "set") != bool(args.files) or len(args.files) > photos.USB_LIMIT:
+            parser.error("photo set 需要 1–4 个照片路径；info 和 clear 不接受额外参数")
+        photos.manage(local.HOME, args.port, args.action, args.files)
     else:
         pairing.usb(local.HOME, args.port, args.command)
 

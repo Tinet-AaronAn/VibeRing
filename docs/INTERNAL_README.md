@@ -1,4 +1,4 @@
-# VibeRing v2.4.1 · 运行架构与研发说明
+# VibeRing v2.5.0 · 运行架构与研发说明
 
 M5Stack StopWatch（16 MB）与 Waveshare ESP32-S3-Touch-AMOLED-1.75C（32 MB）均通过 Wi-Fi 直连 Zenava Harness。工作台负责设备授权、会话快照、语音转写与命令仲裁；设备负责网络选择、466 × 466 圆屏界面、音频采集和本地确认。电脑端通过 USB 管理网络、照片、诊断和刷写，不参与运行时转发。
 
@@ -27,7 +27,7 @@ M5Stack StopWatch（16 MB）与 Waveshare ESP32-S3-Touch-AMOLED-1.75C（32 MB）
 - `zenava_auth.cpp`、`zenava_auth_logic.h`、`zenava_ca.h`：固定开发主机和 CA，校时后验证证书链、主机名和期限。设备码与访问凭据不进入显示、日志、USB 或 URL。开机先恢复刷新令牌，联网校时后换取新的访问令牌。
 - `zenava_storage.h`：普通板以管理密钥（USB 写入或本机生成）为密钥材料，使用 HMAC-SHA256 和独立用途标签、出厂 MAC 派生 AES-256-GCM 密钥。每次轮换使用新的 96 位随机数，以部署主机名为附加认证数据，整条记录写入 `watch-net/zenava-v1`。格式独立于固件版本。管理密钥也在 Flash 中，不能抵御整片读取。已同时开启 Flash 和 NVS 加密的设备沿用 `zenava-dev-v1/refresh`。
 - `board_identity.h`：编译期确定 `boardId`，用于 USB 状态、OAuth device 请求头、WSS `hello` 和 OTA 路径。字段约定见[授权与连接](harness-integration-spec.md#授权与连接)。
-- `ota.cpp`、`ota_logic.h`、`ota_target.h`：开机自动检查和安装，手动安装需长按 B（微雪为 PWR）确认。按板型和版本核对同源路径、镜像标记、大小和 SHA-256，流式写入非活动应用分区，不修改 NVS。更新服务返回 401/403 不触发 Zenava 解绑。
+- `ota.cpp`、`ota_logic.h`、`ota_target.h`、`ota_cache.h`：开机自动检查和安装，手动安装需长按 B（微雪为 PWR）确认。按板型和版本核对同源路径、镜像标记、大小和 SHA-256。微雪扩展布局先落缓存再安装，其余直接流式写入非活动应用分区，不修改 NVS。更新服务返回 401/403 不触发 Zenava 解绑。
 - `ws_board.cpp`、`ws_display.cpp`、`ws_audio.cpp`：微雪独立的供电、触控、显示和音频适配。2.3.x 及更早版本需[用 USB 迁移一次](../firmware/waveshare-175c.md)，以后走微雪独立 OTA。OTA 后严禁假定活动槽仍为 `app0`。
 - `zenava_socket.cpp`、`companion_wire.h`：WSS Upgrade 校验、客户端掩码、下行分片和控制帧。上行文本最多 32 KiB，二进制仅限 640 字节的录音帧。下行按完整消息限制在 192 KiB。
 - `companion.h`、`main.cpp`、`retention.h`：实时任务和只读预览分开。按会话 `id` 维持选择，写入同时校验 `turn` 和请求标识。断线或请求替换时清除旧的交互状态，权限变化时清除预览。
@@ -36,6 +36,14 @@ M5Stack StopWatch（16 MB）与 Waveshare ESP32-S3-Touch-AMOLED-1.75C（32 MB）
 - `voice.cpp`、`dictation.cpp`：麦克风采集和草稿确认状态机。录音的流 ID 与最终续问的命令 ID 独立。30 秒档上传超时可重试，120/300 秒档共用 12 秒环形缓冲（600 帧），网络队列复制成功后释放槽位；积压时加速追赶。续问默认先核对，可选自动提交；答题始终单独核对。
 - `photo.h`、`photo.cpp`：主人唤醒照片的双槽 Flash 存储（复用未使用的 `spiffs` 分区）、CRC32 校验、USB/WebSocket 上传暂存和 2 秒唤醒首屏状态。解绑时清除；照片不进入 NVS 任务缓存。
 - `wifi_storage.h`、`wifi_radio.h`、`wifi_panel.cpp`：网络资料迁移、离线重连、异步扫描、试连和表端键盘。`bridge/` 是历史保留的 Python 模块名，仅提供 USB 命令和窗口。
+
+## 微雪扩展存储
+
+`extended_storage.cpp` 只在兼容的 32 MiB Flash、引导容量、分区和高地址读回检查均通过时启用五个数据分区。高地址不执行应用、不做内存映射。旧分区表和 StopWatch 保持原有行为。普通 OTA 不写引导程序和分区表。
+
+- `private_cache.cpp` 把语音和会话分成 64 KiB 槽。以本机 USB 管理密钥、设备 MAC 和每次绑定独立的随机盐派生 AES-256-GCM 密钥，校验用途、槽号、绑定、时间、长度及密文。先写密文、最后提交认证头。缺少密钥或有效时间时不恢复、不改存明文。解绑或授权范围改变后废弃旧绑定的缓存密钥材料；空闲时逐槽回收过期记录头。未启用硬件加密时，全片备份同时含 NVS 和缓存，必须按敏感数据保管，不能把逻辑失效视为物理擦除。
+- `history_cache.cpp` 在 48 个槽间轮转完整快照。最多 64 条标题、回复预览和阅读偏移，每条按最后确认时间保留最多 7 天。没有可重放的审批或答题凭据。`voice_cache.cpp` 用 1 个清单槽和 63 个 PCM 槽，限一段、126 秒、15 分钟。正常录音用 PSRAM；仅重试时按块保存，清单最后提交。成功、取消、过期、轮次或题目变化后不再重传。
+- `photo_album.h` 保留低区双槽主图，高区保存 USB 照片轮换资源，详见[照片管理](photo-resources.md)。照片按 CRC 检查，不加密。
 
 ## USB 诊断顺序
 
@@ -48,6 +56,8 @@ M5Stack StopWatch（16 MB）与 Waveshare ESP32-S3-Touch-AMOLED-1.75C（32 MB）
 5. `bound=true`、`online=false`：检查 `phase` 是否仍在校时、更新、刷新、握手或等待快照。`snapshots` 是累计计数，不能单独证明当前连接在线。
 
 两板均可用 `make diagnostics PORT=/dev/cu.usbmodem2101` 读 RAM 中最近 56 条事件。每条含开机后的毫秒数、事件名和两个数值，不含音频或用户文本，重启即丢失。复现后先读取，再重启或运行可能重置设备的烧录工具。排查记录不要附带令牌、短码、密码、原始任务或审批参数。
+
+微雪 `extendedStorage=true` 时，`make flash-diagnostics PORT=/dev/cu.usbmodem2101` 另读最近 16 条已提交事件，含 `boot` 重启原因、`wifi` 断连原因、`ota` 检查或安装阶段、错误码、HTTP 状态、进度与重试次数。`available=false` 表示日志分区不可用或读写失败。日志环占前 960 KiB，末尾 64 KiB 留给 OTA 检查点和扩展。`otaError=cache` 时先记录 `otaCode`，不要擦除设备重试。
 
 ## 发布与上架
 

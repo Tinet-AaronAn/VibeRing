@@ -2,7 +2,8 @@ PORT ?= /dev/cu.usbmodem1101
 PIO := uvx --from platformio==6.2.0 pio
 USB := uv run --locked python -m bridge
 JSON := firmware/.pio/libdeps/m5stack-stopwatch/ArduinoJson/src
-HOST_CASES := $(filter-out firmware/tests/face.cpp firmware/tests/wifi_panel.cpp firmware/tests/zenava_storage.cpp,$(wildcard firmware/tests/*.cpp))
+CRYPTO_CASES := firmware/tests/zenava_storage.cpp firmware/tests/cache_record.cpp
+HOST_CASES := $(filter-out firmware/tests/face.cpp firmware/tests/wifi_panel.cpp $(CRYPTO_CASES),$(wildcard firmware/tests/*.cpp))
 
 .PHONY: test firmware pair status diagnostics unpair wifi-gui wifi-list wifi-prefer wifi-remove photo-info photo-set photo-clear
 test:
@@ -15,12 +16,15 @@ test:
 		$(CXX) -std=c++11 -Wall -Wextra -Ifirmware/include -I$(JSON) "$$src" -o "$$bin"; \
 		"$$bin"; \
 	done
-	@if pkg-config --exists mbedcrypto; then \
-		echo "Test firmware/tests/zenava_storage.cpp"; \
-		$(CXX) -std=c++11 -Wall -Wextra -Ifirmware/include firmware/tests/zenava_storage.cpp \
-			$$(pkg-config --cflags --libs mbedcrypto) -o firmware/.build/zenava_storage-test && \
-			firmware/.build/zenava_storage-test; \
-	else echo "Skip zenava_storage: host mbedcrypto unavailable"; fi
+	@set -e; if pkg-config --exists mbedcrypto; then \
+		for src in $(CRYPTO_CASES); do \
+			bin=firmware/.build/$$(basename "$$src" .cpp)-test; \
+			echo "Test $$src"; \
+			$(CXX) -std=c++11 -Wall -Wextra -Ifirmware/include "$$src" \
+				$$(pkg-config --cflags --libs mbedcrypto) -o "$$bin"; \
+			"$$bin"; \
+		done; \
+	else echo "Skip encrypted storage tests: host mbedcrypto unavailable"; fi
 	@if test -d firmware/.pio/libdeps/m5stack-stopwatch/M5GFX && pkg-config --exists sdl2; then \
 		$(MAKE) -C firmware -f tests/face.mk wifi-panel ws-touch; \
 	fi
@@ -36,7 +40,8 @@ sound-preview:
 		uv run --no-project python -c 'import subprocess,sys,wave; name=sys.argv[1]; pcm=subprocess.check_output(["firmware/.build/sound-preview"] + ([] if name=="sounds" else [name])); f=wave.open("firmware/.build/vibering-"+name+".wav","wb"); f.setparams((1,2,16000,0,"NONE","")); f.writeframes(pcm); f.close()' $$name; \
 	done
 
-pair status diagnostics unpair:
+.PHONY: flash-diagnostics
+pair status diagnostics flash-diagnostics unpair:
 	$(USB) $@ "$(PORT)"
 
 wifi-gui:

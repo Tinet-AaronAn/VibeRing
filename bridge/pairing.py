@@ -21,7 +21,8 @@ class NotConfigured(ValueError):
 def exchange(device, request, expected, seconds):
     deadline = time.monotonic() + seconds
     ask_again = 0
-    probe = request["type"] in ("wifiChallenge", "wifi", "pair", "photoBegin", "photoChunk", "photoCommit", "photoClear")
+    probe = request["type"] in ("wifiChallenge", "wifi", "pair", "photoBegin", "photoChunk", "photoCommit",
+                                "photoClear", "photoDial", "photoDialClear", "flashDiagnostics")
     partial = b""
     while time.monotonic() < deadline:
         if time.monotonic() >= ask_again:
@@ -54,13 +55,18 @@ def _serial(port):
     return serial.Serial(port, 115200, timeout=0.4, write_timeout=3, **options)
 
 
+OTA_ERRORS = ("none", "offline", "memory", "tls", "request", "http", "protocol", "manifest",
+              "range", "timeout", "deadline", "disconnect", "size", "target", "digest", "partition",
+              "flash-begin", "flash-write", "flash-end", "boot-slot", "cache")
+
+
 def _status(device):
     status = exchange(device, {"type": "status"}, "status", 8)
     if not all(type(status.get(k)) is bool for k in ("configured", "wifi", "online", "bound")):
         raise ValueError("无法确认手表状态，请检查 USB 端口并更新至 VibeRing 2.0 固件")
     flags = ("configured", "local", "wifi", "online", "bound", "wifiCapable", "wifiUi",
              "screenOff", "powerKeyGuard", "vibration", "allMessages", "accessRestricted",
-             "photo", "wakePhoto", "ota", "display", "touch", "pmu")
+             "photo", "wakePhoto", "ota", "display", "touch", "pmu", "extendedStorage")
     numbers = ("screenOffSeconds", "cachedSlots", "brightness", "vibrationMs", "messageWakes",
                "messageBuzzes", "motorErrors", "previewSlots", "voiceSlots", "wl", "reason", "attempts",
                "snapshots", "uptime", "rssi", "authHttp")
@@ -72,6 +78,9 @@ def _status(device):
             result[key] = value
     if status.get("boardId") in ("m5stack-stopwatch", "waveshare-175c"):
         result["boardId"] = status["boardId"]
+    offset = status.get("runningOffset")
+    if result.get("boardId") == "waveshare-175c" and type(offset) is int and offset in (0x10000, 0x650000):
+        result["runningOffset"] = hex(offset)
     if status.get("link") in ("zenava", "offline"):
         result["link"] = status["link"]
     if status.get("authStage") in ("none", "device", "poll", "refresh", "revoke", "handshake"):
@@ -79,9 +88,7 @@ def _status(device):
     if status.get("otaState") in ("pending", "checking", "available", "install-pending", "downloading",
                                   "up-to-date", "unauthorized", "failed", "install-failed", "rebooting"):
         result["otaState"] = status["otaState"]
-    if status.get("otaError") in ("none", "offline", "memory", "tls", "request", "http", "protocol",
-                                  "manifest", "range", "timeout", "deadline", "disconnect", "size", "target",
-                                  "digest", "partition", "flash-begin", "flash-write", "flash-end", "boot-slot"):
+    if status.get("otaError") in OTA_ERRORS:
         result["otaError"] = status["otaError"]
     for key, low, high in (("otaProgress", 0, 100), ("otaRetries", 0, 255),
                            ("otaBytes", 0, 2**32-1), ("otaTotal", 0, 2**32-1),
@@ -104,6 +111,30 @@ def _diagnostics(device):
                 and all(type(n) is int and -2**31 <= n < 2**31 for n in row[2:])):
             raise ValueError("设备返回的诊断事件无效")
     return events
+
+
+def _flash_diagnostics(device):
+    reply = exchange(device, {"type": "flashDiagnostics"}, "flashDiagnostics", 8)
+    events = reply.get("events")
+    if type(reply.get("available")) is not bool or not isinstance(events, list) or len(events) > 16:
+        raise ValueError("设备返回的持久化诊断日志无效")
+    for item in events:
+        if not isinstance(item, dict) or item.get("type") not in ("boot", "wifi", "ota"):
+            raise ValueError("设备返回的持久化诊断事件无效")
+        limits = {k: (0, 2**32 - 1) for k in ("seq", "boot", "ms")}
+        labels = {"type"}
+        if item["type"] == "ota":
+            labels.update(("stage", "error"))
+            if item.get("stage") not in ("check", "install") or item.get("error") not in OTA_ERRORS:
+                raise ValueError("未知 OTA 诊断事件")
+            limits.update(code=(-2**31, 2**31 - 1), http=(0, 999), progress=(0, 100), retries=(0, 255))
+        else:
+            limits["reason"] = (-2**31, 2**31 - 1)
+        if set(item) != labels | limits.keys() or any(
+                type(item[key]) is not int or not low <= item[key] <= high
+                for key, (low, high) in limits.items()):
+            raise ValueError("持久化诊断字段无效")
+    return {"available": reply["available"], "events": events}
 
 
 def _wifi_request(directory, device, request, *, local=False):
@@ -256,6 +287,11 @@ def usb(directory, port, action):
             return
         if action == "diagnostics":
             print(json.dumps({"events": _diagnostics(device)}))
+            return
+        if action == "flash-diagnostics":
+            if not status.get("extendedStorage"):
+                raise ValueError("此设备未启用 32 MiB 扩展存储")
+            print(json.dumps(_flash_diagnostics(device)))
             return
         if action != "unpair":
             raise ValueError("未知 USB 操作")

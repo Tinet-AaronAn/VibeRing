@@ -11,6 +11,7 @@ from PIL import Image, ImageDraw, ImageOps
 WIDTH = HEIGHT = 466
 PIXEL_BYTES = WIDTH * HEIGHT * 2
 CHUNK_BYTES = 2304
+USB_LIMIT = 4
 HEADER = struct.Struct("<IHHHHIII40s")
 FORMATS = {"JPEG", "PNG", "WEBP"}
 MAX_SOURCE_BYTES = 8 * 1024 * 1024
@@ -65,3 +66,45 @@ def prepare(path) -> tuple[bytes, int]:
         raise ValueError(f"无法读取照片文件：{error}") from error
     data = decode(raw)
     return data, zlib.crc32(data) & 0xffffffff
+
+
+def _info(port) -> tuple[int, int]:
+    from . import pairing
+    with pairing._serial(port) as device:
+        status = pairing._status(device)
+        if not (status["configured"] or status.get("local")):
+            raise ValueError("手表尚未初始化，请先在手表上完成初始化，或通过 USB 初始化")
+        result = pairing.exchange(device, {"type": "photoInfo"}, "photoInfo", 5)
+    present = result.get("present")
+    count = result.get("count", int(present is True))
+    capacity = result.get("capacity", 1)
+    if (type(present) is not bool or type(count) is not int or type(capacity) is not int
+            or not 0 <= count <= capacity <= USB_LIMIT + 1 or capacity < 1
+            or present != bool(count)):
+        raise ValueError("设备返回的照片数量或容量无效")
+    return count, capacity
+
+
+def manage(directory, port, action, files):
+    """Keep each USB upload independently committed, including on older watches."""
+    from . import pairing
+    if action == "clear":
+        return pairing.photo(directory, port, action)
+    if action == "info":
+        count, capacity = _info(port)
+        print(f"照片：{'已设置' if count else '未设置'}，{WIDTH}×{HEIGHT}，每张 {PIXEL_BYTES} 字节，"
+              f"轮换 {count}/{capacity} 张。")
+        return
+    if action != "set" or not 1 <= len(files) <= USB_LIMIT:
+        raise ValueError("photo set 需要 1–4 个照片路径")
+    if len(files) > 1:
+        _, capacity = _info(port)
+        if capacity < len(files):
+            raise ValueError("当前设备不支持本次多照片上传，请一次只设置一张照片")
+    for index, path in enumerate(files):
+        try:
+            pairing.photo(directory, port, "set", path)
+        except (ValueError, OSError) as error:
+            if len(files) == 1:
+                raise
+            raise ValueError(f"第 {index + 1} 张上传失败，前 {index} 张已提交：{error}") from error
