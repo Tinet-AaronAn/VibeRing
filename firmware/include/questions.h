@@ -39,7 +39,7 @@ struct Answer {
   }
 };
 
-enum class Page { Choices, Prompt, OptionText, More, Voice, Draft, Exit, Skip, Replace };
+enum class Page { Choices, Prompt, Voice, Draft, Exit, Replace };
 enum class Effect { Changed, Blocked, Close };
 
 struct Form {
@@ -59,7 +59,7 @@ struct Form {
 
   bool active() const { return !answers.empty(); }
   bool reading() const {
-    return page == Page::Prompt || page == Page::OptionText || page == Page::Draft;
+    return page == Page::Prompt || page == Page::Draft;
   }
   bool last(const Items& items) const { return index+1 == int(items.size()); }
   bool complete(const Items& items) const {
@@ -68,20 +68,13 @@ struct Form {
       if (!answers[i].valid(items[i])) return false;
     return true;
   }
-  // Answers are submitted directly from the last question's choice page with a
-  // 0.8 s hold. Focus may be on an option or on the final Submit row; the More
-  // row never confirms.
   bool canSubmit(const Items& items) const {
-    if (!active() || !complete(items) || index < 0 || index >= int(items.size())) return false;
-    if (page != Page::Choices) return false;
-    const auto& q = items[index];
-    const int rows = rowCount(items, q);
-    if (focus < 0 || focus >= rows) return false;
-    if (focus == nextRow(items, q)) return true;
-    if (focus >= int(q.options.size())) return false;
+    return page == Page::Choices && last(items) && complete(items);
+  }
+  bool selectedRow(const Item& q, int i) const {
+    if (i < 0 || i > skipRow(q)) return false;
     const auto& a = answers[index];
-    if (!a.custom.empty() || a.skipped) return false;
-    return q.multi ? true : a.selected(focus);
+    return i == skipRow(q) ? a.skipped : i == voiceRow(q) ? !a.custom.empty() : a.selected(i);
   }
 
   void open(const Items& items, approval::Advance measure, const std::string& key) {
@@ -98,13 +91,15 @@ struct Form {
     warning = nullptr;
     ++serial;
   }
-  // Rows in the choice wheel. With options: N options + More + Next.
-  // Without options: voice, skip, More, Next.
-  int rowCount(const Items&, const Item& q) const {
-    return q.options.empty() ? 4 : int(q.options.size()) + 2;
+  int voiceRow(const Item& q) const { return int(q.options.size()); }
+  int skipRow(const Item& q) const { return voiceRow(q)+1; }
+  int rowCount(const Items&, const Item& q) const { return skipRow(q)+1; }
+  // Latch the gesture at touch-down: wheel movement can change the focus.
+  bool navigating = false;
+  bool navigationZone(const Item& q, int x, int y) const {
+    if (y <= -142 || y >= 142) return true;
+    return selectedRow(q, focus) && dial::questionRow(focus * dial::questionPitch - wheel.pixel()).contains(x, y);
   }
-  int moreRow(const Item& q) const { return q.options.empty() ? 2 : int(q.options.size()); }
-  int nextRow(const Items& items, const Item& q) const { return rowCount(items, q) - 1; }
 
   void choices(const Items& items) {
     const auto& q = items[index];
@@ -117,6 +112,8 @@ struct Form {
       for (int i = 0; i < size; ++i)
         if (answers[index].selected(i)) { initial = i; break; }
     }
+    if (answers[index].skipped) initial = skipRow(q);
+    else if (!answers[index].custom.empty()) initial = voiceRow(q);
     focus = initial;
     wheel.select(focus, false);
   }
@@ -126,32 +123,16 @@ struct Form {
   }
 
   void read(const Items& items, Page next) {
-    rereading = next == Page::Prompt && page == Page::More;
+    rereading = false;
     show(next);
     reader.configure(approval::readPitch, approval::readViewport, approval::readShortPull);
     const auto& q = items[index];
-    const auto& a = answers[index];
     std::vector<std::string> lines;
-    auto append = [&](const std::string& value, const char* prefix = "") {
-      if (!value.empty()) approval::layout(value, value.size(), advance, &lines, prefix);
+    auto append = [&](const std::string& value) {
+      if (!value.empty()) approval::layout(value, value.size(), advance, &lines);
     };
-    if (next == Page::OptionText) {
-      append(q.options[option].label, "选项：");
-      append(q.options[option].description, "说明：");
-    } else if (next == Page::Draft) {
-      append(draft);
-    } else if (next == Page::Prompt) {
-      append(q.header);
-      append(q.prompt);
-      append(q.detail);
-    } else {
-      append(q.header);
-      append(q.prompt);
-      if (a.skipped) append("已跳过", "答复：");
-      for (int i = 0; i < int(q.options.size()); ++i)
-        if (a.selected(i)) append(q.options[i].label, "选择：");
-      append(a.custom, "自填：");
-    }
+    if (next == Page::Draft) append(draft);
+    else { append(q.header); append(q.prompt); append(q.detail); }
     reader.assign(std::move(lines));
   }
 
@@ -193,7 +174,6 @@ struct Form {
 
   void autoSelect(const Item& q, int which) {
     if (q.multi) return;
-    if (q.options[which].expand) return;  // Full text must be read first.
     auto& a = answers[index];
     if (!a.custom.empty()) return;  // Keep the explicit replace flow.
     a.skipped = false;
@@ -213,21 +193,14 @@ struct Form {
       a.custom.clear();
       a.mask = 1u << which;
     }
-    if (page == Page::OptionText || page == Page::Replace) {
+    if (page == Page::Replace) {
       choices(items);
       focus = which < 0 ? 0 : which;
       if (focus >= rowCount(items, q)) focus = 0;
       wheel.select(focus, false);
     }
   }
-  // After a deliberate skip or voice adoption, land on the Next/Review row.
-  void focusNext(const Items& items) {
-    const auto& q = items[index];
-    choices(items);
-    focus = nextRow(items, q);
-    wheel.select(focus, false);
-    focusAt = pageAt;
-  }
+
   void useDraft(const Items& items) {
     const auto& q = items[index];
     auto& a = answers[index];
@@ -235,20 +208,21 @@ struct Form {
     a.custom.swap(draft);
     draft.clear();
     a.skipped = false;
-    focusNext(items);
+    choices(items);
   }
   void skip(const Items& items) {
     auto& a = answers[index];
-    if (a.filled() && !a.skipped && page != Page::Skip) return show(Page::Skip);
     a = {};
     a.skipped = true;
-    focusNext(items);
+    choices(items);
   }
-  Effect next(const Items& items) {
-    const auto& q = items[index];
-    if (!answers[index].valid(q)) return Effect::Blocked;
-    if (last(items)) return Effect::Blocked;  // The final Submit row needs a hold.
-    edit(items, index + 1);
+  Effect navigate(const Items& items, bool down) {
+    if (page != Page::Choices) return Effect::Blocked;
+    if (!down || !answers[index].valid(items[index])) {
+      read(items, Page::Prompt);
+      rereading = true;
+    } else if (!last(items)) edit(items, index+1);
+    else return Effect::Blocked;
     return Effect::Changed;
   }
   Effect back(const Items& items) {
@@ -279,13 +253,12 @@ struct Form {
       const int before = reader.pixel();
       const bool wasMoving = reader.moving();
       reader.update(now, down, vertical, startY, y, animate);
-      if (page == Page::Prompt || page == Page::OptionText) {
+      if (page == Page::Prompt && !rereading) {
         const bool ready = reader.scrollable()
             ? (!down && reader.atEnd() && !reader.moving())
-            : (now - pageAt >= approval::readDwellMs);
+            : (!down && now - pageAt >= approval::readDwellMs);
         if (ready) {
-          if (page == Page::Prompt) choices(items);
-          else choose(items, option);
+          choices(items);
           return true;
         }
       }
@@ -345,12 +318,11 @@ struct Form {
       return Effect::Changed;
     }
     if (event == Event::ClickB) {
-      if (page == Page::Draft || reader.scrollable()) {
+      if (page == Page::Draft || (reader.scrollable() && !reader.atEnd())) {
         reader.step();
         return Effect::Changed;
       }
       if (page == Page::Prompt) { choices(items); return Effect::Changed; }
-      if (page == Page::OptionText) { choose(items, option); return Effect::Changed; }
       return Effect::Blocked;
     }
     return Effect::Blocked;
@@ -388,72 +360,19 @@ struct Form {
     if (page == Page::Choices) {
       const int size = int(q.options.size());
       const int rows = rowCount(items, q);
-      const int more = moreRow(q);
-      const int nextIndex = nextRow(items, q);
-      if (event == Event::ClickA) {
-        focus = (focus + 1) % rows;
-        wheel.select(focus, true);
-        focusAt = now;
-        if (focus < size) autoSelect(q, focus);
-        return Effect::Changed;
-      }
-      if (event == Event::ClickB) {
-        if (focus < 0 || focus >= rows) return Effect::Blocked;
-        if (!size) {
-          if (focus == 0) show(Page::Voice);
-          else if (focus == 1) skip(items);
-          else if (focus == more) show(Page::More);
-          else if (last(items)) return Effect::Blocked;
-          else return next(items);
-        } else if (focus < size) {
-          if (q.options[focus].expand) {
-            option = focus;
-            read(items, Page::OptionText);
-          } else choose(items, focus);
-        } else if (focus == more) show(Page::More);
-        else if (last(items)) return Effect::Blocked;
-        else return next(items);
-        return Effect::Changed;
-      }
-      if (event == Event::Tap) {
-        const int hit = dial::questionHit(rows, wheel.pixel(), x, y);
-        if (hit < 0) return Effect::Blocked;
-        if (!size) {
-          if (hit == 0) { show(Page::Voice); return Effect::Changed; }
-          if (hit == 1) { skip(items); return Effect::Changed; }
-          if (hit == more) { show(Page::More); return Effect::Changed; }
-          if (last(items)) {
-            focus = hit;
-            wheel.select(hit, true);
-            focusAt = now;
-            return Effect::Changed;
-          }
-          return next(items);
-        }
-        if (hit == more) { show(Page::More); return Effect::Changed; }
-        if (hit == nextIndex) {
-          if (last(items)) {
-            focus = hit;
-            wheel.select(hit, true);
-            focusAt = now;
-            return Effect::Changed;
-          }
-          return next(items);
-        }
-        if (hit < 0 || hit >= size) return Effect::Blocked;
-        focus = hit;
-        wheel.select(hit, true);
-        focusAt = now;
-        if (q.options[hit].expand) {
-          option = hit;
-          read(items, Page::OptionText);
-        } else choose(items, hit);
-        return Effect::Changed;
-      }
-      return Effect::Blocked;
+      if (event == Event::ClickA) return stepSelection(items, now);
+      int hit = event == Event::ClickB ? focus : -1;
+      if (event == Event::Tap) hit = dial::questionHit(rows, wheel.pixel(), x, y);
+      if (hit < 0 || hit >= rows) return Effect::Blocked;
+      focus = hit;
+      wheel.select(hit, event == Event::Tap);
+      focusAt = now;
+      if (hit < size) choose(items, hit);
+      else if (hit == skipRow(q)) skip(items);
+      else show(Page::Voice);
+      return Effect::Changed;
     }
-    // Dialogs: More, Exit, Skip, Replace.
-    const int rows = page == Page::More ? 3 : 2;
+    const int rows = 2;
     if (event == Event::ClickA) {
       focus = (focus + 1) % rows;
       return Effect::Changed;
@@ -464,16 +383,10 @@ struct Form {
         if (dial::answerRow(i).contains(x, y)) action = i;
     }
     if (action < 0 || action >= rows) return Effect::Blocked;
-    if (page == Page::More) {
-      if (action == 0) read(items, Page::Prompt);
-      else if (action == 1) show(Page::Voice);
-      else skip(items);
-    } else if (page == Page::Exit) {
+    if (page == Page::Exit) {
       if (action == 0) choices(items);
       else return Effect::Close;
-    } else if (page == Page::Skip) {
-      if (action == 0) choices(items);
-      else skip(items);
+
     } else if (page == Page::Replace) {
       if (action == 0) choices(items);
       else choose(items, option);

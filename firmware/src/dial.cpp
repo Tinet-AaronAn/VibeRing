@@ -255,7 +255,7 @@ void Face::approvalPage(int index, const approval::Review& review, const std::st
     // Identical renderer, geometry, typography and hints as a task result page.
     snprintf(heading, sizeof(heading), "%02d 工具审批", index+1);
     history(heading, "待审批", orange, review.text.lines, review.text.pixel(),
-            review.text.scrollable() ? "上下滑动 · 右滑返回" : "右滑返回",
+            review.text.scrollable() ? "上下滑动 · 右滑返回" : "上滑看选项 · 右滑返回",
             "审批内容无法完整显示");
     if (review.text.scrollable()) {
 #ifdef VIBERING_WS175C
@@ -268,7 +268,7 @@ void Face::approvalPage(int index, const approval::Review& review, const std::st
   }
   snprintf(heading, sizeof(heading), "%02d 工具审批", index+1);
   text(heading, 0, -152, white, 196);
-  text("请选择决定", 0, -118, orange, 260, 17);
+  text("下滑重读审批内容", 0, -118, orange, 260, 17);
   for (int i = 0; i < 2; ++i) {
     const Box b = approvalCards[i];
     const uint16_t tint = i == 0 ? red : green;
@@ -283,7 +283,7 @@ void Face::approvalPage(int index, const approval::Review& review, const std::st
       g->drawWideLine(ix-13, iy, ix-4, iy+10, 4, ink);
       g->drawWideLine(ix-4, iy+10, ix+14, iy-11, 4, ink);
     }
-    text(labels[i].c_str(), b.x, b.y+34, picked ? 0x0000 : white, b.w-16, 24);
+    text(labels[approval::Review::wirePick(i)].c_str(), b.x, b.y+34, picked ? 0x0000 : white, b.w-16, 24);
     if (picked && confirm > 0.f) {
       const int w = b.w - 36;
       const int bx = x + b.x - w/2, by = y + b.y + b.h/2 - 14;

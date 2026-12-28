@@ -83,10 +83,10 @@ static void deadlines() {
   deck.merge(empty, old, start, label);
   for (char id : std::string("cdefghijkl")) full.tasks.push_back(task({id}));
   deck.merge(old, full, start + 1, label);
-  check(deck, "cdefghijklab");
+  check(deck, "cdefghijkl");
   old.tasks[0].reply = "late reply";
   deck.merge(full, old, start + lifetime - 1, label);
-  check(deck, "cdefghijklab");
+  check(deck, "cdefghijkl");
   assert(deck.expire(start + lifetime));
   check(deck, "cdefghijkl");
   deck.merge(old, old, start + lifetime + 10, label);
@@ -112,11 +112,11 @@ static void recentIsNotPosition() {
   frame.tasks = {task("a", "error")};
   frame.tasks[0].turn = "new";
   deck.merge(empty, frame, now, label);
-  check(deck, "alkjihgfedcb");  // a was active most recently, l..b descend by age.
+  check(deck, "alkjihgfed");
   assert(!deck.expire(start + lifetime));
-  check(deck, "alkjihgfedcb");
+  check(deck, "alkjihgfed");
   assert(deck.expire(start + lifetime + 1));
-  check(deck, "alkjihgfedc");
+  check(deck, "alkjihgfed");
   assert(deck.expire(start + lifetime + 2));
   check(deck, "alkjihgfed");
   assert(!deck.expire(start + 86400));
@@ -198,8 +198,8 @@ static void beyondFive() {
   }
   assert(many.cache().size() == capacity && reboot.restore(many.cache()));
   reboot.merge(empty, empty, start + 10, label);
-  assert(reboot.size() == int(capacity));
-  assert(reboot.position(key("active")) == int(capacity) - 1);  // Oldest activity remains last.
+  assert(reboot.size() == keep && reboot.historyRows().size() == capacity);
+  assert(reboot.historyRows().back().stamp.id == key("active"));
 }
 
 static void pendingAndReconnect() {
@@ -339,17 +339,22 @@ static void expandedFeed() {
   full.tasks[16].state = "error";
   Deck deck;
   deck.mergeMs({}, full, now - 1, label);
-  check(deck, ids);
-  assert(deck.pages() == 7 && deck.at(31)->target(full) == &full.tasks.back());
+  check(deck, "abcdefghmn");
+  assert(deck.pages() == 2 && deck.at(9)->target(full) == &full.tasks[13]);
+  Deck privateDeck;
+  privateDeck.liveOnly(full);
+  assert(privateDeck.pages() == 2 && privateDeck.positionOfLive(12) == 8);
+  assert(privateDeck.positionOfLive(31) == -1);
   const auto all = deck.cache();
   deck.mergeMs(full, full, now - 1, label);
   assert(!memcmp(all.data(), deck.cache().data(), all.size()*sizeof(Record)));
   deck.mergeMs({}, full, now, label);
-  check(deck, "abcdefghijklmn");
-  for (int i = 0; i < 14; ++i) {
-    assert(deck.at(i)->stamp.rank == (i < keep ? unsigned(i+1) : 0));
-    assert(deck.at(i)->target(full) == &full.tasks[i]);
-    assert(deck.at(i)->preview.reply == full.tasks[i].reply);
+  check(deck, "abcdefghmn");
+  for (int i = 0; i < keep; ++i) {
+    const int live = i < 8 ? i : i + 4;
+    assert(deck.at(i)->stamp.rank == (live < keep ? unsigned(live+1) : 0));
+    assert(deck.at(i)->target(full) == &full.tasks[live]);
+    assert(deck.at(i)->preview.reply == full.tasks[live].reply);
   }
   assert(deck.cache().size() == 32 && deck.positionOfLive(31) < 0);
   // Omitting protected rows in a smaller frame must not hand their slots to
@@ -357,13 +362,13 @@ static void expandedFeed() {
   auto partial = full;
   partial.tasks.erase(partial.tasks.begin(), partial.tasks.begin()+10);
   deck.mergeMs(full, partial, now, label);
-  check(deck, "abcdefghijklmn");
+  check(deck, "abcdefghmn");
   assert(deck.at(0)->readable() && !deck.at(0)->target(partial));
-  assert(deck.at(10)->target(partial) == &partial.tasks[0]);
+  assert(deck.at(8)->target(partial) == &partial.tasks[2]);
   deck.disconnect();
-  check(deck, "abcdefghijklmn");
+  check(deck, "abcdefghij");
   assert(deck.expireMs(now + 1));
-  check(deck, "abcdefghijlmn");
+  check(deck, "abcdefghij");
   assert(!deck.expireMs(now + 10*timeout));
   for (int i = 0; i < deck.size(); ++i) {
     assert(deck.at(i)->readable() && !deck.at(i)->target(full));
@@ -372,39 +377,39 @@ static void expandedFeed() {
   repeated.tasks[10].endedAt = now + 1000;  // A resend cannot move a deadline forward.
   repeated.tasks[10].reply = "late preview";
   deck.mergeMs({}, repeated, now + 1000, label);
-  check(deck, "abcdefghijlmn");
+  check(deck, "abcdefghmn");
   Deck reboot;
   assert(reboot.restore(deck.cache()));
   check(reboot, "abcdefghij");
   reboot.mergeMs({}, repeated, now + 2000, label);
-  check(reboot, "abcdefghijlmn");
+  check(reboot, "abcdefghmn");
 
   // Authoritative recency is not inferred from changes to the preview.
   Projection reshuffled = repeated;
   std::swap(reshuffled.tasks.front(), reshuffled.tasks.back());
   deck.mergeMs(repeated, reshuffled, now + 2000, label);
-  check(deck, "5bcdefghijlmn");
+  check(deck, "5bcdefghmn");
   assert(deck.at(0)->stamp.rank == 1 && deck.at(0)->target(reshuffled) == &reshuffled.tasks[0]);
   deck.mergeMs(reshuffled, reshuffled, now + 3000, label);
-  check(deck, "5bcdefghijlmn");
+  check(deck, "5bcdefghmn");
   auto active = reshuffled;
   active.tasks[10].state = "running";  // Same turn can become active again.
   deck.mergeMs(reshuffled, active, now + 4000, label);
-  check(deck, "5bcdefghijklmn");
-  assert(!deck.at(10)->stamp.ended);
+  check(deck, "5bcdefghmn");
+  assert(!deck.historyRows().at(10).stamp.ended);
   auto done = active;
   done.tasks[10].state = "done";
   done.tasks[10].endedAt = now + 5000;
   deck.mergeMs(active, done, now + 5000, label);
   assert(!deck.expireMs(now + 5000 + timeout - 1));
   assert(deck.expireMs(now + 5000 + timeout));
-  check(deck, "5bcdefghijlmn");
+  check(deck, "5bcdefghmn");
   done.tasks[10].turn = "another";
   done.tasks[10].endedAt = 0;
   deck.mergeMs(active, done, now + 6000 + timeout, label);
-  check(deck, "5bcdefghijklmn");
+  check(deck, "5bcdefghmn");
   deck.mergeMs(done, done, now + 6000 + 2*timeout, label);
-  check(deck, "5bcdefghijlmn");
+  check(deck, "5bcdefghmn");
 }
 
 static void readOnlyAndRejoin() {

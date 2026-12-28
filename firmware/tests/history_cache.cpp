@@ -136,23 +136,23 @@ static void boundsAndExpiry() {
   }
   deck.merge({}, older, start, label);
   deck.merge(older, recent, start + 5000, label);
-  assert(deck.size() == 64 && deck.at(63)->stamp.rank == 64);
+  assert(deck.size() == 10 && deck.historyRows().at(63).stamp.rank == 64);
   Snapshot empty{}, saved{}, updated{};
   const auto scope = grant(recent.caps);
-  assert(saved.capture(deck, 55, scope, empty));
+  assert(saved.capture(deck, 5, scope, empty));
   assert(saved.size() <= 65000 && saved.valid(saved.size(), saved.slot()));
   deck.merge(recent, recent, start + 5001, label);
-  assert(!updated.capture(deck, 55, scope, saved));
+  assert(!updated.capture(deck, 5, scope, saved));
   deck.disconnect();
-  assert(deck.bookmark(55, 17) && updated.capture(deck, 55, scope, saved));
-  assert(updated.entries[55].confirmed == start);
+  assert(deck.bookmark(5, 17) && updated.capture(deck, 5, scope, saved));
+  assert(updated.count == 64 && updated.entries[55].confirmed == start);
   Deck reboot;
   reboot.enableHistory();
   assert(updated.restore(reboot, 0) == -1 && !reboot.size());
-  assert(updated.restore(reboot, start + retention::previewLifetime) == -1);
-  assert(reboot.size() == 32 && reboot.at(31)->preview.reply.size() == 540);
+  assert(updated.restore(reboot, start + retention::previewLifetime) == 5);
+  assert(reboot.size() == 10 && reboot.historyRows().at(31).preview.reply.size() == 540);
   assert(reboot.expire(start + 5000 + retention::previewLifetime) && !reboot.size());
-  assert(deck.expire(start + retention::previewLifetime) && deck.size() == 32);
+  assert(deck.expire(start + retention::previewLifetime) && deck.size() == 10);
 }
 
 static void readerAndSchedule() {

@@ -71,7 +71,10 @@ int main(int argc, char** argv) {
       draw();
       for (int dx = -233; dx < 233; ++dx)
         for (int dy = -233; dy < 233; ++dy)
-          if (dx*dx+dy*dy >= 192*192) assert(!frame.readPixel(face.x+dx, face.y+dy));
+          if (dx*dx+dy*dy >= 192*192 && frame.readPixel(face.x+dx, face.y+dy)) {
+            fprintf(stderr, "%s exceeds dial at (%d, %d)\n", name, dx, dy);
+            assert(false);
+          }
       if (!preview) return;
       for (int i = 0; i < 5; ++i)
         face.track(i, i == 1 ? orange : blue, i == 1, 1, i == 1 ? 230 : 80);
@@ -97,8 +100,6 @@ int main(int argc, char** argv) {
     form.focus = 2;
     form.wheel.select(2, false);
     renderAndCheck("multi", [&] { face.questionPage(1, items, form, false, true, 0, 0.f); });
-    form.show(questions::Page::More);
-    renderAndCheck("more", [&] { face.questionPage(1, items, form, false, true, 0, 0.f); });
     form.show(questions::Page::Voice);
     renderAndCheck("voice", [&] { face.questionPage(1, items, form, false, true, 0, 0.f); });
     form.transcribed(items, "日期按北京时间显示", 0);
@@ -107,14 +108,14 @@ int main(int argc, char** argv) {
     // wheel row is Submit and the 0.8 s hold unlocks directly (no review page).
     form.edit(items, 1);
     form.choices(items);
-    form.focus = form.nextRow(items, items[1]);
+    form.focus = 2;
     form.wheel.select(form.focus, false);
     assert(form.canSubmit(items));
     renderAndCheck("submit", [&] { face.questionPage(1, items, form, false, true, 0, 0.45f); });
     approval::Review review;
     review.open("bash", "检查当前目录", "{\"command\":\"ls -l  " + std::string(195, 'a') + "\"}",
                 approvalAdvance, 0);
-    const std::string actions[] = {"拒绝", "仅允许本次"};
+    const std::string actions[] = {"仅允许本次", "拒绝"};
     renderAndCheck("approval-read", [&] { face.approvalPage(9, review, actions, -1, 0, 0.f); });
     review.text.scroll.step(100000);
     review.skipReading();
@@ -268,7 +269,7 @@ int main(int argc, char** argv) {
     review.open("bash", "检查当前目录", "{\"command\":\"ls -l  " + std::string(195, 'a') + "\"}",
                 approvalAdvance, 0);
     assert(review.text.scrollable() && !review.choosing);
-    const std::string actions[] = {"拒绝", "仅允许本次"};
+    const std::string actions[] = {"仅允许本次", "拒绝"};
     for (const auto& row : review.text.lines)
       assert(frame.textWidth(row.c_str(), &lgfx::fonts::efontCN_24) <= approval::width);
     auto dialOnly = [&]() {

@@ -11,12 +11,18 @@ static void drawMarquee(Face& face, const lgfx::IFont& font, const std::string& 
                         int speed, uint16_t color) {
   const int left = card.x - card.w/2 + questionCardTextLeft;
   const int avail = questionTextAvail(card.w);
-  const int tw = face.g->textWidth(value.c_str(), &font);
+  std::string flat;
+  if (value.find_first_of("\r\n") != std::string::npos) {
+    flat = value;
+    for (auto& c : flat) if (c == '\r' || c == '\n') c = ' ';
+  }
+  const char* display = flat.empty() ? value.c_str() : flat.c_str();
+  const int tw = face.g->textWidth(display, &font);
   int offset = 0;
   if (tw > avail) offset = marqueeOffset(tw, avail, elapsed, speed);
   face.g->setClipRect(face.x + left, face.y + bandY, avail, bandH);
   face.g->setTextColor(color);
-  face.g->drawString(value.c_str(), face.x + left + tw/2 - offset, face.y + cy, &font);
+  face.g->drawString(display, face.x + left + tw/2 - offset, face.y + cy, &font);
   face.g->clearClipRect();
 }
 
@@ -27,7 +33,7 @@ void Face::questionPage(int slot, const questions::Items& items, const questions
   const auto page = f.page;
   const int size = int(q.options.size());
   char title[64];
-  const char* kind = page == Page::Draft ? "转写" : page == Page::OptionText ? "选项" :
+  const char* kind = page == Page::Draft ? "转写" :
                      size == 0 ? "自填" : q.multi ? "多选" : "单选";
   snprintf(title, sizeof(title), "%02d  %s%s  %d/%d", slot+1, continued ? "补答·" : "",
            kind, f.index+1, int(items.size()));
@@ -35,13 +41,13 @@ void Face::questionPage(int slot, const questions::Items& items, const questions
     box(b, focused ? 0x0947 : panel, focused ? cyan : 0x3149);
     text(label, b.x, b.y, !enabled ? muted : focused ? cyan : white, b.w-12, textSize);
   };
-  if (f.reading()) {
+  if (f.reading() && !f.discardDraft) {
     const auto& r = f.reader;
     const bool end = r.atEnd();
     // Reading pages share the task result page's heading/status/body layout.
     text(title, 0, -152, white, 210);
     const char* status = page == Page::Draft ? "请核对转写内容" :
-                         page == Page::OptionText ? "请阅读选项全文" : "请阅读题目";
+                         "请阅读题目";
     text(status, 0, -118, orange, 240, 17);
     drawReadPanel(r, orange);
     if (page == Page::Draft && end) {
@@ -49,10 +55,10 @@ void Face::questionPage(int slot, const questions::Items& items, const questions
       button(draftAction(0), replace ? "替换" : "使用", f.focus == 0, true, 17);
       button(draftAction(1), "重录", f.focus == 1, true, 17);
       button(draftAction(2), "取消", f.focus == 2, true, 17);
-      text(replace ? "替换原答案后提交" : "使用后仍需核对", 0, 166, muted, 170, 17);
+      text("使用只填入本题", 0, 166, muted, 170, 17);
       return;
     }
-    text(r.scrollable() ? "上下滑动 · 右滑返回" : "右滑返回", 0, 146, muted, 240, 17);
+    text(end ? "上滑看选项" : r.scrollable() ? "上下滑动 · 右滑返回" : "右滑返回", 0, 146, muted, 240, 17);
     if (r.scrollable()) {
 #ifdef VIBERING_WS175C
       text("PWR 滚动 · 右滑返回", 0, 169, muted, 148, 17);
@@ -85,15 +91,10 @@ void Face::questionPage(int slot, const questions::Items& items, const questions
     return;
   }
   if (page != Page::Choices) {
-    const char* heading = page == Page::More ? "更多操作" : page == Page::Exit ? "放弃本批答案？" :
-                          page == Page::Skip ? "清除答案并跳过？" : "用选项替换语音回答？";
+    const char* heading = page == Page::Exit ? "放弃本批答案？" : "替换语音回答？";
     text(heading, 0, -124, white, 268);
-    const char* actions[] = {"重读题目", voice ? "语音回答" : "语音不可用", "跳过本题"};
-    if (page != Page::More) {
-      actions[0] = "继续作答";
-      actions[1] = page == Page::Exit ? "放弃草稿" : page == Page::Skip ? "确认跳过" : "替换";
-    }
-    const int rows = page == Page::More ? 3 : 2;
+    const char* actions[] = {"继续作答", page == Page::Exit ? "放弃草稿" : "替换"};
+    const int rows = 2;
     for (int i = 0; i < rows; ++i) button(answerRow(i), actions[i], f.focus == i);
 #ifndef VIBERING_WS175C
     text("A 切换  B 选择", 0, 136, muted, 200, 17);
@@ -105,8 +106,6 @@ void Face::questionPage(int slot, const questions::Items& items, const questions
   // Choice wheel: one large card per row, centered card is the focus/selection.
   const int rows = f.rowCount(items, q);
   const int pixel = f.wheel.pixel();
-  const bool centeredOption = f.focus >= 0 && f.focus < size;
-  const bool expandFocus = centeredOption && q.options[f.focus].expand && !q.multi;
   const uint32_t elapsed = now > f.focusAt ? now - f.focusAt : 0;
   const auto& labelFont = lgfx::fonts::efontCN_24;
   const auto& descFont = lgfx::fonts::efontCN_16;
@@ -117,9 +116,9 @@ void Face::questionPage(int slot, const questions::Items& items, const questions
     const Box b = questionRow(dy);
     const bool centered = i == f.focus;
     const bool isOption = i < size;
-    const bool chosen = isOption && answer.selected(i);
+    const bool chosen = f.selectedRow(q,i);
     uint16_t fill, edge, ink;
-    if (!isOption) {
+    if (!isOption && !chosen) {
       fill = centered ? 0x0947 : panel;
       edge = centered ? cyan : 0x2147;
       ink = centered ? cyan : muted;
@@ -134,7 +133,7 @@ void Face::questionPage(int slot, const questions::Items& items, const questions
     }
     box(b, fill, edge);
     const int iconX = -b.w/2 + 28;
-    if (!isOption) {
+    if (i == f.voiceRow(q) && !chosen) {
       const int ix = x + iconX, iy = y + dy;
       g->drawWideLine(ix-3, iy-8, ix+4, iy, 2.5f, ink);
       g->drawWideLine(ix+4, iy, ix-3, iy+8, 2.5f, ink);
@@ -152,9 +151,7 @@ void Face::questionPage(int slot, const questions::Items& items, const questions
       if (chosen) g->fillSmoothCircle(ix, iy, 4, orange);
     }
     if (!isOption) {
-      const char* label = size ? (i == size ? "更多操作" : (f.last(items) ? "提交" : "下一题"))
-                               : (i == 0 ? (voice ? "语音回答" : "语音不可用") : i == 1 ? "跳过本题" :
-                                  i == 2 ? "更多操作" : (f.last(items) ? "提交" : "下一题"));
+      const char* label = i == f.skipRow(q) ? "跳过本题" : voice ? "语音回答" : "语音不可用";
       drawMarquee(*this, labelFont, std::string(label), b, dy, dy - 38, 76, 0, marqueeSpeed, ink);
       continue;
     }
@@ -189,24 +186,9 @@ void Face::questionPage(int slot, const questions::Items& items, const questions
   if (f.canSubmit(items)) {
     hint = confirmHint;
     hintInk = orange;
-  } else if (expandFocus) {
-    hint = "点按查看全文";
-    hintInk = cyan;
-  } else if (size == 0) {
-    hint = "点按选择";
-  } else if (items.size() == 1 && !q.multi) {
-#ifdef VIBERING_WS175C
-    hint = "滑动选择 · 点按确认";
-#else
-    hint = "滑动或 A 选择";
-#endif
   } else {
-#ifdef VIBERING_WS175C
-    hint = "滑动 · 点按勾选";
-#else
-    hint = "滑动 · A 切换";
-#endif
+    hint = answer.valid(q) && !f.last(items) ? "下滑下一题 · 上滑重读" : "点选 · 边缘上滑重读";
   }
-  text(hint, 0, 164, hintInk, 200, 17);
+  text(hint, 0, 157, hintInk, 188, 17);
 }
 }  // namespace dial

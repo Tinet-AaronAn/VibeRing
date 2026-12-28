@@ -88,7 +88,7 @@ struct Row {
   Stamp stamp{};
   char name[40]{};
   int live = -1;
-  bool hidden = false;
+  bool hidden = false, waiting = false;
   uint64_t recent = 0;  // Volatile activity order; widest recent activity first.
   uint64_t endedMs = 0;
   Preview preview;
@@ -126,9 +126,17 @@ class Deck {
 
   void rebuild(bool offline) {
     visible.clear();
-    for (size_t i = 0; i < rows.size(); ++i)
-      if (!rows[i].hidden && (!offline || rows[i].stamp.rank || rows[i].readable()))
-        visible.push_back(i);
+    // Reserve room for live requests without reordering the history journal.
+    int pending = 0;
+    for (const auto& row : rows)
+      if (!row.hidden && row.live >= 0 && row.waiting) ++pending;
+    for (size_t i = 0; i < rows.size() && size() < keep; ++i) {
+      const auto& row = rows[i];
+      if (row.hidden || (offline && !row.stamp.rank && !row.readable())) continue;
+      if (row.live >= 0 && row.waiting) --pending;
+      else if (size() + pending >= keep) continue;
+      visible.push_back(i);
+    }
   }
 
   // Bound memory even when a server cycles through unrelated snapshots
@@ -149,6 +157,7 @@ class Deck {
   }
 
  public:
+  const std::vector<Row>& historyRows() const { return rows; }
   void enableHistory() { extended = true; }
 
   bool bookmark(int index, int pixel) {
@@ -251,8 +260,9 @@ class Deck {
     for (size_t i = 0; i < current.tasks.size(); ++i) {
       rows.emplace_back();
       rows.back().live = int(i);
-      visible.push_back(i);
+      rows.back().waiting = current.tasks[i].waiting();
     }
+    rebuild(false);
   }
 
   bool expire(uint32_t now) { return expireMs(uint64_t(now) * 1000); }
@@ -271,8 +281,7 @@ class Deck {
         changed = true;
       }
     }
-    if (changed) visible.erase(std::remove_if(visible.begin(), visible.end(),
-        [this](size_t i) { return rows[i].hidden; }), visible.end());
+    if (changed) rebuild(false);
     return changed;
   }
 
@@ -316,6 +325,7 @@ class Deck {
       s.id = id;
       s.turn = turn;
       row->live = i;
+      row->waiting = task.waiting();
       row->hidden = false;
       row->observed.observe(task, newTurn);
       row->preview.update(task, newTurn);

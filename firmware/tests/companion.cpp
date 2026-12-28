@@ -221,10 +221,13 @@ int main() {
   assert(!decision(doc, approval, model.caps, "app", 0));
   assert(!decision(doc, question, model.caps, "cmd", 2));
   assert(!decision(doc, question, Caps{}, "cmd", 0));
-  assert(decision(doc, approval, model.caps, "cmd", 0));
+  using Review = ::approval::Review;
+  assert(approval.card.labels[Review::wirePick(1)] == "仅允许本次");
+  assert(approval.card.labels[Review::wirePick(0)] == "拒绝");
+  assert(decision(doc, approval, model.caps, "cmd", Review::wirePick(1)));
   assert(doc["type"] == "approval" && doc["request"] == "app" && doc["decision"] == "allowed-once");
   doc.clear();
-  assert(decision(doc, approval, model.caps, "cmd2", 1) && doc["decision"] == "rejected");
+  assert(decision(doc, approval, model.caps, "cmd2", Review::wirePick(0)) && doc["decision"] == "rejected");
   doc.clear();
   questions::Form form;
   form.open(question.card.items, advance, question.answerKey());
@@ -269,10 +272,16 @@ int main() {
   assert(!review.tick(10, true));  // A finger still down cannot auto-advance.
   assert(!review.choosing);
   assert(review.tick(20, false) && review.choosing);
+  review.reread();
+  assert(!review.choosing && !review.text.pixel() && !review.tick(5000, false));
   review.open("bash", "", "pwd", advance, 0);
   assert(!review.choosing && !review.text.scrollable());
   assert(!review.tick(100, false));
   assert(review.tick(100 + ::approval::readDwellMs, false) && review.choosing);
+  review.reread();
+  assert(!review.tick(9000, false) && !review.choosing);
+  review.skipReading();
+  assert(review.choosing);
   // A preselected choice cannot convert the reading page into a confirmation.
   review.open("bash", "", "one\ntwo\nthree\nfour\nfive", advance, 0);
   assert(!review.choosing);

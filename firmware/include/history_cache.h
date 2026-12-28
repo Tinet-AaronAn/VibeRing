@@ -66,8 +66,9 @@ struct Snapshot {
     scope = tag;
     count = reserved = 0;
     reading = closed;
-    for (int i = 0; i < deck.size() && count < retention::extendedKeep; ++i) {
-      const auto& row = *deck.at(i);
+    const auto* opened = deck.at(open);
+    for (const auto& row : deck.historyRows()) {
+      if (count >= retention::extendedKeep) break;
       const auto& p = row.preview;
       if (!row.readable() || !p.confirmed) continue;
       auto& entry = entries[count];
@@ -90,7 +91,7 @@ struct Snapshot {
             !strcmp(old.id, entry.id) && !strcmp(old.reply, entry.reply) &&
             !strcmp(old.title, entry.title)) entry.confirmed = old.confirmed;
       }
-      if (i == open) reading = count;
+      if (&row == opened) reading = count;
       ++count;
     }
     return (count || last.count) && (scope != last.scope || count != last.count ||

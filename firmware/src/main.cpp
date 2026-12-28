@@ -30,6 +30,7 @@
 #include "sound_events.h"
 #include "transport.h"
 #include "dial.h"
+#include "reply_text.h"
 #include "wifi_panel.h"
 #include "zenava_auth.h"
 
@@ -213,7 +214,7 @@ bool touchHoldTarget(int sx, int sy) {
       !form.canSubmit(current().card.items)) return false;
   const auto& items = current().card.items;
   if (form.index < 0 || form.index >= int(items.size())) return false;
-  if (form.focus < 0 || form.focus >= form.rowCount(items, items[form.index])) return false;
+  if (!form.selectedRow(items[form.index], form.focus)) return false;
   const dial::Box b = dial::questionRow(form.focus * dial::questionPitch - form.wheel.pixel());
   return b.contains(sx, sy);
 }
@@ -253,7 +254,7 @@ void updateHistory(bool keepPlace = false) {
   if (saved && !saved->reply.empty()) {
     replyStart = history.size();
     history.emplace_back(saved->previous ? "此前回复" : "最新回复");
-    append(saved->reply);
+    reply_text::render(saved->reply, append);
   }
   reader.layout(history.size(), oldStart, replyStart, keepPlace);
 #ifdef VIBERING_WS175C
@@ -584,7 +585,8 @@ void submit() {
            unsigned(esp_random()), unsigned(esp_random()), unsigned(esp_random()), unsigned(esp_random()));
   JsonDocument doc;
   String text;
-  if (!companion::decision(doc, t, session.caps, command, pick, t.card.approval ? nullptr : &form) ||
+  if (!companion::decision(doc, t, session.caps, command, t.card.approval ? approval::Review::wirePick(pick) : -1,
+                           t.card.approval ? nullptr : &form) ||
       serializeJson(doc, text) != measureJson(doc) || text.length() != measureJson(doc))
     return finish("请到工作台处理");
   if (!attempted.insert(t.card.request).second) return finish("请到工作台核对");
@@ -1049,7 +1051,7 @@ void render(uint32_t now) {
   }
   splashDrawn = false;
   // The centered option's marquee keeps repainting only on the choice page.
-  if (!dirty && detail && !menu.open && keys.idle() && values[Animation] &&
+  if (!dirty && detail && !menu.open && keys.idle() &&
       now-lastFrame >= 45 && marqueeActive())
     dirty = true;
   if (powerPrompt && !shuttingDown && now-lastFrame >= 50) dirty = true;
@@ -1200,7 +1202,8 @@ void tap(int x, int y) {
       const int pending = nextPending();
       if (pending >= 0) return moveTo(pending, true);
       for (int i = 0; i < int(session.tasks.size()); ++i)
-        if (session.tasks[i].waiting()) return moveTo(deck.positionOfLive(i), true);
+        if (session.tasks[i].waiting() && deck.positionOfLive(i) >= 0)
+          return moveTo(deck.positionOfLive(i), true);
     }
     int target = x*x+y*y < 116*116 ? focus : dial::sector(x, y);
     for (int i = 0; i < pageSize; ++i) {
@@ -1673,6 +1676,10 @@ void input(uint32_t now) {
           dirty = true;
           event = Event::None;
         } else if (event == Event::Tap || event == Event::Older || event == Event::Newer) {
+          if (event == Event::Newer && !review.text.scrollable()) {
+            review.skipReading();
+            dirty = true;
+          }
           event = Event::None;
         }
         if (review.text.pixel() != before || review.text.moving() != wasMoving) dirty = true;
@@ -1681,6 +1688,15 @@ void input(uint32_t now) {
           dirty = true;
         }
       } else {
+        if (event == Event::Older) {
+          review.reread();
+          decisionDrag = false;
+          resetTouchConfirm();
+          keys.block();
+          sound::play(Cue::Page);
+          dirty = true;
+          return;
+        }
         const bool inZone = keys.touching() && dial::approvalZone.contains(keys.touchX, keys.touchY);
         if (keys.touching()) {
           if (inZone) decisionDrag = true;
@@ -1707,8 +1723,22 @@ void input(uint32_t now) {
       const auto beforePage = form.page;
       const int beforeFocus = form.focus;
       const uint32_t beforeSnaps = form.wheel.snaps;
-      if (form.tick(card.items, now, keys.touching(), keys.verticalDrag(), keys.touchY,
-                    touch.y-cy, values[Animation])) dirty = true;
+      if (keys.touching() && !keys.verticalDrag())
+        form.navigating = form.page == questions::Page::Choices &&
+            form.navigationZone(card.items[form.index], keys.touchX, keys.touchY);
+      const bool navigate = form.navigating;
+      if (!keys.touching()) form.navigating = false;
+      const bool swipe = event == Event::Newer || event == Event::Older;
+      if (navigate && swipe) {
+        const auto result = form.navigate(card.items, event == Event::Older);
+        if (result == questions::Effect::Blocked) sound::play(Cue::Blocked);
+        dirty = true;
+      } else if (form.page == questions::Page::Prompt &&
+                 form.reader.atEnd() && event == Event::Newer) {
+        form.choices(card.items);
+        dirty = true;
+      } else if (form.tick(card.items, now, keys.touching() && !navigate, keys.verticalDrag() && !navigate,
+                           keys.touchY, touch.y-cy, values[Animation])) dirty = true;
       if (form.page != beforePage) {
         sound::play(Cue::Page);
       } else if (form.focus != beforeFocus) {
