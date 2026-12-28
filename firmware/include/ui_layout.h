@@ -22,8 +22,9 @@ constexpr Box tiles[] = {
 };
 constexpr Box pending = {0, 93, 96, 44, 22};
 
-// --- Approval reading + two large decision cards -------------------------
-constexpr Box readPanel = {0, -8, 300, 206, 24};
+// --- Reading + two large decision cards ---------------------------------
+// Same box as the ordinary task result reader (Face::history).
+constexpr Box readBox = {0, 8, 326, 226, 30};
 // Decision cards: reject (red) on the left, allow-once (green) on the right.
 constexpr Box approvalCards[] = {{-84, 6, 156, 136, 30}, {84, 6, 156, 136, 30}};
 // A horizontal swipe that starts inside this zone changes the approval choice
@@ -80,7 +81,7 @@ inline Box readerAction(int i, int count = 2) {
 }
 constexpr Box answerText = {0, -35, 300, 140, 24};
 // Three compact actions under the draft reader (use, rerecord, cancel).
-inline Box draftAction(int i) { return {(i-1)*68, 128, 62, 36, 18}; }
+inline Box draftAction(int i) { return {(i-1)*66, 138, 60, 32, 16}; }
 
 // Width available to the label/description inside a centered option card.
 inline int questionTextAvail(int boxWidth) {

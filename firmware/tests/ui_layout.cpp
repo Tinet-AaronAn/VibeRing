@@ -54,7 +54,7 @@ int main() {
       if (cards) assert(cards == 1 && r2 < 192*192);
       if (approvalZone.contains(x, y) && (x < -180 || x > 180 || y < -80 || y > 92))
         assert(false);
-      if (readPanel.contains(x, y)) assert(r2 < 192*192);
+      if (readBox.contains(x, y)) assert(r2 < 192*192);
       for (int i = 0; i < 3; ++i) {
         if (answerRow(i).contains(x, y)) assert(r2 < 192*192);
         if (draftAction(i).contains(x, y)) assert(r2 < 192*192);

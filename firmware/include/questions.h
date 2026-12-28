@@ -39,7 +39,7 @@ struct Answer {
   }
 };
 
-enum class Page { Choices, Prompt, OptionText, More, Voice, Draft, Review, Exit, Skip, Replace };
+enum class Page { Choices, Prompt, OptionText, More, Voice, Draft, Exit, Skip, Replace };
 enum class Effect { Changed, Blocked, Close };
 
 struct Form {
@@ -59,8 +59,7 @@ struct Form {
 
   bool active() const { return !answers.empty(); }
   bool reading() const {
-    return page == Page::Prompt || page == Page::OptionText ||
-           page == Page::Review || page == Page::Draft;
+    return page == Page::Prompt || page == Page::OptionText || page == Page::Draft;
   }
   bool last(const Items& items) const { return index+1 == int(items.size()); }
   bool complete(const Items& items) const {
@@ -69,16 +68,20 @@ struct Form {
       if (!answers[i].valid(items[i])) return false;
     return true;
   }
-  // Single-question single-select answers can be submitted directly from the
-  // choice wheel; everything else confirms on the review page.
+  // Answers are submitted directly from the last question's choice page with a
+  // 0.8 s hold. Focus may be on an option or on the final Submit row; the More
+  // row never confirms.
   bool canSubmit(const Items& items) const {
-    if (!complete(items) || index < 0 || index >= int(items.size())) return false;
-    if (page == Page::Review) return reader.atEnd();
+    if (!active() || !complete(items) || index < 0 || index >= int(items.size())) return false;
     if (page != Page::Choices) return false;
-    if (items.size() != 1 || items[0].multi || items[0].options.empty()) return false;
-    if (focus < 0 || focus >= int(items[0].options.size())) return false;
-    const auto& a = answers[0];
-    return a.selected(focus) && a.custom.empty() && !a.skipped;
+    const auto& q = items[index];
+    const int rows = rowCount(items, q);
+    if (focus < 0 || focus >= rows) return false;
+    if (focus == nextRow(items, q)) return true;
+    if (focus >= int(q.options.size())) return false;
+    const auto& a = answers[index];
+    if (!a.custom.empty() || a.skipped) return false;
+    return q.multi ? true : a.selected(focus);
   }
 
   void open(const Items& items, approval::Advance measure, const std::string& key) {
@@ -125,7 +128,7 @@ struct Form {
   void read(const Items& items, Page next) {
     rereading = next == Page::Prompt && page == Page::More;
     show(next);
-    reader.configure(approval::readPitch, approval::readViewport);
+    reader.configure(approval::readPitch, approval::readViewport, approval::readShortPull);
     const auto& q = items[index];
     const auto& a = answers[index];
     std::vector<std::string> lines;
@@ -150,31 +153,6 @@ struct Form {
       append(a.custom, "自填：");
     }
     reader.assign(std::move(lines));
-  }
-
-  // One continuous review document for the whole batch.
-  void review(const Items& items) {
-    show(Page::Review);
-    reader.configure(approval::readPitch, approval::readViewport);
-    std::vector<std::string> lines;
-    for (size_t i = 0; i < items.size(); ++i) {
-      const auto& q = items[i];
-      const auto& a = answers[i];
-      if (items.size() > 1) lines.push_back("第 " + std::to_string(i + 1) + " 题");
-      auto append = [&](const std::string& value, const char* prefix = "") {
-        if (!value.empty()) approval::layout(value, value.size(), advance, &lines, prefix);
-      };
-      append(q.header);
-      append(q.prompt);
-      if (a.skipped) append("已跳过", "答复：");
-      for (int j = 0; j < int(q.options.size()); ++j)
-        if (a.selected(j)) append(q.options[j].label, "选择：");
-      append(a.custom, "自填：");
-      if (items.size() > 1 && i + 1 < items.size()) lines.push_back("");
-    }
-    reader.assign(std::move(lines));
-    index = 0;
-    focus = 0;
   }
 
   void transcribed(const Items& items, const std::string& raw, uint32_t now = 0) {
@@ -269,12 +247,8 @@ struct Form {
   Effect next(const Items& items) {
     const auto& q = items[index];
     if (!answers[index].valid(q)) return Effect::Blocked;
-    if (!last(items)) {
-      edit(items, index + 1);
-      return Effect::Changed;
-    }
-    if (!complete(items)) return Effect::Blocked;
-    review(items);
+    if (last(items)) return Effect::Blocked;  // The final Submit row needs a hold.
+    edit(items, index + 1);
     return Effect::Changed;
   }
   Effect back(const Items& items) {
@@ -282,9 +256,7 @@ struct Form {
       choices(items);
       return Effect::Changed;
     }
-    if (page == Page::Review) {
-      edit(items, 0);
-    } else if (page != Page::Choices && page != Page::Prompt) {
+    if (page != Page::Choices && page != Page::Prompt) {
       draft.clear();
       choices(items);
     } else if (index) edit(items, index - 1);
@@ -431,6 +403,7 @@ struct Form {
           if (focus == 0) show(Page::Voice);
           else if (focus == 1) skip(items);
           else if (focus == more) show(Page::More);
+          else if (last(items)) return Effect::Blocked;
           else return next(items);
         } else if (focus < size) {
           if (q.options[focus].expand) {
@@ -438,6 +411,7 @@ struct Form {
             read(items, Page::OptionText);
           } else choose(items, focus);
         } else if (focus == more) show(Page::More);
+        else if (last(items)) return Effect::Blocked;
         else return next(items);
         return Effect::Changed;
       }
@@ -448,10 +422,24 @@ struct Form {
           if (hit == 0) { show(Page::Voice); return Effect::Changed; }
           if (hit == 1) { skip(items); return Effect::Changed; }
           if (hit == more) { show(Page::More); return Effect::Changed; }
+          if (last(items)) {
+            focus = hit;
+            wheel.select(hit, true);
+            focusAt = now;
+            return Effect::Changed;
+          }
           return next(items);
         }
         if (hit == more) { show(Page::More); return Effect::Changed; }
-        if (hit == nextIndex) return next(items);
+        if (hit == nextIndex) {
+          if (last(items)) {
+            focus = hit;
+            wheel.select(hit, true);
+            focusAt = now;
+            return Effect::Changed;
+          }
+          return next(items);
+        }
         if (hit < 0 || hit >= size) return Effect::Blocked;
         focus = hit;
         wheel.select(hit, true);

@@ -26,21 +26,43 @@ void Face::questionPage(int slot, const questions::Items& items, const questions
   const auto& answer = f.answers[f.index];
   const auto page = f.page;
   const int size = int(q.options.size());
-  char title[64], meta[72] = {};
-  const char* kind = page == Page::Review ? "核对" : page == Page::Draft ? "转写" :
-                     page == Page::OptionText ? "选项" :
+  char title[64];
+  const char* kind = page == Page::Draft ? "转写" : page == Page::OptionText ? "选项" :
                      size == 0 ? "自填" : q.multi ? "多选" : "单选";
-  if (page == Page::Review)
-    snprintf(title, sizeof(title), "%02d  %s核对  %d 题", slot+1, continued ? "补答·" : "",
-             int(items.size()));
-  else
-    snprintf(title, sizeof(title), "%02d  %s%s  %d/%d", slot+1, continued ? "补答·" : "",
-             kind, f.index+1, int(items.size()));
-  text(title, 0, -160, orange, 232, 17);
+  snprintf(title, sizeof(title), "%02d  %s%s  %d/%d", slot+1, continued ? "补答·" : "",
+           kind, f.index+1, int(items.size()));
   auto button = [&](Box b, const char* label, bool focused, bool enabled = true, int textSize = 24) {
     box(b, focused ? 0x0947 : panel, focused ? cyan : 0x3149);
     text(label, b.x, b.y, !enabled ? muted : focused ? cyan : white, b.w-12, textSize);
   };
+  if (f.reading()) {
+    const auto& r = f.reader;
+    const bool end = r.atEnd();
+    // Reading pages share the task result page's heading/status/body layout.
+    text(title, 0, -152, white, 210);
+    const char* status = page == Page::Draft ? "请核对转写内容" :
+                         page == Page::OptionText ? "请阅读选项全文" : "请阅读题目";
+    text(status, 0, -118, orange, 240, 17);
+    drawReadPanel(r, orange);
+    if (page == Page::Draft && end) {
+      const bool replace = (!q.multi && answer.mask) || !answer.custom.empty();
+      button(draftAction(0), replace ? "替换" : "使用", f.focus == 0, true, 17);
+      button(draftAction(1), "重录", f.focus == 1, true, 17);
+      button(draftAction(2), "取消", f.focus == 2, true, 17);
+      text(replace ? "替换原答案后提交" : "使用后仍需核对", 0, 166, muted, 170, 17);
+      return;
+    }
+    text(r.scrollable() ? "上下滑动 · 右滑返回" : "右滑返回", 0, 146, muted, 240, 17);
+    if (r.scrollable()) {
+#ifdef VIBERING_WS175C
+      text("PWR 滚动 · 右滑返回", 0, 169, muted, 148, 17);
+#else
+      text("B 滚动 · 右滑返回", 0, 169, muted, 148, 17);
+#endif
+    }
+    return;
+  }
+  text(title, 0, -160, orange, 232, 17);
   if (f.discardDraft) {
     text("放弃语音草稿？", 0, -124, white, 250);
     button(answerRow(0), "继续核对", !f.discardSelected);
@@ -60,49 +82,6 @@ void Face::questionPage(int slot, const questions::Items& items, const questions
          0, 23, muted, 300, 17);
 #endif
     text("右滑返回", 0, 86, muted, 200, 17);
-    return;
-  }
-  if (f.reading()) {
-    const auto& r = f.reader;
-    const bool end = r.atEnd();
-    drawReadPanel(r);
-    if (page == Page::Draft) {
-      if (!end) {
-        text(r.scrollable() ? "上下滑动阅读" : "请核对转写内容", 0, 128, muted, 252, 17);
-#ifdef VIBERING_WS175C
-        text("PWR 下滚 · 右滑返回", 0, 158, muted, 208, 17);
-#else
-        text("B 下滚 · 右滑返回", 0, 158, muted, 208, 17);
-#endif
-        return;
-      }
-      const bool replace = (!q.multi && answer.mask) || !answer.custom.empty();
-      button(draftAction(0), replace ? "替换" : "使用", f.focus == 0, true, 17);
-      button(draftAction(1), "重录", f.focus == 1, true, 17);
-      button(draftAction(2), "取消", f.focus == 2, true, 17);
-      text(replace ? "替换原答案，暂不发送" : "使用后仍需核对", 0, 164, muted, 190, 17);
-      return;
-    }
-    if (page == Page::Review) {
-      const bool final = r.atEnd();
-#ifdef VIBERING_WS175C
-      if (final) snprintf(meta, sizeof(meta), "按住 PWR 0.8 秒提交 %d 题", int(items.size()));
-#else
-      if (final) snprintf(meta, sizeof(meta), "按住 B 0.8 秒提交 %d 题", int(items.size()));
-#endif
-      text(final ? meta : (r.scrollable() ? "下滑阅读核对内容" : "核对无误后提交"),
-           0, 128, final ? orange : muted, 268, 17);
-      text("右滑修改", 0, 158, muted, 180, 17);
-      return;
-    }
-    text(page == Page::OptionText ? (r.scrollable() ? "上下滑动阅读选项" : "即将选择此项")
-                                  : (r.scrollable() ? "上下滑动阅读" : "请阅读题目"),
-         0, 128, muted, 252, 17);
-#ifdef VIBERING_WS175C
-    text("PWR 下滚 · 右滑返回", 0, 158, muted, 208, 17);
-#else
-    text("B 下滚 · 右滑返回", 0, 158, muted, 208, 17);
-#endif
     return;
   }
   if (page != Page::Choices) {
@@ -173,9 +152,9 @@ void Face::questionPage(int slot, const questions::Items& items, const questions
       if (chosen) g->fillSmoothCircle(ix, iy, 4, orange);
     }
     if (!isOption) {
-      const char* label = size ? (i == size ? "更多操作" : (f.last(items) ? "核对答案" : "下一题"))
+      const char* label = size ? (i == size ? "更多操作" : (f.last(items) ? "提交" : "下一题"))
                                : (i == 0 ? (voice ? "语音回答" : "语音不可用") : i == 1 ? "跳过本题" :
-                                  i == 2 ? "更多操作" : (f.last(items) ? "核对答案" : "下一题"));
+                                  i == 2 ? "更多操作" : (f.last(items) ? "提交" : "下一题"));
       drawMarquee(*this, labelFont, std::string(label), b, dy, dy - 38, 76, 0, marqueeSpeed, ink);
       continue;
     }
@@ -192,7 +171,7 @@ void Face::questionPage(int slot, const questions::Items& items, const questions
     }
   }
   g->clearClipRect();
-  if (confirm > 0.f && centeredOption) {
+  if (confirm > 0.f && f.focus >= 0 && f.focus < rows) {
     const Box b = questionRow(f.focus * questionPitch - pixel);
     const int w = b.w - 56;
     const int bx = x - w/2, by = y + b.y + b.h/2 - 11;
@@ -201,9 +180,9 @@ void Face::questionPage(int slot, const questions::Items& items, const questions
     if (fill > 4) g->fillRoundRect(bx, by, fill, 5, 2, white);
   }
 #ifdef VIBERING_WS175C
-  const char* confirmHint = "按住 PWR 0.8 秒确认";
+  const char* confirmHint = (items.size() > 1 || q.multi) ? "按住 PWR 0.8 秒提交" : "按住 PWR 0.8 秒确认";
 #else
-  const char* confirmHint = "按住 B 0.8 秒确认";
+  const char* confirmHint = (items.size() > 1 || q.multi) ? "按住 B 0.8 秒提交" : "按住 B 0.8 秒确认";
 #endif
   const char* hint;
   uint16_t hintInk = muted;

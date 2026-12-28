@@ -7,12 +7,13 @@
 
 namespace approval {
 using Advance = int (*)(uint16_t);
-constexpr int rows = 5, width = 272;
+constexpr int rows = 5, width = 288;
 constexpr size_t toolLimit = 128, reasonLimit = 512, argsLimit = 2048;
 
-// Continuous reading geometry shared by tool approvals and question text.
-// The reader renders seven 26 px rows inside the 300 x 206 panel.
-constexpr int readPitch = 26, readRows = 7, readViewport = readPitch * readRows;
+// Continuous reading geometry shared with the task result reader: seven 30 px
+// rows of the 24 px font, wrapped at 288 px, with the same 15 px short pull.
+constexpr int readPitch = 30, readRows = 7, readViewport = readPitch * readRows;
+constexpr float readShortPull = 15.f;
 // Text shorter than one screen still stays visible briefly before choices.
 constexpr uint32_t readDwellMs = 1000;
 
@@ -26,7 +27,24 @@ inline bool layout(const std::string& text, size_t limit, Advance advance,
   int used = 0;
   if (lines && *prefix) {
     line = prefix;
-    used = 3 * 16; // Two full-width characters and a colon.
+    used = 0;
+    for (const unsigned char* p = reinterpret_cast<const unsigned char*>(prefix); *p;) {
+      unsigned cp = *p++;
+      if (cp >= 128) {
+        if (cp < 0xc2 || cp >= 0xf0) return false;
+        const int n = cp < 0xe0 ? 1 : 2;
+        cp &= n == 1 ? 31 : 15;
+        for (int j = 0; j < n; ++j) {
+          if (!*p || (*p & 0xc0) != 0x80) return false;
+          cp = (cp << 6) | (*p++ & 63);
+        }
+        if (n == 2 && cp < 0x800) return false;
+      }
+      const int step = advance(uint16_t(cp));
+      if (step <= 0 || step > width) return false;
+      used += step;
+    }
+    if (used >= width) return false;
   }
   size_t units = 0;
   bool visible = false;
@@ -78,9 +96,10 @@ struct TextPage {
   inertia::Text scroll;
   int pitch = readPitch, viewport = readViewport;
 
-  void configure(int linePitch, int visibleHeight) {
+  void configure(int linePitch, int visibleHeight, float shortPull = 28.f) {
     pitch = linePitch;
     viewport = visibleHeight;
+    scroll.setShortPull(shortPull);
   }
   void clear() {
     lines.clear();
@@ -111,7 +130,7 @@ struct Review {
 
   void open(const std::string& tool, const std::string& reason, const std::string& args,
             Advance advance, uint32_t now = 0) {
-    text.configure(readPitch, readViewport);
+    text.configure(readPitch, readViewport, readShortPull);
     std::vector<std::string> lines;
     if (!layout(tool, toolLimit, advance, &lines, "工具：") ||
         (reason.empty() && args.empty()) ||

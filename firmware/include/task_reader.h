@@ -4,8 +4,8 @@
 #include <stdint.h>
 
 namespace dial {
-// The ordinary task reader scrolls in pixels. Approval and answer readers
-// deliberately keep their page boundaries and explicit last-page checks.
+// The ordinary task result reader scrolls in pixels. Approval and question
+// reading pages share its geometry and typography.
 class TaskReader {
   float position = 0, velocity = 0;
   int origin = 0, lastY = 0, limit = 0;

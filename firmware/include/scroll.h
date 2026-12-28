@@ -19,6 +19,8 @@ class Text {
   bool tracking = false, dragging = false, hasText = false;
 
 public:
+  float shortPull = 28.f;
+  void setShortPull(float pull) { shortPull = pull; }
   void layout(int content, int viewport) {
     position = velocity = 0;
     tracking = dragging = false;
@@ -60,7 +62,7 @@ public:
         // Both edges coincide. Pull without carrying fling velocity into text.
         lastY = y;
         const int delta = origin - y;
-        const float pull = animate ? rubber(std::abs(delta)) : 0;
+        const float pull = animate ? rubber(std::abs(delta), shortPull) : 0;
         position = delta < 0 ? -pull : pull;
         return;
       }

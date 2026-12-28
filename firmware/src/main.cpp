@@ -213,7 +213,7 @@ bool touchHoldTarget(int sx, int sy) {
       !form.canSubmit(current().card.items)) return false;
   const auto& items = current().card.items;
   if (form.index < 0 || form.index >= int(items.size())) return false;
-  if (form.focus < 0 || form.focus >= int(items[form.index].options.size())) return false;
+  if (form.focus < 0 || form.focus >= form.rowCount(items, items[form.index])) return false;
   const dial::Box b = dial::questionRow(form.focus * dial::questionPitch - form.wheel.pixel());
   return b.contains(sx, sy);
 }
@@ -774,9 +774,9 @@ void details() {
     const auto& c = task.card;
     float progress = keys.confirming() && canSubmit() ? keys.progress() : 0.f;
     if (touchConfirmActive) progress = touchConfirmProgress;
-    if (c.approval) return face.approvalPage(index, review, c.labels.data(), pick, millis(), progress);
+    if (c.approval) return face.approvalPage(indexOf(focus), review, c.labels.data(), pick, millis(), progress);
     if (voiceAnswer() && dictation::active()) return dictation::draw(face, "语音回答");
-    face.questionPage(index, c.items, form, c.continued, voiceAvailable(), millis(), progress);
+    face.questionPage(indexOf(focus), c.items, form, c.continued, voiceAvailable(), millis(), progress);
   } else {
     face.detail(index, {*name ? name : title.c_str(), st.label, focusColor(), nullptr},
                 unavailableReason(task), receipt.pending());
@@ -1800,11 +1800,6 @@ void input(uint32_t now) {
       keys.changeView();
       dirty = true;
       return;
-    }
-    if (!waveshare && event == Event::ClickB && form.page == questions::Page::Choices &&
-        form.canSubmit(current().card.items)) {
-      keys.changeView();
-      return;  // Already highlighted; a short B does not toggle it off.
     }
     if (event == Event::Record && voiceAnswer() && voiceAvailable()) {
       form.warning = nullptr;

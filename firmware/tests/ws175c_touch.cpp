@@ -187,10 +187,11 @@ static void answerInput() {
   key(Event::ClickA);
   key(Event::ClickB);  // 跳过本题
   assert(form.answers[1].skipped && form.focus == 3);
-  key(Event::ClickB);  // 核对答案
-  assert(form.page == Page::Review && !form.canSubmit(items));
-  form.reader.scroll.step(100000);
-  assert(form.reader.atEnd() && form.canSubmit(items));
+  // All answers are valid and the last question's final row is Submit; only a
+  // hold may send, so a short PWR press is blocked.
+  assert(form.page == Page::Choices && form.index == 1 && form.focus == 3 &&
+         form.canSubmit(items));
+  assert(key(Event::ClickB) == Effect::Blocked && form.canSubmit(items));
   key(Event::LongA);
   assert(form.page == Page::Prompt && form.index == 0);
   key(Event::LongA);  // has draft -> Exit dialog

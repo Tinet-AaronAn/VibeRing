@@ -155,10 +155,13 @@ int main() {
   key(Event::ClickB);
   assert(f.answers[2].skipped && f.focus == 3);
   key(Event::ClickB);
-  assert(f.page == Page::Review && f.index == 0 && !f.canSubmit(items));
-  // Combined review scrolls continuously; confirm unlocks only at its end.
-  if (!f.reader.atEnd()) f.reader.scroll.step(100000);
-  assert(f.reader.atEnd() && f.canSubmit(items));
+  // The last question's final row is Submit; with every answer valid the
+  // hold-confirm unlocks directly on the choice page, with no review step.
+  assert(f.page == Page::Choices && f.index == 2 && f.focus == 3 && f.canSubmit(items));
+  // Short activation never sends; tapping the centered Submit row only keeps focus.
+  assert(f.input(items, Event::ClickB, 0, 0, now) == Effect::Blocked && f.canSubmit(items));
+  assert(f.input(items, Event::Tap, 0, 0, now) == Effect::Changed && f.focus == 3 &&
+         f.canSubmit(items));
   JsonDocument out;
   assert(companion::decision(out, task, caps(), "cmd", -1, &f));
   assert(out["type"] == "answer" && out["task"] == "s0" && out["turn"] == "3" &&
@@ -171,7 +174,9 @@ int main() {
   assert(batch[2]["id"] == "note" && batch[2]["selected"].is<JsonArray>() &&
          !batch[2]["selected"].size() && batch[2]["custom"].isNull());
 
-  // Review back returns to the first question with answers intact.
+  // Back steps through earlier questions with all answers intact.
+  key(Event::LongA);
+  assert(f.page == Page::Prompt && f.index == 1 && f.answers[0].custom == "北京时间");
   key(Event::LongA);
   assert(f.page == Page::Prompt && f.index == 0 && f.answers[0].custom == "北京时间");
   // Replace flow: choosing an option when a voice answer exists asks first.
@@ -211,7 +216,7 @@ int main() {
   assert(one.page == Page::Prompt);
   // Scrollable long prompt: dwell alone never advances; scrolling to the end does.
   Items longItems = choices;
-  longItems[0].prompt.assign(240, 'a');
+  longItems[0].prompt.assign(400, 'a');
   Form longForm;
   longForm.open(longItems, advance, singleTask.answerKey());
   assert(longForm.page == Page::Prompt && longForm.reader.scrollable());
@@ -243,7 +248,7 @@ int main() {
   one.input(choices, Event::ClickA, 0, 0, t);
   assert(one.focus == 5 && one.answers[0].mask == 16 && !one.canSubmit(choices));
   one.input(choices, Event::ClickA, 0, 0, t);
-  assert(one.focus == 6 && !one.canSubmit(choices));
+  assert(one.focus == 6 && one.canSubmit(choices));  // Final Submit row.
   one.input(choices, Event::ClickA, 0, 0, t);
   assert(one.focus == 0 && one.answers[0].mask == 1 && one.canSubmit(choices));
   // Single-step selection (Waveshare PWR short) moves and selects the next row.

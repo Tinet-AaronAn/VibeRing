@@ -103,9 +103,14 @@ int main(int argc, char** argv) {
     renderAndCheck("voice", [&] { face.questionPage(1, items, form, false, true, 0, 0.f); });
     form.transcribed(items, "日期按北京时间显示", 0);
     renderAndCheck("draft", [&] { face.questionPage(1, items, form, false, true, 0, 0.f); });
-    form.review(items);
-    form.reader.scroll.step(100000);
-    renderAndCheck("review", [&] { face.questionPage(1, items, form, false, true, 0, 0.45f); });
+    // Both questions already hold valid answers. The last question's final
+    // wheel row is Submit and the 0.8 s hold unlocks directly (no review page).
+    form.edit(items, 1);
+    form.choices(items);
+    form.focus = form.nextRow(items, items[1]);
+    form.wheel.select(form.focus, false);
+    assert(form.canSubmit(items));
+    renderAndCheck("submit", [&] { face.questionPage(1, items, form, false, true, 0, 0.45f); });
     approval::Review review;
     review.open("bash", "检查当前目录", "{\"command\":\"ls -l  " + std::string(195, 'a') + "\"}",
                 approvalAdvance, 0);
@@ -265,7 +270,7 @@ int main(int argc, char** argv) {
     assert(review.text.scrollable() && !review.choosing);
     const std::string actions[] = {"拒绝", "仅允许本次"};
     for (const auto& row : review.text.lines)
-      assert(frame.textWidth(row.c_str(), &lgfx::fonts::efontCN_16) <= approval::width);
+      assert(frame.textWidth(row.c_str(), &lgfx::fonts::efontCN_24) <= approval::width);
     auto dialOnly = [&]() {
       for (int dx = -233; dx < 233; ++dx)
         for (int dy = -233; dy < 233; ++dy)
@@ -274,6 +279,23 @@ int main(int argc, char** argv) {
     frame.fillScreen(0);
     face.approvalPage(9, review, actions, -1, 0, 0.f);
     dialOnly();
+    {
+      // Approval reading must be pixel-identical to the task result reader.
+      std::vector<uint16_t> got(466*466), reference(466*466);
+      for (int yy = 0; yy < 466; ++yy)
+        for (int xx = 0; xx < 466; ++xx) got[yy*466+xx] = frame.readPixel(xx, yy);
+      frame.fillScreen(0);
+      face.history("10 工具审批", "待审批", orange, review.text.lines, review.text.pixel(),
+                   "上下滑动 · 右滑返回", "审批内容无法完整显示");
+#ifdef VIBERING_WS175C
+      face.text("PWR 滚动 · 右滑返回", 0, 169, muted, 148, 17);
+#else
+      face.text("B 滚动 · 右滑返回", 0, 169, muted, 148, 17);
+#endif
+      for (int yy = 0; yy < 466; ++yy)
+        for (int xx = 0; xx < 466; ++xx) reference[yy*466+xx] = frame.readPixel(xx, yy);
+      assert(got == reference);
+    }
     review.text.scroll.step(80);
     frame.fillScreen(0);
     face.approvalPage(9, review, actions, -1, 0, 0.f);

@@ -238,57 +238,37 @@ void Face::choice(Box b, const char* option, bool picked, const char* descriptio
 
 int approvalAdvance(uint16_t cp) {
   lgfx::FontMetrics metric{};
-  return lgfx::fonts::efontCN_16.updateFontMetric(&metric, cp) ? metric.x_advance : 0;
+  return lgfx::fonts::efontCN_24.updateFontMetric(&metric, cp) ? metric.x_advance : 0;
 }
 
-// Full-screen continuous reader shared by tool approvals and question text.
-// Seven 26 px rows sit inside the 300 x 206 rounded panel; the scrollbar stays
-// inside the straight right edge so every pixel clears the r=192 hold ring.
-void Face::drawReadPanel(const approval::TextPage& text) {
-  box(readPanel, panel, 0x2147);
-  constexpr int top = -100, height = approval::readViewport;
-  g->setClipRect(x-140, y+top, 280, height);
-  g->fillRect(x-140, y+top, 280, height, panel);
-  const auto& font = lgfx::fonts::efontCN_16;
-  const int pixel = text.pixel();
-  const int count = int(text.lines.size());
-  for (int i = 0; i < count; ++i) {
-    const int dy = top + i*text.pitch - pixel + text.pitch/2;
-    if (dy + text.pitch/2 < top || dy - text.pitch/2 > top + height) continue;
-    const char* s = text.lines[i].c_str();
-    g->setTextColor(i == 0 ? cyan : white);
-    g->drawString(s, x + g->textWidth(s, &font)/2, y + dy, &font);
-  }
-  g->clearClipRect();
-  if (!text.scrollable()) return;
-  constexpr int area = -84, track = 150;
-  const int content = count * text.pitch;
-  const int heightBar = std::max(14, track * height / content);
-  const int limit = text.scroll.maxPixel();
-  const int pos = std::max(0, std::min(limit, pixel));
-  const int ty = area + (track - heightBar) * pos / (limit ? limit : 1);
-  g->fillRoundRect(x+144, y+area, 4, track, 2, 0x31e8);
-  g->fillRoundRect(x+144, y+ty, 4, heightBar, 2, text.atEnd() ? cyan : 0x471f);
+// Question reading panels use the exact same box and historyBody renderer as
+// the ordinary task result reader, including the 24 px font and short pull.
+void Face::drawReadPanel(const approval::TextPage& text, uint16_t color) {
+  box(readBox, panel, 0x2147);
+  historyBody(text.lines, text.pixel(), color);
 }
 
 void Face::approvalPage(int index, const approval::Review& review, const std::string* labels,
                         int pick, uint32_t now, float confirm) {
   char heading[48];
   if (!review.choosing) {
-    snprintf(heading, sizeof(heading), "%02d 工具审批 · 阅读", index+1);
-    text(heading, 0, -160, orange, 232, 17);
-    drawReadPanel(review.text);
-    text(review.text.scrollable() ? "上下滑动阅读" : "请阅读审批内容", 0, 128, muted, 252, 17);
+    // Identical renderer, geometry, typography and hints as a task result page.
+    snprintf(heading, sizeof(heading), "%02d 工具审批", index+1);
+    history(heading, "待审批", orange, review.text.lines, review.text.pixel(),
+            review.text.scrollable() ? "上下滑动 · 右滑返回" : "右滑返回",
+            "审批内容无法完整显示");
+    if (review.text.scrollable()) {
 #ifdef VIBERING_WS175C
-    text("PWR 下滚 · 右滑返回", 0, 158, muted, 208, 17);
+      text("PWR 滚动 · 右滑返回", 0, 169, muted, 148, 17);
 #else
-    text("B 下滚 · 右滑返回", 0, 158, muted, 208, 17);
+      text("B 滚动 · 右滑返回", 0, 169, muted, 148, 17);
 #endif
+    }
     return;
   }
-  snprintf(heading, sizeof(heading), "%02d 工具审批 · 选择", index+1);
-  text(heading, 0, -160, orange, 236, 17);
-  text("已读 · 请选择决定", 0, -124, muted, 250, 17);
+  snprintf(heading, sizeof(heading), "%02d 工具审批", index+1);
+  text(heading, 0, -152, white, 196);
+  text("请选择决定", 0, -118, orange, 260, 17);
   for (int i = 0; i < 2; ++i) {
     const Box b = approvalCards[i];
     const uint16_t tint = i == 0 ? red : green;
