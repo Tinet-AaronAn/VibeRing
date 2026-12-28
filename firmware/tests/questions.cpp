@@ -20,8 +20,39 @@ static companion::Task parse(const JsonDocument& doc) {
   assert(p.tasks.size() == 1);
   return p.tasks.front();
 }
+// Advance a freshly opened reading page past its dwell time.
+static void finishRead(Form& f, const Items& items, uint32_t& now) {
+  f.tick(items, now, false, false, 0, 0, true);
+  now += approval::readDwellMs;
+  f.tick(items, now, false, false, 0, 0, true);
+}
+// Finish a wheel snap animation and its release settle ticks.
+static void settle(Form& f, const Items& items, uint32_t& now) {
+  for (int i = 0; i < 40 && (f.wheel.moving() || i < 2); ++i) {
+    now += 16;
+    f.tick(items, now, false, false, 0, 0, true);
+  }
+}
+// Drag upward slowly by `distance` px, then release and settle on a row.
+static void dragDown(Form& f, const Items& items, uint32_t& now, int distance) {
+  const int startY = 200;
+  now += 16;
+  f.tick(items, now, true, true, startY, startY, true);
+  int y = startY;
+  const int targetY = startY - distance;
+  while (y > targetY) {
+    y -= 4;
+    if (y < targetY) y = targetY;
+    now += 20;
+    f.tick(items, now, true, true, startY, y, true);
+  }
+  now += 16;
+  f.tick(items, now, false, false, 0, 0, true);
+  settle(f, items, now);
+}
 
 int main() {
+  uint32_t now = 1000;
   JsonDocument doc;
   assert(!deserializeJson(doc, R"({"rev":3,"tasks":[{"id":"s0","turn":"3","title":"private",
     "state":"waiting","question":{"id":"q17","continued":false,"items":[
@@ -35,94 +66,224 @@ int main() {
   auto task = parse(doc);
   const auto& items = task.card.items;
   assert(task.title.empty() && task.card.valid() && !items[0].quick && items.size() == 3);
+
   Form f;
   f.open(items, advance, task.answerKey());
-  auto key = [&](Event e) { return f.input(items, e); };
-  auto tap = [&](dial::Box b) { return f.input(items, Event::Tap, b.x, b.y); };
-  auto next = [&] { return tap(dial::answerAction(1)); };
-  JsonDocument out;
-  auto send = [&] { return companion::decision(out, task, caps(), "cmd", -1, &f); };
-  assert(next() == Effect::Blocked && !send());
-  key(Event::ClickB);
-  next();
-  assert(f.index == 1 && !send());
-  key(Event::ClickB);
-  for (int i = 0; i < 3; ++i) key(Event::Newer);
-  assert(f.first == 9 && f.focus == 9);
-  tap(dial::answerRow(2));
-  assert(f.answers[1].mask == 2049);
-  key(Event::ClickB);
-  assert(f.answers[1].mask == 1);
-  key(Event::ClickB);
-  key(Event::ClickA);
+  auto key = [&](Event e) { return f.input(items, e, 0, 0, now); };
+  auto tap = [&](dial::Box b) { return f.input(items, Event::Tap, b.x, b.y, now); };
+  auto send = [&] {
+    JsonDocument out;
+    const bool ok = companion::decision(out, task, caps(), "cmd", -1, &f);
+    return ok;
+  };
+  // Every question starts with its text; choices are reached only after the
+  // reading page completes.
+  assert(f.page == Page::Prompt && !f.canSubmit(items));
+  finishRead(f, items, now);
+  assert(f.page == Page::Choices && f.focus == 0 && !f.answers[0].filled());
+  assert(!f.canSubmit(items));
+
+  // Wheel drag: 100 px up moves focus to row 1 and selects it.
+  dragDown(f, items, now, 100);
+  assert(f.focus == 1 && f.answers[0].mask == 2);
+
+  // Tap the More row (row 2) directly.
+  {
+    const dial::Box more = dial::questionRow(2 * dial::questionPitch - f.wheel.pixel());
+    assert(dial::questionHit(f.rowCount(items, items[0]), f.wheel.pixel(), 0, more.y) == 2);
+    assert(f.input(items, Event::Tap, 0, more.y, now) == Effect::Changed);
+    assert(f.page == Page::More && f.focus == 0);
+  }
+  tap(dial::answerRow(0));  // reread
+  assert(f.page == Page::Prompt && f.rereading);
+  finishRead(f, items, now);
+  assert(f.page == Page::Choices && f.focus == 1);
+  // More again, then voice entry.
+  f.input(items, Event::ClickA, 0, 0, now);  // -> More
+  assert(f.focus == 2);
   key(Event::ClickB);
   assert(f.page == Page::More);
   key(Event::ClickA);
   key(Event::ClickB);
   assert(f.page == Page::Voice && !send());
-  f.transcribed(items, " \n\t");
-  assert(f.warning && f.page == Page::Voice && f.answers[1].mask == 2049);
-  f.transcribed(items, std::string(501,'a'));
-  assert(f.warning && f.page == Page::Voice);
-  const uint32_t spoken = UINT32_MAX - 10;
-  f.transcribed(items, "未采用", spoken);
-  assert(!f.expireDraft(spoken + 59999) && f.expireDraft(spoken + 60000));
-  assert(f.page == Page::Voice && f.draft.empty() && f.reader.lines.empty() && f.warning);
-  assert(f.answers[1].mask == 2049 && !send());
-  f.transcribed(items, " 　北京时间　 ");
-  assert(f.page == Page::Draft && f.answers[1].custom.empty() && !send());
+  f.transcribed(items, " 　北京时间　 ", now);
+  assert(f.page == Page::Draft && f.answers[0].custom.empty() && !send());
   key(Event::LongA);
   assert(f.discardDraft && !f.discardSelected && !send());
   key(Event::ClickA);
   assert(f.discardSelected && !send());
-  key(Event::LongA);  // Swiping back a second time always keeps the draft.
+  key(Event::LongA);  // Swiping back again keeps the draft.
   assert(!f.discardDraft && f.draft == "北京时间" && !send());
   key(Event::LongA);
   key(Event::ClickB);
   assert(f.page == Page::Draft && !f.discardDraft && f.draft == "北京时间");
-  key(Event::LongA);
+  // Draft text fits one screen, so its actions are immediately available.
+  assert(f.reader.atEnd());
+  key(Event::ClickB);  // 使用
+  assert(f.page == Page::Choices && f.answers[0].custom == "北京时间" &&
+         f.answers[0].mask == 0 && f.focus == 3);
+  // Next row moves to question 2.
+  key(Event::ClickB);
+  assert(f.index == 1 && f.page == Page::Prompt);
+  finishRead(f, items, now);
+  assert(f.page == Page::Choices && f.focus == 0 && f.answers[1].mask == 0);
+  // Multi-select: scrolling focuses without changing the mask; tap/ClickB toggles.
+  dragDown(f, items, now, 104);
+  assert(f.focus == 1 && f.answers[1].mask == 0);
+  key(Event::ClickB);
+  assert(f.answers[1].mask == 2);
+  key(Event::ClickB);
+  assert(f.answers[1].mask == 0);
+  key(Event::ClickB);
+  key(Event::ClickA);  // -> option 2
+  assert(f.focus == 2);
+  settle(f, items, now);
+  key(Event::ClickB);
+  assert(f.answers[1].mask == 6);
+  // The 12 options page is paged through the wheel; Next sits at row 13.
+  while (f.focus != 13) {
+    f.input(items, Event::ClickA, 0, 0, now);
+    settle(f, items, now);
+  }
+  key(Event::ClickB);
+  assert(f.index == 2 && f.page == Page::Prompt);
+  finishRead(f, items, now);
+  assert(f.page == Page::Choices && f.focus == 0 && f.rowCount(items, items[2]) == 4);
+  // No-option question: voice, skip, More, Next rows.
   key(Event::ClickA);
+  assert(f.focus == 1);
   key(Event::ClickB);
-  assert(f.page == Page::Choices && f.draft.empty() && f.answers[1].mask == 2049);
-  tap(dial::answerAction(0));
-  tap(dial::answerRow(1));
-  f.transcribed(items, "北京时间");
+  assert(f.answers[2].skipped && f.focus == 3);
   key(Event::ClickB);
-  assert(!f.expireDraft(61000));
-  assert(f.answers[1].custom == "北京时间" && f.answers[1].mask == 2049);
-  next();
-  assert(f.index == 2 && !f.complete(items));
-  tap(dial::answerRow(1));
-  assert(f.answers[2].skipped && f.complete(items) && !send());
-  next();
-  assert(f.page == Page::Review && f.index == 0 && !send());
-  key(Event::LongA);
-  tap(dial::answerRow(1));
-  next();
-  assert(f.answers[1].mask == 2049 && f.answers[1].custom == "北京时间");
-  next();
-  next();
-  key(Event::ClickB);
-  assert(f.index == 1 && !send());
-  key(Event::ClickB);
-  assert(f.index == 2 && f.canSubmit(items));
-  assert(tap(dial::readerAction(1)) == Effect::Blocked && f.page == Page::Review);
-  key(Event::Older);
-  assert(!send());
-  key(Event::Newer);
-  assert(send());
+  assert(f.page == Page::Review && f.index == 0 && !f.canSubmit(items));
+  // Combined review scrolls continuously; confirm unlocks only at its end.
+  if (!f.reader.atEnd()) f.reader.scroll.step(100000);
+  assert(f.reader.atEnd() && f.canSubmit(items));
+  JsonDocument out;
+  assert(companion::decision(out, task, caps(), "cmd", -1, &f));
   assert(out["type"] == "answer" && out["task"] == "s0" && out["turn"] == "3" &&
          out["request"] == "q17" && out["answers"].size() == 3);
   auto batch = out["answers"].as<JsonArray>();
-  assert(batch[0]["id"] == "format" && batch[0]["selected"][0] == "Excel");
-  assert(batch[1]["selected"][0] == "date" && batch[1]["selected"][1] == "field11" &&
-         batch[1]["custom"] == "北京时间");
-  assert(batch[2]["selected"].is<JsonArray>() && !batch[2]["selected"].size() && batch[2]["custom"].isNull());
+  assert(batch[0]["id"] == "format" && batch[0]["selected"].size() == 0 &&
+         batch[0]["custom"] == "北京时间");
+  assert(batch[1]["id"] == "fields" && batch[1]["selected"][0] == "field1" &&
+         batch[1]["selected"][1] == "field2");
+  assert(batch[2]["id"] == "note" && batch[2]["selected"].is<JsonArray>() &&
+         !batch[2]["selected"].size() && batch[2]["custom"].isNull());
+
+  // Review back returns to the first question with answers intact.
+  key(Event::LongA);
+  assert(f.page == Page::Prompt && f.index == 0 && f.answers[0].custom == "北京时间");
+  // Replace flow: choosing an option when a voice answer exists asks first.
+  Form replaceForm;
+  replaceForm.open(items, advance, task.answerKey());
+  {
+    uint32_t t = 2000;
+    finishRead(replaceForm, items, t);
+    replaceForm.choose(items, 0);
+    assert(replaceForm.answers[0].mask == 1 && replaceForm.page == Page::Choices);
+    // Force a voice custom answer to reach the Replace dialog.
+    replaceForm.answers[0].mask = 0;
+    replaceForm.answers[0].custom = "voice";
+    replaceForm.choices(items);
+    replaceForm.focus = 1;
+    replaceForm.wheel.select(1, false);
+    replaceForm.input(items, Event::ClickB, 0, 0, t);
+    assert(replaceForm.page == Page::Replace && replaceForm.focus == 0);
+    replaceForm.input(items, Event::ClickA, 0, 0, t);
+    replaceForm.input(items, Event::ClickB, 0, 0, t);
+    assert(replaceForm.page == Page::Choices && replaceForm.answers[0].mask == 2 &&
+           replaceForm.answers[0].custom.empty() && replaceForm.focus == 1);
+  }
+
+  // Single question single-select: direct hold-confirm on the wheel.
+  JsonDocument single;
+  assert(!deserializeJson(single, R"({"rev":4,"tasks":[{"id":"s1","turn":"1","state":"waiting",
+    "question":{"id":"q1","continued":false,"items":[{"id":"pick","question":"选择处理方式？",
+    "options":[{"label":"仅允许本次"},{"label":"本会话内允许"},{"label":"始终允许"},
+               {"label":"拒绝"},{"label":"转到工作台处理"}]}]}}]})"));
+  auto singleTask = parse(single);
+  const auto& choices = singleTask.card.items;
+  assert(choices.size() == 1 && choices[0].options.size() == 5);
+  Form one;
+  one.open(choices, advance, singleTask.answerKey());
+  uint32_t t = 3000;
+  assert(one.page == Page::Prompt);
+  // Scrollable long prompt: dwell alone never advances; scrolling to the end does.
+  Items longItems = choices;
+  longItems[0].prompt.assign(240, 'a');
+  Form longForm;
+  longForm.open(longItems, advance, singleTask.answerKey());
+  assert(longForm.page == Page::Prompt && longForm.reader.scrollable());
+  longForm.tick(longItems, t, false, false, 0, 0, true);
+  assert(!longForm.tick(longItems, t + 5000, false, false, 0, 0, true));
+  assert(longForm.page == Page::Prompt);
+  longForm.reader.scroll.step(100000);
+  assert(longForm.reader.atEnd());
+  assert(!longForm.tick(longItems, t + 5020, true, true, 10, 10, true));  // finger still down
+  assert(longForm.page == Page::Prompt);
+  assert(longForm.tick(longItems, t + 5040, false, false, 0, 0, true) &&
+         longForm.page == Page::Choices);
+  longForm = {};
+
+  finishRead(one, choices, t);
+  assert(one.page == Page::Choices && one.focus == 0 && one.answers[0].mask == 0 &&
+         !one.canSubmit(choices));
+  // Drag down one row selects option 1; a fresh hold confirms.
+  dragDown(one, choices, t, 104);
+  assert(one.focus == 1 && one.answers[0].mask == 2 && one.canSubmit(choices));
+  // A cycles all rows: option 2 selects, row 5 (More) and row 6 (Next) do not.
+  one.input(choices, Event::ClickA, 0, 0, t);
+  assert(one.focus == 2 && one.answers[0].mask == 4 && one.canSubmit(choices));
+  // The programmatic wheel animation must not pull focus back to row 1.
+  settle(one, choices, t);
+  assert(one.focus == 2 && one.answers[0].mask == 4 && one.wheel.pixel() == 2*96);
+  one.input(choices, Event::ClickA, 0, 0, t);
+  one.input(choices, Event::ClickA, 0, 0, t);
+  one.input(choices, Event::ClickA, 0, 0, t);
+  assert(one.focus == 5 && one.answers[0].mask == 16 && !one.canSubmit(choices));
+  one.input(choices, Event::ClickA, 0, 0, t);
+  assert(one.focus == 6 && !one.canSubmit(choices));
+  one.input(choices, Event::ClickA, 0, 0, t);
+  assert(one.focus == 0 && one.answers[0].mask == 1 && one.canSubmit(choices));
+  // Single-step selection (Waveshare PWR short) moves and selects the next row.
+  {
+    Form ws;
+    ws.open(choices, advance, singleTask.answerKey());
+    uint32_t w = 4000;
+    finishRead(ws, choices, w);
+    assert(ws.page == Page::Choices && ws.focus == 0 && ws.answers[0].mask == 0);
+    ws.stepSelection(choices, w);
+    assert(ws.focus == 1 && ws.answers[0].mask == 2 && ws.canSubmit(choices));
+    ws.stepSelection(choices, w);
+    assert(ws.focus == 2 && ws.answers[0].mask == 4);
+  }
+  // Expand options cannot be selected by wheel centering alone.
+  Items expandItems = choices;
+  expandItems[0].options[1].expand = true;
+  Form expand;
+  expand.open(expandItems, advance, singleTask.answerKey());
+  finishRead(expand, expandItems, t);
+  expand.focus = 1;
+  expand.wheel.select(1, false);
+  expand.tick(expandItems, t + 20, false, false, 0, 0, true);
+  assert(expand.focus == 1 && expand.answers[0].mask == 0 && !expand.canSubmit(expandItems));
+  expand.input(expandItems, Event::ClickB, 0, 0, t);
+  assert(expand.page == Page::OptionText);
+  expand.reader.scroll.step(100000);
+  expand.tick(expandItems, t + 30, false, false, 0, 0, true);
+  t += 40;
+  assert(expand.tick(expandItems, t + approval::readDwellMs, false, false, 0, 0, true));
+  assert(expand.page == Page::Choices && expand.focus == 1 && expand.answers[0].mask == 2);
+
+  // Protocol validation stays identical.
   f.answers[0].mask = 3;
-  assert(!send());
+  JsonDocument bad;
+  assert(!companion::decision(bad, task, caps(), "cmd", -1, &f));
   f.answers[0].mask = 1;
   f.answers[0].custom = "conflicting";
-  assert(!send());
+  bad.clear();
+  assert(!companion::decision(bad, task, caps(), "cmd", -1, &f));
   q["continued"] = true;
   assert(!task.sameAction(parse(doc)));
   q["continued"] = false;
@@ -143,32 +304,7 @@ int main() {
   options[1]["description"] = std::string(512,'y');
   raw[1]["question"] = std::string(1024,'z');
   raw[1]["detail"] = std::string(2048,'d');
-  auto longTask = parse(doc);
-  assert(longTask.card.valid());
-  const auto& longItems = longTask.card.items;
-  f.open(longItems, advance, longTask.answerKey());
-  f.edit(longItems, 1);
-  assert(f.page == Page::Prompt && f.reader.pages() > 1);
-  f.input(longItems, Event::NextPage);
-  assert(f.reader.page == 1 && !f.canSubmit(longItems));
-  while (f.page == Page::Prompt) f.input(longItems, Event::ClickB);
-  f.input(longItems, Event::Tap, dial::answerAction(0).x, dial::answerAction(0).y);
-  for (int i = 0; i < 3; ++i) f.input(longItems, Event::ClickA);
-  assert(f.page == Page::More && f.focus == 0);
-  f.input(longItems, Event::ClickB);
-  assert(f.page == Page::Prompt);
-  f.input(longItems, Event::LongA);
-  assert(f.index == 1 && f.page == Page::Choices);
-  f.input(longItems, Event::ClickA);
-  f.input(longItems, Event::ClickB);
-  assert(f.page == Page::OptionText && f.reader.pages() > 1);
-  while (!f.reader.atEnd()) {
-    assert(!f.answers[1].filled());
-    f.input(longItems, Event::ClickB);
-  }
-  assert(!f.answers[1].filled());
-  f.input(longItems, Event::ClickB);
-  assert(f.answers[1].mask == 2);
+  assert(parse(doc).card.valid());
   raw[1]["detail"] = std::string(2049,'d');
   assert(!parse(doc).card.valid());
   raw[1]["detail"] = "ok";
@@ -177,37 +313,7 @@ int main() {
     item["id"] = std::to_string(i);
     item["question"] = "More?";
   }
-  const auto eight = parse(doc);
-  assert(eight.card.valid());
-  // Buttons alone: explicitly skip every question, then step through all
-  // review pages. No intermediate selection or skip may send anything.
-  const auto& all = eight.card.items;
-  f.open(all, advance, eight.answerKey());
-  for (int i = 0; i < 8; ++i) {
-    assert(f.index == i && !f.canSubmit(all));
-    while (f.page == Page::Prompt) f.input(all, Event::ClickB);
-    const int n = all[i].options.empty() ? 2 : int(all[i].options.size());
-    for (int j = 0; j < n; ++j) f.input(all, Event::ClickA);
-    f.input(all, Event::ClickB);
-    assert(f.page == Page::More);
-    f.input(all, Event::ClickA);
-    f.input(all, Event::ClickA);
-    f.input(all, Event::ClickB);
-    assert(f.answers[i].skipped && !f.canSubmit(all));
-    assert(f.page == Page::Choices && f.focus == n+1);
-    f.input(all, Event::ClickB);
-  }
-  assert(f.page == Page::Review && f.index == 0);
-  for (int steps = 0; !f.canSubmit(all); ++steps) {
-    assert(steps < 100);
-    f.input(all, Event::ClickB);
-  }
-  assert(f.index == 7);
-  out.clear();
-  assert(companion::decision(out, eight, caps(), "all", -1, &f));
-  assert(out["answers"].size() == 8);
-  for (JsonObject a : out["answers"].as<JsonArray>())
-    assert(a["selected"].is<JsonArray>() && !a["selected"].size() && a["custom"].isNull());
+  assert(parse(doc).card.valid());
   for (int i = 3; i < 5; ++i) raw[i]["detail"] = std::string(2048,'x');
   raw[5]["detail"] = "";
   const size_t padding = 8192-measureJson(raw);

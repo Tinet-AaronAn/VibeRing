@@ -241,29 +241,86 @@ int approvalAdvance(uint16_t cp) {
   return lgfx::fonts::efontCN_16.updateFontMetric(&metric, cp) ? metric.x_advance : 0;
 }
 
-void Face::approvalPage(int index, const approval::Review& review, const std::string* labels, int pick) {
-  char heading[48];
-  snprintf(heading, sizeof(heading), "%02d 工具审批  %d/%d", index+1, review.page+1, review.pages());
-  text(heading, 0, -150, orange, 196, 17);
-  box({0, -64, 296, 114, 24}, panel, 0x2147);
+// Full-screen continuous reader shared by tool approvals and question text.
+// Seven 26 px rows sit inside the 300 x 206 rounded panel; the scrollbar stays
+// inside the straight right edge so every pixel clears the r=192 hold ring.
+void Face::drawReadPanel(const approval::TextPage& text) {
+  box(readPanel, panel, 0x2147);
+  constexpr int top = -100, height = approval::readViewport;
+  g->setClipRect(x-140, y+top, 280, height);
+  g->fillRect(x-140, y+top, 280, height, panel);
   const auto& font = lgfx::fonts::efontCN_16;
-  for (int i = 0; i < approval::rows; ++i) {
-    const int row = review.page * approval::rows + i;
-    if (row >= int(review.lines.size())) break;
-    const char* line = review.lines[row].c_str();
-    g->setTextColor(row == 0 ? cyan : white);
-    g->drawString(line, x-approval::width/2+g->textWidth(line, &font)/2, y-106+i*21, &font);
+  const int pixel = text.pixel();
+  const int count = int(text.lines.size());
+  for (int i = 0; i < count; ++i) {
+    const int dy = top + i*text.pitch - pixel + text.pitch/2;
+    if (dy + text.pitch/2 < top || dy - text.pitch/2 > top + height) continue;
+    const char* s = text.lines[i].c_str();
+    g->setTextColor(i == 0 ? cyan : white);
+    g->drawString(s, x + g->textWidth(s, &font)/2, y + dy, &font);
   }
-  for (int i = 0; i < 2; ++i) choice(approvalOptions[i], labels[i].c_str(), pick == i);
+  g->clearClipRect();
+  if (!text.scrollable()) return;
+  constexpr int area = -84, track = 150;
+  const int content = count * text.pitch;
+  const int heightBar = std::max(14, track * height / content);
+  const int limit = text.scroll.maxPixel();
+  const int pos = std::max(0, std::min(limit, pixel));
+  const int ty = area + (track - heightBar) * pos / (limit ? limit : 1);
+  g->fillRoundRect(x+144, y+area, 4, track, 2, 0x31e8);
+  g->fillRoundRect(x+144, y+ty, 4, heightBar, 2, text.atEnd() ? cyan : 0x471f);
+}
+
+void Face::approvalPage(int index, const approval::Review& review, const std::string* labels,
+                        int pick, uint32_t now, float confirm) {
+  char heading[48];
+  if (!review.choosing) {
+    snprintf(heading, sizeof(heading), "%02d 工具审批 · 阅读", index+1);
+    text(heading, 0, -160, orange, 232, 17);
+    drawReadPanel(review.text);
+    text(review.text.scrollable() ? "上下滑动阅读" : "请阅读审批内容", 0, 128, muted, 252, 17);
 #ifdef VIBERING_WS175C
-  const char* hint = !review.atEnd() ? "上滑或按 PWR 翻页" :
-                     pick < 0 ? "点按选择" : "长按 PWR 0.8 秒确认";
+    text("PWR 下滚 · 右滑返回", 0, 158, muted, 208, 17);
 #else
-  const char* hint = !review.atEnd() ? "上滑或按 B 翻页" :
-                     pick < 0 ? "点选或按 A 选择" : "按住 B 0.8 秒确认";
+    text("B 下滚 · 右滑返回", 0, 158, muted, 208, 17);
 #endif
-  text(hint, 0, 146, review.atEnd() && pick >= 0 ? orange : muted, 204, 17);
-  text("右滑返回", 0, 169, muted, 148, 17);
+    return;
+  }
+  snprintf(heading, sizeof(heading), "%02d 工具审批 · 选择", index+1);
+  text(heading, 0, -160, orange, 236, 17);
+  text("已读 · 请选择决定", 0, -124, muted, 250, 17);
+  for (int i = 0; i < 2; ++i) {
+    const Box b = approvalCards[i];
+    const uint16_t tint = i == 0 ? red : green;
+    const bool picked = pick == i;
+    box(b, picked ? tint : panel, picked ? tint : blend(0, tint, 120));
+    const uint16_t ink = picked ? 0x0000 : tint;
+    const int ix = x + b.x, iy = y + b.y - 28;
+    if (i == 0) {
+      g->drawWideLine(ix-12, iy-12, ix+12, iy+12, 4, ink);
+      g->drawWideLine(ix-12, iy+12, ix+12, iy-12, 4, ink);
+    } else {
+      g->drawWideLine(ix-13, iy, ix-4, iy+10, 4, ink);
+      g->drawWideLine(ix-4, iy+10, ix+14, iy-11, 4, ink);
+    }
+    text(labels[i].c_str(), b.x, b.y+34, picked ? 0x0000 : white, b.w-16, 24);
+    if (picked && confirm > 0.f) {
+      const int w = b.w - 36;
+      const int bx = x + b.x - w/2, by = y + b.y + b.h/2 - 14;
+      g->fillRoundRect(bx, by, w, 6, 3, blend(tint, 0, 120));
+      const int fill = int(w * confirm);
+      if (fill > 4) g->fillRoundRect(bx, by, fill, 6, 3, white);
+    }
+  }
+  text(pick < 0 ? "点选或左右滑动选择" : "已选中，按住确认发送", 0, 130,
+       pick < 0 ? muted : cyan, 244, 17);
+#ifdef VIBERING_WS175C
+  text(pick < 0 ? "右滑返回" : "按住 PWR 0.8 秒确认", 0, 160,
+       pick < 0 ? muted : orange, 204, 17);
+#else
+  text(pick < 0 ? "右滑返回" : "按住 B 0.8 秒确认", 0, 160,
+       pick < 0 ? muted : orange, 204, 17);
+#endif
 }
 
 void Face::indexes() {

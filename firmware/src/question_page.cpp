@@ -1,42 +1,51 @@
 #include "dial.h"
+#include <algorithm>
 #include <cstdio>
 
 namespace dial {
 using questions::Page;
+using motion::blend;
 
-// Only previews may be shortened. The full reader uses the very same font
-// as the layout pass, so a line can never shrink, clip or lose punctuation.
-static void preview(Face& face, const std::string& value, int dx, int dy, int width) {
-  char label[40];
-  face.slotName(label, value.substr(0, value.find_first_of("\r\n")).c_str(), width-24);
-  face.text(label, dx, dy, white, width, 17);
+static void drawMarquee(Face& face, const lgfx::IFont& font, const std::string& value,
+                        const Box& card, int cy, int bandY, int bandH, uint32_t elapsed,
+                        int speed, uint16_t color) {
+  const int left = card.x - card.w/2 + questionCardTextLeft;
+  const int avail = questionTextAvail(card.w);
+  const int tw = face.g->textWidth(value.c_str(), &font);
+  int offset = 0;
+  if (tw > avail) offset = marqueeOffset(tw, avail, elapsed, speed);
+  face.g->setClipRect(face.x + left, face.y + bandY, avail, bandH);
+  face.g->setTextColor(color);
+  face.g->drawString(value.c_str(), face.x + left + tw/2 - offset, face.y + cy, &font);
+  face.g->clearClipRect();
 }
 
 void Face::questionPage(int slot, const questions::Items& items, const questions::Form& f,
-                        bool continued, bool voice) {
+                        bool continued, bool voice, uint32_t now, float confirm) {
   const auto& q = items[f.index];
   const auto& answer = f.answers[f.index];
   const auto page = f.page;
-  const bool list = page == Page::Choices;
-  const bool fast = list && f.quick(q);
-  const int size = q.options.size();
-  const int rows = f.rowCount(q);
-  const int count = list && size ? size : rows;
+  const int size = int(q.options.size());
   char title[64], meta[72] = {};
   const char* kind = page == Page::Review ? "核对" : page == Page::Draft ? "转写" :
+                     page == Page::OptionText ? "选项" :
                      size == 0 ? "自填" : q.multi ? "多选" : "单选";
-  snprintf(title, sizeof(title), "%02d  %s%s  %d/%d", slot+1, continued ? "补答·" : "",
-           kind, f.index+1, int(items.size()));
-  text(title, 0, -154, orange, 192, 17);
-  auto button = [&](Box b, const char* label, bool focused, bool enabled = true, int size = 17) {
+  if (page == Page::Review)
+    snprintf(title, sizeof(title), "%02d  %s核对  %d 题", slot+1, continued ? "补答·" : "",
+             int(items.size()));
+  else
+    snprintf(title, sizeof(title), "%02d  %s%s  %d/%d", slot+1, continued ? "补答·" : "",
+             kind, f.index+1, int(items.size()));
+  text(title, 0, -160, orange, 232, 17);
+  auto button = [&](Box b, const char* label, bool focused, bool enabled = true, int textSize = 24) {
     box(b, focused ? 0x0947 : panel, focused ? cyan : 0x3149);
-    text(label, b.x, b.y, !enabled ? muted : focused ? cyan : white, b.w-12, size);
+    text(label, b.x, b.y, !enabled ? muted : focused ? cyan : white, b.w-12, textSize);
   };
   if (f.discardDraft) {
-    text("放弃语音草稿？", 0, -115, white, 242);
+    text("放弃语音草稿？", 0, -124, white, 250);
     button(answerRow(0), "继续核对", !f.discardSelected);
     button(answerRow(1), "放弃草稿", f.discardSelected);
-    text("右滑继续核对", 0, 108, muted, 200, 17);
+    text("右滑继续核对", 0, 130, muted, 220, 17);
     return;
   }
   if (page == Page::Voice) {
@@ -55,133 +64,170 @@ void Face::questionPage(int slot, const questions::Items& items, const questions
   }
   if (f.reading()) {
     const auto& r = f.reader;
-    const bool end = r.atEnd(), review = page == Page::Review;
-    const char* section = review ? "题目与答案" : page == Page::Prompt ? "题目详情" :
-                          page == Page::Draft ? "语音草稿" : "选项详情";
-    snprintf(meta, sizeof(meta), "%s  %d/%d", section, r.page+1, r.pages());
-    text(meta, 0, -124, cyan, 232, 17);
-    box(answerText, panel, 0x2147);
-    const auto& font = lgfx::fonts::efontCN_16;
-    const int start = r.page * approval::rows;
-    for (int i = 0; i < approval::rows && start+i < int(r.lines.size()); ++i) {
-      const char* line = r.lines[start+i].c_str();
-      g->setTextColor(white);
-      g->drawString(line, x-approval::width/2+g->textWidth(line, &font)/2, y-83+24*i, &font);
-    }
-    if (page == Page::Draft && end) {
+    const bool end = r.atEnd();
+    drawReadPanel(r);
+    if (page == Page::Draft) {
+      if (!end) {
+        text(r.scrollable() ? "上下滑动阅读" : "请核对转写内容", 0, 128, muted, 252, 17);
+#ifdef VIBERING_WS175C
+        text("PWR 下滚 · 右滑返回", 0, 158, muted, 208, 17);
+#else
+        text("B 下滚 · 右滑返回", 0, 158, muted, 208, 17);
+#endif
+        return;
+      }
       const bool replace = (!q.multi && answer.mask) || !answer.custom.empty();
-      button(readerAction(0,3), replace ? "替换" : "使用", f.focus == 0);
-      button(readerAction(1,3), "重录", f.focus == 1);
-      button(readerAction(2,3), "取消", f.focus == 2);
-      text(f.focus == 3 ? "B 上一页" : replace ? "替换原答案，暂不发送" : "使用后仍需核对提交",
-           0, 137, f.focus == 3 ? cyan : muted, 224, 17);
-      text("右滑返回", 0, 163, muted, 158, 17);
+      button(draftAction(0), replace ? "替换" : "使用", f.focus == 0, true, 17);
+      button(draftAction(1), "重录", f.focus == 1, true, 17);
+      button(draftAction(2), "取消", f.focus == 2, true, 17);
+      text(replace ? "替换原答案，暂不发送" : "使用后仍需核对", 0, 164, muted, 190, 17);
       return;
     }
-    const bool final = review && end && f.last(items);
+    if (page == Page::Review) {
+      const bool final = r.atEnd();
 #ifdef VIBERING_WS175C
-    const char* confirm = "长按 PWR";
+      if (final) snprintf(meta, sizeof(meta), "按住 PWR 0.8 秒提交 %d 题", int(items.size()));
 #else
-    const char* confirm = "按住 B";
+      if (final) snprintf(meta, sizeof(meta), "按住 B 0.8 秒提交 %d 题", int(items.size()));
 #endif
-    const char* next = !end ? "下一页" : review ? (final ? confirm : "下一题") :
-                       page == Page::Prompt ? (size ? "看选项" : "去回答") :
-                       answer.selected(f.option) && q.multi ? "取消勾选" : "选择此项";
-    if (review) button(readerAction(0), "修改本题", false);
-    const auto forward = review ? readerAction(1) : readerNext;
-    if (final) {
-      box(readerAction(1), 0x3121, orange);
-      text(next, readerAction(1).x, readerAction(1).y, orange, 110, 17);
-#ifdef VIBERING_WS175C
-      snprintf(meta, sizeof(meta), "长按 PWR 提交 %d 题", int(items.size()));
-#else
-      snprintf(meta, sizeof(meta), "长按 B 提交 %d 题", int(items.size()));
-#endif
-    } else {
-      button(forward, next, true);
-#ifdef VIBERING_WS175C
-      snprintf(meta, sizeof(meta), "%s", r.pages() > 1 || (review && items.size() > 1) ?
-               "上下滑动翻页" : "点按选择");
-#else
-      snprintf(meta, sizeof(meta), "%s", r.page || (review && f.index) ? "A 回看   B 继续" : "B 继续");
-#endif
+      text(final ? meta : (r.scrollable() ? "下滑阅读核对内容" : "核对无误后提交"),
+           0, 128, final ? orange : muted, 268, 17);
+      text("右滑修改", 0, 158, muted, 180, 17);
+      return;
     }
-    text(meta, 0, 135, final ? orange : muted, 222, 17);
-    text("右滑返回", 0, 163, muted, 158, 17);
+    text(page == Page::OptionText ? (r.scrollable() ? "上下滑动阅读选项" : "即将选择此项")
+                                  : (r.scrollable() ? "上下滑动阅读" : "请阅读题目"),
+         0, 128, muted, 252, 17);
+#ifdef VIBERING_WS175C
+    text("PWR 下滚 · 右滑返回", 0, 158, muted, 208, 17);
+#else
+    text("B 下滚 · 右滑返回", 0, 158, muted, 208, 17);
+#endif
     return;
   }
-  if (!list) {
+  if (page != Page::Choices) {
     const char* heading = page == Page::More ? "更多操作" : page == Page::Exit ? "放弃本批答案？" :
                           page == Page::Skip ? "清除答案并跳过？" : "用选项替换语音回答？";
-    text(heading, 0, -117, white, 260);
+    text(heading, 0, -124, white, 268);
     const char* actions[] = {"重读题目", voice ? "语音回答" : "语音不可用", "跳过本题"};
     if (page != Page::More) {
       actions[0] = "继续作答";
       actions[1] = page == Page::Exit ? "放弃草稿" : page == Page::Skip ? "确认跳过" : "替换";
     }
+    const int rows = page == Page::More ? 3 : 2;
     for (int i = 0; i < rows; ++i) button(answerRow(i), actions[i], f.focus == i);
 #ifndef VIBERING_WS175C
-    text("A 切换  B 选择", 0, 121, muted, 188, 17);
+    text("A 切换  B 选择", 0, 136, muted, 200, 17);
 #endif
-    text("右滑返回", 0, 149, muted, 170, 17);
+    text("右滑返回", 0, 164, muted, 170, 17);
     return;
   }
-  if (q.longPrompt) preview(*this, q.prompt, 0, -125, 230);
-  else text(q.prompt.c_str(), 0, -125, white, 232, 24);
-  if (answer.skipped) snprintf(meta, sizeof(meta), "已跳过");
-  else if (!answer.custom.empty() && !q.multi) snprintf(meta, sizeof(meta), "已填语音回答");
-  else if (size > 3 || q.multi) {
-    const int selected = __builtin_popcount(answer.mask);
-    snprintf(meta, sizeof(meta), "选项 %d-%d/%d   已选 %d%s", f.first+1, f.first+rows, size, selected,
-             answer.custom.empty() ? "" : " + 自填");
-  } else if (!q.longPrompt && !q.header.empty()) text(q.header.c_str(), 0, -100, cyan, 232, 17);
-  else if (!size) snprintf(meta, sizeof(meta), "请选择回答方式");
-  else if (q.longPrompt) snprintf(meta, sizeof(meta), "更多 · 重读题目");
-  text(meta, 0, -100, cyan, 274, 17);
+
+  // Choice wheel: one large card per row, centered card is the focus/selection.
+  const int rows = f.rowCount(items, q);
+  const int pixel = f.wheel.pixel();
+  const bool centeredOption = f.focus >= 0 && f.focus < size;
+  const bool expandFocus = centeredOption && q.options[f.focus].expand && !q.multi;
+  const uint32_t elapsed = now > f.focusAt ? now - f.focusAt : 0;
+  const auto& labelFont = lgfx::fonts::efontCN_24;
+  const auto& descFont = lgfx::fonts::efontCN_16;
+  g->setClipRect(x-160, y-148, 320, 296);
   for (int i = 0; i < rows; ++i) {
-    const Box b = answerRow(i);
-    const int k = f.first+i;
-    if (!size) {
-      button(b, i ? "跳过本题" : voice ? "语音回答" : "语音不可用", f.focus == i, i || voice);
-      continue;
+    const int dy = i * questionPitch - pixel;
+    if (!questionVisible(dy)) continue;
+    const Box b = questionRow(dy);
+    const bool centered = i == f.focus;
+    const bool isOption = i < size;
+    const bool chosen = isOption && answer.selected(i);
+    uint16_t fill, edge, ink;
+    if (!isOption) {
+      fill = centered ? 0x0947 : panel;
+      edge = centered ? cyan : 0x2147;
+      ink = centered ? cyan : muted;
+    } else if (centered) {
+      fill = chosen ? 0x3121 : 0x0947;
+      edge = chosen ? orange : cyan;
+      ink = chosen ? orange : white;
+    } else {
+      fill = panel;
+      edge = chosen ? blend(orange, panel, 90) : 0x2147;
+      ink = chosen ? orange : muted;
     }
-    const auto& o = q.options[k];
-    const bool chosen = answer.selected(k);
-    const uint16_t fill = chosen ? 0x3121 : panel;
-    box(b, fill, f.focus == k && !fast ? cyan : chosen ? orange : 0x2147);
-    const int px = x-126, py = y+b.y;
-    if (q.multi) {
-      g->drawRoundRect(px-9, py-9, 19, 19, 4, chosen ? orange : muted);
+    box(b, fill, edge);
+    const int iconX = -b.w/2 + 28;
+    if (!isOption) {
+      const int ix = x + iconX, iy = y + dy;
+      g->drawWideLine(ix-3, iy-8, ix+4, iy, 2.5f, ink);
+      g->drawWideLine(ix+4, iy, ix-3, iy+8, 2.5f, ink);
+    } else if (q.multi) {
+      const int ix = x + iconX, iy = y + dy;
+      g->drawRoundRect(ix-9, iy-9, 19, 19, 4, chosen ? orange : muted);
       if (chosen) {
-        g->drawWideLine(px-5, py, px-1, py+4, 1.4f, orange);
-        g->drawWideLine(px-1, py+4, px+6, py-5, 1.4f, orange);
+        g->drawWideLine(ix-5, iy, ix-1, iy+4, 1.8f, orange);
+        g->drawWideLine(ix-1, iy+4, ix+6, iy-5, 1.8f, orange);
       }
     } else {
-      g->fillSmoothCircle(px, py, 9, chosen ? orange : muted);
-      g->fillSmoothCircle(px, py, 7, fill);
-      if (chosen) g->fillSmoothCircle(px, py, 4, orange);
+      const int ix = x + iconX, iy = y + dy;
+      g->fillSmoothCircle(ix, iy, 9, chosen ? orange : muted);
+      g->fillSmoothCircle(ix, iy, 7, fill);
+      if (chosen) g->fillSmoothCircle(ix, iy, 4, orange);
     }
-    if (o.expand) {
-      preview(*this, o.label, -9, b.y, 196);
-      text("展开", 111, b.y, cyan, 42, 17);
+    if (!isOption) {
+      const char* label = size ? (i == size ? "更多操作" : (f.last(items) ? "核对答案" : "下一题"))
+                               : (i == 0 ? (voice ? "语音回答" : "语音不可用") : i == 1 ? "跳过本题" :
+                                  i == 2 ? "更多操作" : (f.last(items) ? "核对答案" : "下一题"));
+      drawMarquee(*this, labelFont, std::string(label), b, dy, dy - 38, 76, 0, marqueeSpeed, ink);
+      continue;
+    }
+    const auto& o = q.options[i];
+    const bool hasDesc = !o.description.empty();
+    if (hasDesc) {
+      drawMarquee(*this, labelFont, o.label, b, dy - 13, dy - 32, 34, centered ? elapsed : 0,
+                  marqueeSpeed, ink);
+      drawMarquee(*this, descFont, o.description, b, dy + 16, dy + 1, 32, centered ? elapsed : 0,
+                  marqueeSlowSpeed, centered ? white : muted);
     } else {
-      const bool more = !o.description.empty();
-      text(o.label.c_str(), 12, b.y-(more ? 10 : 0), chosen ? orange : white, 234, more ? 17 : 24);
-      if (more) text(o.description.c_str(), 12, b.y+11, muted, 234, 17);
+      drawMarquee(*this, labelFont, o.label, b, dy, dy - 38, 76, centered ? elapsed : 0,
+                  marqueeSpeed, ink);
     }
   }
-  if (fast) {
-    button(singleAction, "更多", f.focus == count);
-  } else {
-    button(answerAction(0), "更多", f.focus == count);
-    button(answerAction(1), f.last(items) ? "核对答案" : "下一题",
-           f.focus == count+1, answer.filled());
+  g->clearClipRect();
+  if (confirm > 0.f && centeredOption) {
+    const Box b = questionRow(f.focus * questionPitch - pixel);
+    const int w = b.w - 56;
+    const int bx = x - w/2, by = y + b.y + b.h/2 - 11;
+    g->fillRoundRect(bx, by, w, 5, 2, blend(panel, white, 60));
+    const int fill = int(w * confirm);
+    if (fill > 4) g->fillRoundRect(bx, by, fill, 5, 2, white);
   }
 #ifdef VIBERING_WS175C
-  const char* hint = f.canSubmit(items) ? "长按 PWR 确认" : size > 3 ? "上下滑动翻页" : "右滑返回";
+  const char* confirmHint = "按住 PWR 0.8 秒确认";
 #else
-  const char* hint = f.canSubmit(items) ? "长按 B 确认" : fast ? "A 切换 · 右滑返回" : "A 切换  B 选择";
+  const char* confirmHint = "按住 B 0.8 秒确认";
 #endif
-  text(hint, 0, 164, f.canSubmit(items) ? orange : muted, 158, 17);
+  const char* hint;
+  uint16_t hintInk = muted;
+  if (f.canSubmit(items)) {
+    hint = confirmHint;
+    hintInk = orange;
+  } else if (expandFocus) {
+    hint = "点按查看全文";
+    hintInk = cyan;
+  } else if (size == 0) {
+    hint = "点按选择";
+  } else if (items.size() == 1 && !q.multi) {
+#ifdef VIBERING_WS175C
+    hint = "滑动选择 · 点按确认";
+#else
+    hint = "滑动或 A 选择";
+#endif
+  } else {
+#ifdef VIBERING_WS175C
+    hint = "滑动 · 点按勾选";
+#else
+    hint = "滑动 · A 切换";
+#endif
+  }
+  text(hint, 0, 164, hintInk, 200, 17);
 }
 }  // namespace dial

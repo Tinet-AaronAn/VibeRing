@@ -13,11 +13,13 @@ struct Watch {
     settings::Keys keys;
     uint32_t now = UINT32_MAX - 400;
     bool awaiting = false, selected = false, canRecord = false, overview = false, toggle = false;
+    bool tapConfirm = false;
 
     void sample(uint32_t delta, int buttons, Event expected = Event::None, int x = 0, int y = 0) {
         now += delta;
         const auto event = keys.poll(now, buttons & A, buttons & B, buttons & Touch,
-                                     awaiting, selected, x, y, canRecord, overview, false, toggle);
+                                     awaiting, selected, x, y, canRecord, overview, false, toggle,
+                                     tapConfirm);
         assert(event == expected);
         if (event == Event::Cancel) selected = false;
     }
@@ -190,6 +192,27 @@ int main() {
     approval.hold(B, 1000);
     assert(!approval.keys.confirming());
     approval.sample(1, Released);
+
+    // Choice pages emit ClickB for a quick tap while confirmable, but an
+    // aborted long hold never becomes a click.
+    {
+        Watch quick;
+        quick.selected = quick.tapConfirm = true;
+        quick.sample(1, Released);
+        quick.sample(1, B);
+        quick.hold(B, 100);
+        quick.sample(1, Released, Event::ClickB);
+        quick.sample(1, B);
+        quick.hold(B, 400);
+        quick.sample(1, Released);
+        assert(!quick.keys.confirming());
+        Watch plain;
+        plain.selected = true;
+        plain.sample(1, Released);
+        plain.sample(1, B);
+        plain.hold(B, 100);
+        plain.sample(1, Released);
+    }
 
     using settings::Screen;
     Screen dimmed;

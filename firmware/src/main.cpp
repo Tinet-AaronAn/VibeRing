@@ -141,6 +141,29 @@ uint32_t bottomAt = 0;
 bool bottomPulse = false;
 bool dirty = true;
 int page = 0, focus = 0, pick = -1, cx, cy;
+// M5-only UI feedback: short selection ticks, snap ticks and blocked double-buzz.
+uint32_t buzz1From = 0, buzz1To = 0, buzz2From = 0, buzz2To = 0;
+uint8_t buzzLevel = 160;
+bool decisionDrag = false;
+void uiBuzz(uint32_t now, uint32_t ms = 18, uint8_t level = 150) {
+  if (waveshare || !values[Vibration]) return;
+  buzz1From = now; buzz1To = now + ms; buzzLevel = level;
+}
+void uiDoubleBuzz(uint32_t now) {
+  if (waveshare || !values[Vibration]) return;
+  buzz1From = now; buzz1To = now + 35;
+  buzz2From = now + 70; buzz2To = now + 105;
+  buzzLevel = 175;
+}
+// Touch press-and-hold on the selected card is a second confirm gesture.
+bool touchConfirmActive = false, touchConfirmFired = false;
+uint32_t touchConfirmSince = 0;
+float touchConfirmPrevious = 0.f, touchConfirmProgress = 0.f;
+void resetTouchConfirm() {
+  touchConfirmActive = touchConfirmFired = false;
+  touchConfirmSince = 0;
+  touchConfirmPrevious = touchConfirmProgress = 0.f;
+}
 
 bool available() { return session.synced && transportOnline() && zenava::mayDisplay(); }
 int indexOf(int slot) { return page * pageSize + slot; }
@@ -167,11 +190,11 @@ bool selectable(const Task& t) {
 bool ready() {
   return !screen.asleep && !menu.open && available() && detail &&
          !receipt.pending() && selectable(current()) &&
-         (current().card.approval ? !review.lines.empty() : form.active());
+         (current().card.approval ? !review.text.lines.empty() : form.active());
 }
 bool canSubmit() {
   if (!ready() || dictation::active()) return false;
-  return current().card.approval ? pick >= 0 && pick < 2 && review.atEnd() :
+  return current().card.approval ? review.choosing && pick >= 0 && pick < 2 :
          form.canSubmit(current().card.items);
 }
 bool voiceAnswer() { return ready() && form.active() && form.page == questions::Page::Voice; }
@@ -181,6 +204,31 @@ bool historyOpen() {
          (preview() || (available() && !current().id.empty()));
 }
 bool canDictate() { return historyOpen() && available() && current().voice(session.caps); }
+bool touchHoldTarget(int sx, int sy) {
+  if (!ready()) return false;
+  if (current().card.approval) {
+    return review.choosing && pick >= 0 && pick < 2 && dial::approvalCards[pick].contains(sx, sy);
+  }
+  if (!form.active() || form.page != questions::Page::Choices ||
+      !form.canSubmit(current().card.items)) return false;
+  const auto& items = current().card.items;
+  if (form.index < 0 || form.index >= int(items.size())) return false;
+  if (form.focus < 0 || form.focus >= int(items[form.index].options.size())) return false;
+  const dial::Box b = dial::questionRow(form.focus * dial::questionPitch - form.wheel.pixel());
+  return b.contains(sx, sy);
+}
+bool marqueeActive() {
+  if (!ready() || current().card.approval || form.page != questions::Page::Choices) return false;
+  const auto& items = current().card.items;
+  if (form.index < 0 || form.index >= int(items.size())) return false;
+  const auto& q = items[form.index];
+  if (form.focus < 0 || form.focus >= int(q.options.size())) return false;
+  const auto& o = q.options[form.focus];
+  const int avail = dial::questionTextAvail(dial::questionRow(0).w);
+  if (lcd.textWidth(o.label.c_str(), &lgfx::fonts::efontCN_24) > avail) return true;
+  return !o.description.empty() &&
+         lcd.textWidth(o.description.c_str(), &lgfx::fonts::efontCN_16) > avail;
+}
 
 void updateHistory(bool keepPlace = false) {
   const int oldStart = replyStart;
@@ -225,11 +273,13 @@ void moveTo(int index, bool open) {
   focus = index % pageSize;
   detail = open && (preview() || (available() && !current().id.empty()));
   pick = -1;
+  decisionDrag = false;
+  resetTouchConfirm();
   review = {};
   form = {};
   const auto& card = current().card;
   if (detail && available() && selectable(current())) {
-    if (card.approval) review.open(card.heading, card.body, card.extra, dial::approvalAdvance);
+    if (card.approval) review.open(card.heading, card.body, card.extra, dial::approvalAdvance, millis());
     else form.open(card.items, dial::approvalAdvance, current().answerKey());
   }
   updateHistory();
@@ -246,6 +296,7 @@ void finish(const char* message, Cue cue = Cue::Failed) {
   if (*message) sound::play(cue);
   const bool advance = receipt.pending() && !menu.open;
   receipt = {};
+  resetTouchConfirm();
   notice = message;
   noticeAt = millis();
   const int next = advance ? nextPending() : -1;
@@ -539,7 +590,9 @@ void submit() {
   if (!attempted.insert(t.card.request).second) return finish("请到工作台核对");
   receipt.start(command, t.card.approval, millis());
   form = {};
+  review = {};
   pick = -1;
+  resetTouchConfirm();
   keys.drain();
   dirty = true;
   if (!transportSend(text)) finish("请到工作台核对");
@@ -719,9 +772,11 @@ void details() {
                           0, 169, muted, 148, 17);
   } else if (ready()) {
     const auto& c = task.card;
-    if (c.approval) return face.approvalPage(index, review, c.labels.data(), pick);
+    float progress = keys.confirming() && canSubmit() ? keys.progress() : 0.f;
+    if (touchConfirmActive) progress = touchConfirmProgress;
+    if (c.approval) return face.approvalPage(index, review, c.labels.data(), pick, millis(), progress);
     if (voiceAnswer() && dictation::active()) return dictation::draw(face, "语音回答");
-    face.questionPage(index, c.items, form, c.continued, voiceAvailable());
+    face.questionPage(index, c.items, form, c.continued, voiceAvailable(), millis(), progress);
   } else {
     face.detail(index, {*name ? name : title.c_str(), st.label, focusColor(), nullptr},
                 unavailableReason(task), receipt.pending());
@@ -993,17 +1048,28 @@ void render(uint32_t now) {
     return;
   }
   splashDrawn = false;
+  // The centered option's marquee keeps repainting only on the choice page.
+  if (!dirty && detail && !menu.open && keys.idle() && values[Animation] &&
+      now-lastFrame >= 45 && marqueeActive())
+    dirty = true;
   if (powerPrompt && !shuttingDown && now-lastFrame >= 50) dirty = true;
   if (menu.open && menu.section == settings::Connection && now-lastFrame >= 1000) dirty = true;
   if (menu.open && menu.section == settings::Diagnostics && now-lastFrame >= 250) dirty = true;
   if (detail || menu.open || now-launchAt >= motion::launchMs || !buffered || !values[Animation])
     launching = false;
   arcFocus.select(focus, now);
-  const bool holding = keys.confirming() || keys.chording() || keys.recordingHold() || keys.centerHold();
+  const bool holding = keys.confirming() || keys.chording() || keys.recordingHold() ||
+                       keys.centerHold() || touchConfirmActive;
+  if (!dirty && detail && ready() && (keys.confirming() || touchConfirmActive) &&
+      now - lastFrame >= 33)
+    dirty = true;
   // Restore the narrow left strip from the unchanged sprite as the back
   // indicator follows the finger. Never commit navigation before release.
   static int previousDrag = 0;
-  const int drag = buffered && !powerPrompt && (menu.open || detail) ? min(100, keys.backDrag()) : 0;
+  const bool zoneDrag = buffered && ready() && current().card.approval && review.choosing &&
+                        keys.touching() && dial::approvalZone.contains(keys.touchX, keys.touchY);
+  const int drag = buffered && !powerPrompt && !zoneDrag && (menu.open || detail)
+                       ? min(100, keys.backDrag()) : 0;
   if (!dirty && (drag || previousDrag)) {
     if (drag == previousDrag || (drag && now-lastFrame < 30)) return;
     lastFrame = now;
@@ -1106,8 +1172,12 @@ void render(uint32_t now) {
   }
   if (!menu.open && (dirty || buffered)) orbit(now, moving);
   if (holding) {
-    const float progress = keys.progress();
-    const uint16_t color = keys.confirming() ? orange : keys.recordingHold() ? blue : cyan;
+    const bool confirmingCard = keys.confirming() || touchConfirmActive;
+    const float progress = touchConfirmActive
+        ? touchConfirmProgress
+        : keys.confirming() ? keys.progress()
+        : touchConfirmProgress > 0.f ? touchConfirmProgress : keys.progress();
+    const uint16_t color = confirmingCard ? orange : keys.recordingHold() ? blue : cyan;
     if (buffered) {
       const float head = -90.f + 360.f*progress;
       surface->fillArc(cx, cy, 199, 192, 0, 360, panel);
@@ -1137,9 +1207,9 @@ void tap(int x, int y) {
       if (dial::tiles[i].contains(x, y)) target = i;
     }
     if (deck.at(indexOf(target))) moveTo(indexOf(target), true);
-  } else if (ready() && current().card.approval) {
+  } else if (ready() && current().card.approval && review.choosing) {
     for (int i = 0; i < 2; ++i)
-      if (dial::approvalOptions[i].contains(x, y)) pick = i;
+      if (dial::approvalCards[i].contains(x, y)) pick = i;
   } else return;
   dirty = true;
 }
@@ -1275,7 +1345,10 @@ void menuAction(settings::Event event, int x, int y) {
   const bool panelOpen = wifi_panel::active(), revoking = revokeConfirm;
   menuInput(event, x, y);
   if (panelOpen) return;  // Wi-Fi actions distinguish input, deletion and disabled keys.
-  if (menuError) sound::play(Cue::Blocked);
+  if (menuError) {
+    sound::play(Cue::Blocked);
+    uiDoubleBuzz(millis());
+  }
   else if (event == Event::Confirm) sound::play(Cue::Lock);
   else if (!menu.open || (old.inside && !menu.inside) || (revoking && !revokeConfirm))
     sound::play(Cue::Back);
@@ -1477,7 +1550,10 @@ void input(uint32_t now) {
   const float previous = charging ? keys.progress() : 0.f;
   const bool systemConfirm = (menu.onShutdown() && !ota::status().installing()) ||
       (menu.onUpdate() && ota::status().state == ota::State::Available);
-  const Event event = dictation::protectedInput()
+  const bool choiceTap = detail && !menu.open && ready() &&
+      (current().card.approval ? review.choosing
+                               : (form.active() && form.page == questions::Page::Choices));
+  Event event = dictation::protectedInput()
       ? dictation::gesture(keys, now, a, b, touched, touch.x-cx, touch.y-cy)
       : keys.poll(now, a, b, touched, !menu.open && (receipt.pending() || waitingPrompt),
                   canSubmit() || revokeConfirm || systemConfirm || wifi_panel::confirmingDelete() || menu.onPreview(),
@@ -1486,11 +1562,67 @@ void input(uint32_t now) {
                   !menu.open && !detail, menu.onPreview(),
                   // The 1.75C PWR key is toggle-only: a long hold would
                   // otherwise run into the PMU hardware power-off.
-                  canDictate() && (waveshare || values[ToggleRecord]));
-  if (keys.confirming() || keys.chording() || keys.centerHold())
-    sound::play(sound::beat(previous, keys.progress()));
-  else if (charging && previous >= .2f && event != Event::Confirm && event != Event::Toggle &&
-           event != Event::ClickB) sound::play(Cue::Cancel);
+                  canDictate() && (waveshare || values[ToggleRecord]), choiceTap);
+  if (keys.confirming() || keys.chording() || keys.centerHold()) {
+    const auto beat = sound::beat(previous, keys.progress());
+    sound::play(beat);
+    if (beat != Cue::Silent) uiBuzz(now, 35, 200);
+  } else if (charging && previous >= .2f && event != Event::Confirm && event != Event::Toggle &&
+             event != Event::ClickB) {
+    sound::play(Cue::Cancel);
+    uiBuzz(now, 25, 170);
+  }
+  // Press-and-hold on the selected card (touch) confirms like holding B/PWR.
+  if (now && !wakeSplash.showing(now)) {
+    if (keys.touching()) {
+      const int tx = touch.x - cx, ty = touch.y - cy;
+      if (!touchConfirmActive && !touchConfirmFired) {
+        if (canSubmit() && touchHoldTarget(keys.touchX, keys.touchY) &&
+            abs(tx - keys.touchX) < 14 && abs(ty - keys.touchY) < 14) {
+          touchConfirmActive = true;
+          touchConfirmSince = now;
+          touchConfirmPrevious = 0.f;
+          touchConfirmProgress = 0.f;
+        }
+      } else if (touchConfirmActive) {
+        if (abs(tx - keys.touchX) >= 14 || abs(ty - keys.touchY) >= 14 ||
+            !canSubmit() || !touchHoldTarget(keys.touchX, keys.touchY)) {
+          if (touchConfirmProgress >= .2f) {
+            sound::play(Cue::Cancel);
+            uiBuzz(now, 25, 170);
+          }
+          touchConfirmActive = false;
+          touchConfirmProgress = 0.f;
+        } else {
+          touchConfirmProgress = min(1.f, float(now - touchConfirmSince) / float(settings::holdMs));
+          const auto beat = sound::beat(touchConfirmPrevious, touchConfirmProgress);
+          sound::play(beat);
+          if (beat != Cue::Silent) uiBuzz(now, 35, 200);
+          touchConfirmPrevious = touchConfirmProgress;
+          if (touchConfirmProgress >= 1.f) {
+            touchConfirmFired = true;
+            touchConfirmActive = false;
+            touchConfirmProgress = 0.f;
+            uiDoubleBuzz(now);
+            submit();
+            keys.drain();
+            dirty = true;
+            return;
+          }
+        }
+      }
+    } else {
+      if (touchConfirmActive) {
+        if (touchConfirmProgress >= .2f) {
+          sound::play(Cue::Cancel);
+          uiBuzz(now, 25, 170);
+        }
+        touchConfirmActive = false;
+        touchConfirmProgress = 0.f;
+      }
+      touchConfirmFired = false;
+    }
+  }
   dirty |= confirming != keys.confirming() || recordingHold != keys.recordingHold() ||
            center != keys.centerHold();
   if (menu.open && menu.inside && !menu.onDaily() && !revokeConfirm && !wakeSplash.showing(now)) {
@@ -1518,6 +1650,81 @@ void input(uint32_t now) {
       }
     } else if (event == Event::ClickB && reader.pixel() != before) sound::play(Cue::Scroll);
   } else reader.stop();
+  // Continuous approval and question controllers sample every input pass so
+  // reading inertia, wheel snapping and auto-advance stay smooth.
+  if (ready() && !dictation::protectedInput() && !wakeSplash.showing(now) &&
+      (keys.idle() || keys.touching())) {
+    const auto& card = current().card;
+    if (card.approval) {
+      if (!review.choosing) {
+        const int before = review.text.pixel();
+        const bool wasMoving = review.text.moving();
+        review.text.update(now, keys.touching(), keys.verticalDrag(), keys.touchY,
+                           touch.y-cy, values[Animation]);
+        if (event == Event::Tap) review.text.stop();
+        if (event == Event::ClickB) {
+          if (review.text.scrollable()) {
+            review.text.step();
+            sound::play(Cue::Scroll);
+          } else {
+            review.skipReading();
+            sound::play(Cue::Page);
+          }
+          dirty = true;
+          event = Event::None;
+        } else if (event == Event::Tap || event == Event::Older || event == Event::Newer) {
+          event = Event::None;
+        }
+        if (review.text.pixel() != before || review.text.moving() != wasMoving) dirty = true;
+        if (review.tick(now, keys.touching())) {
+          sound::play(Cue::Page);
+          dirty = true;
+        }
+      } else {
+        const bool inZone = keys.touching() && dial::approvalZone.contains(keys.touchX, keys.touchY);
+        if (keys.touching()) {
+          if (inZone) decisionDrag = true;
+          const int dx = keys.horizontalDrag();
+          if (decisionDrag && dx != 0) {
+            const int want = dx > 24 ? 1 : dx < -24 ? 0 : pick;
+            if (want >= 0 && want != pick) {
+              pick = want;
+              sound::play(Cue::Step);
+              uiBuzz(now, 18);
+              dirty = true;
+            }
+          }
+          if (event == Event::Older || event == Event::Newer) event = Event::None;
+        } else if (decisionDrag) {
+          if (event == Event::LongA || event == Event::NextPage) {
+            event = Event::None;
+            dirty = true;
+          }
+          decisionDrag = false;
+        }
+      }
+    } else if (form.active() && (form.reading() || form.page == questions::Page::Choices)) {
+      const auto beforePage = form.page;
+      const int beforeFocus = form.focus;
+      const uint32_t beforeSnaps = form.wheel.snaps;
+      if (form.tick(card.items, now, keys.touching(), keys.verticalDrag(), keys.touchY,
+                    touch.y-cy, values[Animation])) dirty = true;
+      if (form.page != beforePage) {
+        sound::play(Cue::Page);
+      } else if (form.focus != beforeFocus) {
+        sound::play(Cue::Step);
+        uiBuzz(now, 18);
+      } else if (form.wheel.snaps != beforeSnaps) {
+        uiBuzz(now, 18);
+      }
+      if ((event == Event::Older || event == Event::Newer) &&
+          (form.reading() || form.page == questions::Page::Choices))
+        event = Event::None;
+    }
+  } else if (decisionDrag && !keys.touching()) {
+    decisionDrag = false;
+  }
+  if (event == Event::NextPage && detail) event = Event::None;  // Left swipes are not paging any more.
   if (event == Event::None) return;
   if (wakeSplash.showing(now)) {
     wakeSplash.skip();
@@ -1579,7 +1786,26 @@ void input(uint32_t now) {
     return;
   }
   if (ready() && form.active()) {
-    if (event == Event::Confirm) return submit();
+    if (event == Event::Confirm) {
+      uiDoubleBuzz(now);
+      return submit();
+    }
+    if (event == Event::ClickB && form.page == questions::Page::Choices && waveshare) {
+      const int beforeFocus = form.focus;
+      form.stepSelection(current().card.items, now);
+      if (form.focus != beforeFocus) {
+        sound::play(Cue::Step);
+        uiBuzz(now, 18);
+      }
+      keys.changeView();
+      dirty = true;
+      return;
+    }
+    if (!waveshare && event == Event::ClickB && form.page == questions::Page::Choices &&
+        form.canSubmit(current().card.items)) {
+      keys.changeView();
+      return;  // Already highlighted; a short B does not toggle it off.
+    }
     if (event == Event::Record && voiceAnswer() && voiceAvailable()) {
       form.warning = nullptr;
       const auto& card = current().card;
@@ -1587,12 +1813,19 @@ void input(uint32_t now) {
                        card.request.c_str(), card.items[form.index].id.c_str());
     } else {
       const auto before = form.page;
-      const auto result = form.input(current().card.items, event, keys.touchX, keys.touchY);
+      const int beforeFocus = form.focus;
+      const auto result = form.input(current().card.items, event, keys.touchX, keys.touchY, now);
       if (result == questions::Effect::Close) {
         moveTo(indexOf(focus), false);
         sound::play(Cue::Back);
-      } else if (result == questions::Effect::Blocked) sound::play(Cue::Blocked);
-      else sound::play(form.page != before ? Cue::Page : Cue::Step);
+      } else if (result == questions::Effect::Blocked) {
+        sound::play(Cue::Blocked);
+        uiDoubleBuzz(now);
+      } else if (form.page != before) sound::play(Cue::Page);
+      else if (!form.reading()) {
+        sound::play(Cue::Step);
+        uiBuzz(now, 18);
+      }
     }
     keys.changeView();
     dirty = true;
@@ -1607,11 +1840,13 @@ void input(uint32_t now) {
     dirty = true;
   } else if (ready() && current().card.approval &&
              (event == Event::ClickB || event == Event::Older || event == Event::Newer)) {
-    if (review.move(event == Event::Older ? -1 : 1)) {
-      sound::play(review.atEnd() ? Cue::Bottom : Cue::Page);
+    if (event == Event::ClickB && review.choosing && waveshare) {
+      pick = (pick + 1) % 2;
+      sound::play(Cue::Step);
+      uiBuzz(now, 18);
       dirty = true;
-    } else if (event == Event::ClickB) sound::play(Cue::Blocked);
-    return;
+    }
+    return;  // Reading scroll and choice drags are handled by the controller above.
   } else if (historyOpen() && (event == Event::ClickB || event == Event::Older || event == Event::Newer)) {
     return;  // Already handled by the pixel reader above.
   } else if (event == Event::Tap) tap(keys.touchX, keys.touchY);
@@ -1623,21 +1858,33 @@ void input(uint32_t now) {
   } else if (event == Event::ClickA) {
     if (!detail && deck.size()) moveTo((indexOf(focus)+1) % deck.size(), false);
     else if (!ready()) moveTo(indexOf(focus), false);
-    else {
+    else if (current().card.approval && review.choosing) {
       pick = (pick+1) % 2;  // Tool approvals only; questions own their focus.
       dirty = true;
+    } else if (current().card.approval) {
+      sound::play(Cue::Blocked);
+      uiDoubleBuzz(now);
     }
   } else if (event == Event::ClickB) {
     if (!detail && (preview() || !current().id.empty())) moveTo(indexOf(focus), true);
     else if (!ready()) moveTo(indexOf(focus), false);
-  } else if (event == Event::Confirm) return submit();
+  } else if (event == Event::Confirm) {
+    uiDoubleBuzz(now);
+    return submit();
+  }
   if (detail != wasDetail) sound::play(detail ? Cue::Enter : Cue::Back);
-  else if (oldPick != pick) sound::play(pick < 0 ? Cue::Cancel : Cue::Step);
+  else if (oldPick != pick) {
+    sound::play(pick < 0 ? Cue::Cancel : Cue::Step);
+    uiBuzz(now, 18);
+  }
   else if (oldPage != page && event != Event::ClickA) sound::play(Cue::Page);
   else if (oldFocus != focus || oldPage != page)
     sound::play(current().waiting() ? Cue::FocusPending :
                 indexOf(focus) == 0 ? Cue::Wrap : Cue::Step);
-  else if (event == Event::ClickB && ready() && pick < 0) sound::play(Cue::Blocked);
+  else if (event == Event::ClickB && ready() && pick < 0) {
+    sound::play(Cue::Blocked);
+    uiDoubleBuzz(now);
+  }
 }
 
 void feedback(uint32_t now) {
@@ -1684,9 +1931,12 @@ void feedback(uint32_t now) {
   static int motor = 0;
   const bool buzzing = messagePulse.running(now, values[Vibration] && !screen.asleep);
   const bool testing = testPulse.running(now, values[Vibration] && !screen.asleep);
+  const bool uiPulse = values[Vibration] && !screen.asleep &&
+      ((now - buzz1From < buzz1To - buzz1From) || (now - buzz2From < buzz2To - buzz2From));
   if (now-bottomAt >= 65 || buzzing || testing || !values[Vibration] || screen.asleep) bottomPulse = false;
   int level = buzzing || testing ? settings::Pulse::level : 0;
   if (bottomPulse) level = 120;
+  if (uiPulse) level = max(level, int(buzzLevel));
   if (motor != level) {
     // Only latch a successful PWM write. Retry a missed start or stop next frame.
     if (M5.Power.setVibration(level)) {

@@ -117,54 +117,87 @@ static void voiceInput() {
 
 static void answerInput() {
   using namespace questions;
+  now = 1000;
   Items items(2);
   auto& q = items[0];
-  q.prompt.assign(200, 'a');
+  q.prompt.assign(400, 'a');
   q.longPrompt = q.multi = true;
   q.options.resize(4);
   q.options[3].expand = true;
-  q.options[3].label.assign(200, 'b');
+  q.options[3].label.assign(400, 'b');
   items[1].prompt = "Other?";
   Form form;
   form.open(items, [](uint16_t) { return 8; }, "test");
-  auto tap = [&](dial::Box b) { return form.input(items, Event::Tap, b.x, b.y); };
-  auto next = [&] { return form.input(items, Event::NextPage); };
-  assert(form.page == Page::Prompt && !form.reader.atEnd());
-  next();
-  tap(dial::readerNext);
-  tap(dial::answerAction(0));
-  tap(dial::answerRow(0));
-  assert(form.page == Page::Prompt);
-  form.input(items, Event::LongA);
-  assert(form.page == Page::Choices);
-  next();
-  tap(dial::answerRow(0));
-  assert(form.page == Page::OptionText && !form.answers[0].filled());
-  next();
-  tap(dial::readerNext);
-  assert(form.answers[0].selected(3));
-  tap(dial::answerAction(1));
-  tap(dial::answerRow(0));
+  auto tap = [&](dial::Box b) { return form.input(items, Event::Tap, b.x, b.y, now); };
+  auto key = [&](Event e) { return form.input(items, e, 0, 0, now); };
+  assert(form.page == Page::Prompt && form.reader.scrollable());
+  // Dwell alone never advances a scrollable prompt; reaching its bottom does.
+  form.tick(items, now, false, false, 0, 0, true);
+  form.reader.scroll.step(100000);
+  assert(form.reader.atEnd());
+  assert(!form.tick(items, now += 20, true, true, 10, 10, true));
+  assert(form.tick(items, now += 20, false, false, 0, 0, true));
+  assert(form.page == Page::Choices && form.focus == 0 && form.answers[0].mask == 0);
+  // Tap the centered card toggles a multi-select checkbox in place.
+  assert(tap(dial::questionRow(0)) == Effect::Changed);
+  assert(form.answers[0].mask == 1 && form.page == Page::Choices);
+  // Scroll the wheel to the More row, then activate it with PWR.
+  form.wheel.select(4, false);
+  form.tick(items, now += 16, false, false, 0, 0, true);
+  assert(form.focus == 4);
+  key(Event::ClickB);
+  assert(form.page == Page::More && form.focus == 0);
+  key(Event::ClickB);  // 重读题目
+  assert(form.page == Page::Prompt && form.rereading);
+  key(Event::LongA);
+  assert(form.page == Page::Choices && form.focus == 0);
+  // An expanded option opens its full text before selecting.
+  form.wheel.select(3, false);
+  form.tick(items, now += 16, false, false, 0, 0, true);
+  assert(form.focus == 3);
+  key(Event::ClickB);
+  assert(form.page == Page::OptionText && !form.answers[0].selected(3));
+  form.reader.scroll.step(100000);
+  form.tick(items, now += 16, false, false, 0, 0, true);
+  form.tick(items, now += 16, false, false, 0, 0, true);
+  assert(form.page == Page::Choices && form.focus == 3 && form.answers[0].mask == 9);
+  // More -> voice -> transcript draft. Back asks before discarding a draft.
+  form.focus = 4;
+  form.wheel.select(4, false);
+  key(Event::ClickB);
+  assert(form.page == Page::More);
+  key(Event::ClickA);
+  key(Event::ClickB);
   assert(form.page == Page::Voice);
-  form.transcribed(items, "draft");
-  form.input(items, Event::LongA);
+  form.transcribed(items, "draft", now);
+  assert(form.page == Page::Draft && form.reader.atEnd());
+  key(Event::LongA);
   assert(form.discardDraft && !form.draft.empty());
-  form.input(items, Event::LongA);
+  key(Event::LongA);
   assert(!form.discardDraft && form.page == Page::Draft && !form.draft.empty());
-  tap(dial::readerAction(2,3));
-  assert(form.draft.empty() && !form.answers[1].filled());
-  tap(dial::answerRow(1));
-  tap(dial::answerAction(1));
+  tap(dial::draftAction(0));
+  assert(form.page == Page::Choices && form.answers[0].custom == "draft" &&
+         form.answers[0].mask == 9 && form.focus == 5);
+  // Next question (no options): skip via the wheel action rows.
+  key(Event::ClickB);
+  assert(form.index == 1 && form.page == Page::Prompt);
+  form.tick(items, now, false, false, 0, 0, true);
+  form.tick(items, now += approval::readDwellMs, false, false, 0, 0, true);
+  assert(form.page == Page::Choices && form.focus == 0);
+  key(Event::ClickA);
+  key(Event::ClickB);  // 跳过本题
+  assert(form.answers[1].skipped && form.focus == 3);
+  key(Event::ClickB);  // 核对答案
   assert(form.page == Page::Review && !form.canSubmit(items));
-  for (int i = 0; i < 5 && !form.canSubmit(items); ++i) next();
-  assert(form.canSubmit(items) && tap(dial::readerAction(1)) == Effect::Blocked);
-  form.input(items, Event::Older);
-  assert(!form.canSubmit(items) && form.index == 0);
-  tap(dial::readerAction(0));
-  assert(form.page == Page::Prompt);
-  form.input(items, Event::LongA);
-  assert(form.page == Page::Exit && tap(dial::answerRow(1)) == Effect::Close);
+  form.reader.scroll.step(100000);
+  assert(form.reader.atEnd() && form.canSubmit(items));
+  key(Event::LongA);
+  assert(form.page == Page::Prompt && form.index == 0);
+  key(Event::LongA);  // has draft -> Exit dialog
+  assert(form.page == Page::Exit);
+  assert(tap(dial::answerRow(1)) == Effect::Close);
 }
+
 
 int main() {
   voiceInput();

@@ -34,8 +34,10 @@ int main() {
       if (!hits) assert(menuHit(6, offset, 0, y) < 0);
     }
   }
-  assert(approvalOptions[1].contains(0, 126) && !approvalOptions[1].contains(0, 152));
-  assert(answerAction(0).contains(-72, 139) && readerAction(0).contains(-77, 100));
+
+  // Approval cards: left reject, right allow; both clear the hold ring.
+  assert(approvalCards[0].x < 0 && approvalCards[1].x > 0 &&
+         approvalCards[0].contains(-84, 6) && approvalCards[1].contains(84, 6));
   for (int x = -233; x <= 233; ++x) {
     for (int y = -233; y <= 233; ++y) {
       const int r2 = x*x + y*y;
@@ -47,20 +49,59 @@ int main() {
       const int section = settings::hubSection(x, y);
       assert(section >= 0 && section < settings::Sections);
       assert((section == settings::Yesterday) == (r2 <= hubRadius*hubRadius));
-      int approvalHits = 0;
-      for (auto b : approvalOptions) approvalHits += b.contains(x, y);
-      if (approvalHits) assert(approvalHits == 1 && r2 < 192*192 && y >= -1);
-      int choices = 0;
-      for (int i = 0; i < 3; ++i) choices += answerRow(i).contains(x, y);
-      if (singleAction.contains(x, y)) assert(!choices && r2 < 192*192);
-      if (readerNext.contains(x, y)) assert(!answerText.contains(x, y) && r2 < 192*192);
-      for (int i = 0; i < 2; ++i) choices += answerAction(i).contains(x, y);
-      if (choices) assert(choices == 1 && r2 < 192*192);
-      for (int count = 2; count <= 3; ++count) {
-        int reading = answerText.contains(x, y);
-        for (int i = 0; i < count; ++i) reading += readerAction(i, count).contains(x, y);
-        if (reading) assert(reading == 1 && r2 < 192*192);
+      int cards = 0;
+      for (auto b : approvalCards) cards += b.contains(x, y);
+      if (cards) assert(cards == 1 && r2 < 192*192);
+      if (approvalZone.contains(x, y) && (x < -180 || x > 180 || y < -80 || y > 92))
+        assert(false);
+      if (readPanel.contains(x, y)) assert(r2 < 192*192);
+      for (int i = 0; i < 3; ++i) {
+        if (answerRow(i).contains(x, y)) assert(r2 < 192*192);
+        if (draftAction(i).contains(x, y)) assert(r2 < 192*192);
       }
     }
   }
+
+  // Question wheel: rows never overlap, stay clear of the hold ring, and the
+  // hit-test matches the rendered boxes at every scroll offset.
+  assert(questionRow(0).w == 308);
+  for (int pixel = 0; pixel <= 11 * questionPitch; pixel += 17) {
+    int hits = 0;
+    for (int i = 0; i < 12; ++i) {
+      const int dy = i*questionPitch - pixel;
+      if (!questionVisible(dy)) continue;
+      const Box b = questionRow(dy);
+      assert(b.w > 0 && b.h == questionHeight);
+      // Center hit maps back to this row.
+      assert(questionHit(12, pixel, 0, dy) == i);
+      for (int x = -233; x <= 233; ++x) {
+        for (int y = -233; y <= 233; ++y) {
+          if (!b.contains(x, y)) continue;
+          assert(x*x + y*y < 192*192);
+        }
+      }
+      for (int j = 0; j < 12; ++j) {
+        if (j == i) continue;
+        const int other = j*questionPitch - pixel;
+        if (questionVisible(other)) assert(!questionRow(other).contains(0, dy));
+      }
+      ++hits;
+    }
+    assert(hits >= 1 && hits <= 4);
+    assert(questionHit(12, pixel, 220, 0) < 0);
+  }
+  assert(!questionVisible(200) && !questionVisible(-200));
+
+  // Only text wider than its area marquees; it pauses at both ends and loops.
+  assert(questionTextAvail(308) == 236);
+  assert(marqueeOffset(200, 236, 5000, 40) == 0);
+  assert(marqueeOffset(300, 236, 0, 40) == 0);
+  assert(marqueeOffset(300, 236, 799, 40) == 0);
+  assert(marqueeOffset(300, 236, 800, 40) == 0);
+  const int half = marqueeOffset(300, 236, 800 + 800, 40);  // 0.8 s at 40 px/s
+  assert(half == 32);
+  assert(marqueeOffset(300, 236, 800 + 1000, 40) == 40);
+  assert(marqueeOffset(300, 236, 800 + 1600 - 1, 40) == 63);  // distance = 64
+  assert(marqueeOffset(300, 236, 800 + 1600, 40) == 64);      // end pause
+  assert(marqueeOffset(300, 236, 1600 + 1600, 40) == 0);      // loop restart
 }

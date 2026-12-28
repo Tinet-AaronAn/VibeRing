@@ -153,6 +153,8 @@ public:
     int backDrag() const {
         return touching() && axis == Horizontal && dx*2 > (dy < 0 ? -dy : dy)*3 ? dx : 0;
     }
+    // Raw horizontal travel once the gesture is locked to the horizontal axis.
+    int horizontalDrag() const { return touching() && axis == Horizontal ? dx : 0; }
     bool idle() const { return state == Idle; }
     bool confirming() const { return state == Confirming; }
     bool chording() const { return state == Chord; }
@@ -168,7 +170,7 @@ public:
 
     Event poll(uint32_t now, bool a, bool b, bool touch, bool awaiting, bool canConfirm,
                int x = 0, int y = 0, bool canRecord = false, bool overview = false,
-               bool preview = false, bool toggleRecord = false) {
+               bool preview = false, bool toggleRecord = false, bool tapConfirm = false) {
         const uint32_t delta = now - last;
         const bool gap = delta > 180;
         last = now;
@@ -283,7 +285,9 @@ public:
             const State released = state;
             state = Idle;
             if (released == A) return Event::ClickA;
-            if (released == Confirming && preview && now - since < holdMs) return Event::ClickB;
+            if (released == Confirming &&
+                (preview ? now - since < holdMs : (tapConfirm && now - since < 250)))
+                return Event::ClickB;
             if (released == B && now - since < (recordingKey ? recordMs : holdMs))
                 return Event::ClickB;
         } else if (recordingHold() || confirming()) {

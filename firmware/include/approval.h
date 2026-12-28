@@ -3,11 +3,18 @@
 #include <stdint.h>
 #include <string>
 #include <vector>
+#include "scroll.h"
 
 namespace approval {
 using Advance = int (*)(uint16_t);
 constexpr int rows = 5, width = 272;
 constexpr size_t toolLimit = 128, reasonLimit = 512, argsLimit = 2048;
+
+// Continuous reading geometry shared by tool approvals and question text.
+// The reader renders seven 26 px rows inside the 300 x 206 panel.
+constexpr int readPitch = 26, readRows = 7, readViewport = readPitch * readRows;
+// Text shorter than one screen still stays visible briefly before choices.
+constexpr uint32_t readDwellMs = 1000;
 
 // Approval text must be readable verbatim. Unlike a reply preview, never
 // replace missing glyphs with '?' or discard characters at a line boundary.
@@ -65,27 +72,73 @@ inline bool layout(const std::string& text, size_t limit, Advance advance,
   return visible;
 }
 
-// Materialize only the opened card. Keep the choices on screen while the
-// user reads, but require a separate hold on the final page to submit.
-struct Review {
+// Pixel-scrolling text page. Lines live in memory only while the card is open.
+struct TextPage {
   std::vector<std::string> lines;
-  int page = 0;
+  inertia::Text scroll;
+  int pitch = readPitch, viewport = readViewport;
+
+  void configure(int linePitch, int visibleHeight) {
+    pitch = linePitch;
+    viewport = visibleHeight;
+  }
+  void clear() {
+    lines.clear();
+    scroll.layout(0, viewport);
+  }
+  void assign(std::vector<std::string>&& next) {
+    lines = std::move(next);
+    scroll.layout(int(lines.size()) * pitch, viewport);
+  }
+  int pixel() const { return scroll.pixel(); }
+  bool scrollable() const { return scroll.scrollable(); }
+  bool atEnd() const { return scroll.bottom(); }
+  bool moving() const { return scroll.moving(); }
+  void update(uint32_t now, bool down, bool vertical, int startY, int y, bool animate) {
+    scroll.update(now, down, vertical, startY, y, animate);
+  }
+  void step() { scroll.step(viewport - pitch); }
+  void stop() { scroll.stop(); }
+};
+
+// Materialize only the opened card. Keep the choice on screen while the user
+// reads, but require the reading page to reach its bottom before the
+// two large decision cards unlock.
+struct Review {
+  TextPage text;
+  bool choosing = false;
+  uint32_t enteredAt = 0, serial = 0, seen = 0;
 
   void open(const std::string& tool, const std::string& reason, const std::string& args,
-            Advance advance) {
-    lines.clear();
-    page = 0;
+            Advance advance, uint32_t now = 0) {
+    text.configure(readPitch, readViewport);
+    std::vector<std::string> lines;
     if (!layout(tool, toolLimit, advance, &lines, "工具：") ||
         (reason.empty() && args.empty()) ||
         (!reason.empty() && !layout(reason, reasonLimit, advance, &lines, "理由：")) ||
         (!args.empty() && !layout(args, argsLimit, advance, &lines, "参数："))) lines.clear();
+    text.assign(std::move(lines));
+    choosing = false;
+    enteredAt = now;
+    ++serial;
   }
-  int pages() const { return (int(lines.size()) + rows - 1) / rows; }
-  bool atEnd() const { return page + 1 == pages(); }
-  bool move(int delta) {
-    if (page + delta < 0 || page + delta >= pages()) return false;
-    page += delta;
+  // Returns true on the transition into the choice page.
+  bool tick(uint32_t now, bool touching) {
+    if (choosing) return false;
+    if (seen != serial) {
+      seen = serial;
+      enteredAt = now;
+    }
+    if (text.lines.empty()) return false;
+    const bool ready = text.scrollable()
+        ? (!touching && text.atEnd() && !text.moving())
+        : (now - enteredAt >= readDwellMs);
+    if (!ready) return false;
+    choosing = true;
     return true;
+  }
+  void skipReading() {
+    if (!text.lines.empty()) choosing = true;
   }
 };
 }  // namespace approval

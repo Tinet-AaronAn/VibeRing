@@ -229,8 +229,11 @@ int main() {
   questions::Form form;
   form.open(question.card.items, advance, question.answerKey());
   assert(!decision(doc, question, model.caps, "cmd3", -1, &form));
+  assert(form.page == questions::Page::Prompt && !form.canSubmit(question.card.items));
+  form.tick(question.card.items, 0, false, false, 0, 0, true);
+  form.tick(question.card.items, ::approval::readDwellMs + 1, false, false, 0, 0, true);
   form.input(question.card.items, settings::Event::ClickA);
-  form.input(question.card.items, settings::Event::ClickA);
+  assert(form.page == questions::Page::Choices && form.answers[0].mask == 2);
   assert(!decision(doc, question, Caps{}, "cmd3", -1, &form));
   auto replaced = question;
   replaced.card.request = "new_request";
@@ -255,30 +258,37 @@ int main() {
   assert(card.valid() && card.body == reason && card.extra == args);
   assert(!approval.sameAction(model.tasks[1]));
   ::approval::Review review;
-  review.open(card.heading, card.body, card.extra, advance);
-  assert(review.pages() > 1 && !review.atEnd() && !review.move(-1));
+  review.open(card.heading, card.body, card.extra, advance, 0);
+  assert(review.text.scrollable() && !review.choosing);
   std::string all;
-  for (const auto& row : review.lines) all += row;
+  for (const auto& row : review.text.lines) all += row;
   assert(all == "工具：bash理由：" + reason + "参数：第一行  " + std::string(2042, 'a'));
-  while (review.move(1)) {}
-  assert(review.atEnd() && review.move(-1) && !review.atEnd());
-  review.open("bash", "", "pwd", advance);
-  assert(review.page == 0 && review.atEnd());
-  // A preselected choice cannot convert the last page turn into a confirmation.
-  review.open("bash", "", "one\ntwo\nthree\nfour\nfive", advance);
-  assert(review.pages() == 2);
+  assert(!review.tick(0, false));
+  review.text.scroll.step(100000);
+  assert(review.text.atEnd());
+  assert(!review.tick(10, true));  // A finger still down cannot auto-advance.
+  assert(!review.choosing);
+  assert(review.tick(20, false) && review.choosing);
+  review.open("bash", "", "pwd", advance, 0);
+  assert(!review.choosing && !review.text.scrollable());
+  assert(!review.tick(100, false));
+  assert(review.tick(100 + ::approval::readDwellMs, false) && review.choosing);
+  // A preselected choice cannot convert the reading page into a confirmation.
+  review.open("bash", "", "one\ntwo\nthree\nfour\nfive", advance, 0);
+  assert(!review.choosing);
   settings::Keys keys;
   auto press = [&](uint32_t ms, bool b) {
-    return keys.poll(ms, false, b, false, false, review.atEnd());
+    return keys.poll(ms, false, b, false, false, review.choosing);
   };
   using settings::Event;
   assert(press(0, false) == Event::None);
   for (int i = 1; i <= 10; ++i) assert(press(i*100, true) == Event::None);
-  assert(press(1100, false) == Event::None && !review.atEnd());
+  assert(press(1100, false) == Event::None && !review.choosing);
   assert(press(1200, true) == Event::None && press(1300, false) == Event::ClickB);
-  assert(review.move(1) && review.atEnd());
-  for (int i = 14; i < 22; ++i) assert(press(i*100, true) == Event::None);
-  assert(press(2200, true) == Event::Confirm);
+  assert(!review.tick(1400, false));
+  assert(review.tick(1400 + ::approval::readDwellMs, false) && review.choosing);
+  for (int i = 25; i < 33; ++i) assert(press(i*100, true) == Event::None);
+  assert(press(3300, true) == Event::Confirm);
   for (const auto& bad : {args + "x", std::string("a\u202eb"), std::string("\xc0\x80"),
                           std::string("   "), std::string("a\0b", 3)}) {
     longApp["args"] = bad;

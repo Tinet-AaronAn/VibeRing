@@ -53,10 +53,10 @@ int main(int argc, char** argv) {
   if (argc == 2 && (std::string(argv[1]) == "test" || std::string(argv[1]) == "questions")) {
     const bool preview = std::string(argv[1]) == "questions";
     questions::Items items(2);
-    items[0].prompt = "导出格式？";
-    items[0].options.resize(2);
-    items[0].options[0].label = "Excel";
-    items[0].options[1].label = "CSV";
+    items[0].prompt = "选择处理方式？";
+    items[0].options = {{"仅允许本次"},
+                        {"本会话内允许并记住这次选择的范围用于后续导出", "仅对当前会话生效"},
+                        {"拒绝"}};
     auto& q = items[1];
     q.multi = true;
     q.prompt = "需要导出哪些字段？";
@@ -66,13 +66,9 @@ int main(int argc, char** argv) {
     }
     questions::Form form;
     form.open(items, approvalAdvance, "session:1:demo");
-    form.choose(items[0], 0);
-    form.edit(items, 1);
-    form.choose(q, 0);
-    form.choose(q, 2);
-    auto samplePage = [&](const char* name) {
+    auto renderAndCheck = [&](const char* name, auto draw) {
       frame.fillScreen(0);
-      face.questionPage(1, items, form, false, true);
+      draw();
       for (int dx = -233; dx < 233; ++dx)
         for (int dy = -233; dy < 233; ++dy)
           if (dx*dx+dy*dy >= 192*192) assert(!frame.readPixel(face.x+dx, face.y+dy));
@@ -85,16 +81,39 @@ int main(int argc, char** argv) {
       out.write(reinterpret_cast<char*>(bytes.data()), bytes.size());
       assert(out.good());
     };
-    samplePage("multi");
+    renderAndCheck("read", [&] { face.questionPage(0, items, form, false, true, 0, 0.f); });
+    // Complete the short prompt and select the long second option for preview.
+    form.tick(items, 0, false, false, 0, 0, true);
+    form.tick(items, approval::readDwellMs + 1, false, false, 0, 0, true);
+    assert(form.page == questions::Page::Choices);
+    form.input(items, settings::Event::ClickA, 0, 0, 0);
+    assert(form.focus == 1 && form.answers[0].mask == 2);
+    form.wheel.select(1, false);
+    renderAndCheck("single", [&] { face.questionPage(0, items, form, false, true, 2600, 0.f); });
+    form.edit(items, 1);
+    form.choices(items);
+    form.choose(items, 0);
+    form.choose(items, 2);
+    form.focus = 2;
+    form.wheel.select(2, false);
+    renderAndCheck("multi", [&] { face.questionPage(1, items, form, false, true, 0, 0.f); });
     form.show(questions::Page::More);
-    samplePage("more");
+    renderAndCheck("more", [&] { face.questionPage(1, items, form, false, true, 0, 0.f); });
     form.show(questions::Page::Voice);
-    samplePage("voice");
-    form.transcribed(items, "日期按北京时间显示");
-    samplePage("draft");
-    form.input(items, settings::Event::ClickB);
-    form.read(items, questions::Page::Review);
-    samplePage("review");
+    renderAndCheck("voice", [&] { face.questionPage(1, items, form, false, true, 0, 0.f); });
+    form.transcribed(items, "日期按北京时间显示", 0);
+    renderAndCheck("draft", [&] { face.questionPage(1, items, form, false, true, 0, 0.f); });
+    form.review(items);
+    form.reader.scroll.step(100000);
+    renderAndCheck("review", [&] { face.questionPage(1, items, form, false, true, 0, 0.45f); });
+    approval::Review review;
+    review.open("bash", "检查当前目录", "{\"command\":\"ls -l  " + std::string(195, 'a') + "\"}",
+                approvalAdvance, 0);
+    const std::string actions[] = {"拒绝", "仅允许本次"};
+    renderAndCheck("approval-read", [&] { face.approvalPage(9, review, actions, -1, 0, 0.f); });
+    review.text.scroll.step(100000);
+    review.skipReading();
+    renderAndCheck("approval-choose", [&] { face.approvalPage(9, review, actions, 1, 0, 0.45f); });
     if (preview) return 0;
   }
   if (argc == 2 && std::string(argv[1]) == "test") {
@@ -242,23 +261,37 @@ int main(int argc, char** argv) {
     }
     approval::Review review;
     review.open("bash", "检查当前目录", "{\"command\":\"ls -l  " + std::string(195, 'a') + "\"}",
-                approvalAdvance);
-    assert(review.pages() > 1);
-    const std::string actions[] = {"仅允许本次", "拒绝"};
-    for (const auto& row : review.lines)
+                approvalAdvance, 0);
+    assert(review.text.scrollable() && !review.choosing);
+    const std::string actions[] = {"拒绝", "仅允许本次"};
+    for (const auto& row : review.text.lines)
       assert(frame.textWidth(row.c_str(), &lgfx::fonts::efontCN_16) <= approval::width);
-    do {
-      frame.fillScreen(0);
-      const int pick = review.atEnd() ? 1 : 0;
-      face.approvalPage(9, review, actions, pick);
-      for (int i = 0; i < 2; ++i) {
-        const Box b = approvalOptions[i];
-        assert(pixel(b.x-b.w/2+26, b.y) == (i == pick ? orange : panel));
-      }
+    auto dialOnly = [&]() {
       for (int dx = -233; dx < 233; ++dx)
         for (int dy = -233; dy < 233; ++dy)
           if (dx*dx + dy*dy >= 192*192) assert(!pixel(dx, dy));
-    } while (review.move(1));
+    };
+    frame.fillScreen(0);
+    face.approvalPage(9, review, actions, -1, 0, 0.f);
+    dialOnly();
+    review.text.scroll.step(80);
+    frame.fillScreen(0);
+    face.approvalPage(9, review, actions, -1, 0, 0.f);
+    dialOnly();
+    review.text.scroll.step(100000);
+    assert(review.tick(10, false) && review.choosing);
+    for (int pick = 0; pick < 2; ++pick) {
+      frame.fillScreen(0);
+      face.approvalPage(9, review, actions, pick, 0, 0.5f);
+      dialOnly();
+      for (int i = 0; i < 2; ++i) {
+        const Box b = approvalCards[i];
+        const uint16_t tint = i == 0 ? red : green;
+        assert(pixel(b.x, b.y + 8) == (i == pick ? tint : panel));
+      }
+      const Box chosen = approvalCards[pick];
+      assert(pixel(chosen.x - chosen.w/2 + 20, chosen.y + chosen.h/2 - 11) != panel);
+    }
     frame.fillScreen(0);
     face.dailyPage("2026-12-18", &sample, nullptr);
     face.dailyRing(&sample, 0, true);
@@ -435,8 +468,11 @@ int main(int argc, char** argv) {
       items[0].options = {{"CSV 文件"}, {"Excel 文件"}};
       questions::Form form;
       form.open(items, approvalAdvance, "export");
-      form.choose(items[0], 0);
-      face.questionPage(3, items, form, false, true);
+      form.choices(items);
+      form.choose(items, 0);
+      form.focus = 0;
+      form.wheel.select(0, false);
+      face.questionPage(3, items, form, false, true, 0, 0.f);
     }
     for (int i = 0; i < 5; ++i) {
       const bool active = i == (mode == 3 ? 3 : 0);

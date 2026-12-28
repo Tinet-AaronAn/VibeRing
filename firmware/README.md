@@ -1,4 +1,4 @@
-# VibeRing v2.5.0 固件
+# VibeRing v2.6.0 固件
 
 每次交付新的固件改动（包括本地真机测试）都要先递增版本号，默认升补丁位，同步 `pyproject.toml` 和 `uv.lock` 后重新构建。刷写后通过 USB 回读 `version`，确认与本次构建一致。
 
@@ -7,7 +7,7 @@
 - `m5stack-stopwatch`：M5Stack StopWatch，16 MB Flash。[首次烧录](../docs/first-flash.md)用 `VibeRing-vX.Y.Z-factory.zip`，已有 OTA 的旧版可通过 Harness 兼容通道升级。
 - `waveshare-175c`：Waveshare ESP32-S3-Touch-AMOLED-1.75C，32 MB Flash。[首刷和旧版迁移](waveshare-175c.md)用 `VibeRing-vX.Y.Z-waveshare-175c-usb.zip`。2.3.x 需用 USB 迁移；2.4.x 可走微雪独立 OTA，但只有 USB 更新引导程序和分区表后才能启用新增分区。
 
-微雪 v2.5.0 的引导程序和应用镜像头均为 32 MB。[分区表](waveshare-175c.csv)原位保留 `default_16MB.csv` 的 NVS、`otadata`、`app0`、`app1`、`spiffs` 和 `coredump`。后 16 MiB 依次为 `ota_cache`（6 MiB）、`voice_cache`（4 MiB）、`history`（3 MiB）、`resources`（2 MiB）和 `diagnostics`（1 MiB）。两板 OTA 槽均仍为 `0x640000` 字节，应用发布上限仍为 6 MiB。旧布局接收新版微雪应用后按实际分区降级运行，不会自动迁移或占用未知高区。
+微雪从 v2.5.0 起的引导程序和应用镜像头均为 32 MB。[分区表](waveshare-175c.csv)原位保留 `default_16MB.csv` 的 NVS、`otadata`、`app0`、`app1`、`spiffs` 和 `coredump`。后 16 MiB 依次为 `ota_cache`（6 MiB）、`voice_cache`（4 MiB）、`history`（3 MiB）、`resources`（2 MiB）和 `diagnostics`（1 MiB）。两板 OTA 槽均仍为 `0x640000` 字节，应用发布上限仍为 6 MiB。旧布局接收新版微雪应用后按实际分区降级运行，不会自动迁移或占用未知高区。
 
 固件直接连接 Zenava Harness。当前信任域名和根证书分别见 `include/zenava_auth_logic.h` 和 `include/zenava_ca.h`。变更部署时需要核对受信任的工作台域名和完整证书链后重新构建。不要用关闭验证的方式排查校时或证书问题。
 
