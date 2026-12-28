@@ -172,6 +172,15 @@ class WifiTests(unittest.TestCase):
         self.assertEqual(self.watch.received, [dict(action="unpair")])
         self.assertNotIn(b'"type":"unpair"', b"".join(self.watch.frames))
         self.assertEqual(local.usb_token(self.directory).encode(), self.token)
+        self.assertIn("未确认清除照片", self.out.getvalue())
+
+    def test_unpair_only_confirms_album_clear_from_boolean_receipt(self):
+        for cleared in (True, False, 1, "true"):
+            self.out.seek(0)
+            self.out.truncate()
+            self.watch.modify = lambda result: dict(result, photosCleared=cleared)
+            pairing.usb(self.directory, "COM12", "unpair")
+            self.assertEqual("已确认清除唤醒照片" in self.out.getvalue(), cleared is True)
 
     def test_bound_or_unconfigured_watch_is_not_erased(self):
         self.watch.status.update(bound=True)

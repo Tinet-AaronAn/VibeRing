@@ -156,7 +156,7 @@ def _wifi_request(directory, device, request, *, local=False):
     key = hmac.digest(token, b"VibeRing/usb-wifi/request/v1", "sha256")
     packet = client + AESGCM(key).encrypt(client, data, challenge)
     response = exchange(device, {"type": "wifi", "bundle": base64.b64encode(packet).decode()},
-                        "wifiResult", 5)
+                        "wifiResult", 30 if request["action"] == "unpair" else 5)
     try:
         sealed = base64.b64decode(response["bundle"], validate=True)
         key = hmac.digest(token, b"VibeRing/usb-wifi/reply/v1", "sha256")
@@ -254,7 +254,7 @@ def photo(directory, port, action, path=None):
                   f"{result.get('width')}×{result.get('height')}，{result.get('bytes')} 字节")
             return
         if action == "clear":
-            exchange(device, {"type": "photoClear"}, "photoCleared", 8)
+            exchange(device, {"type": "photoClear"}, "photoCleared", 30)
             print("已清除手表上的唤醒照片。")
             return
         data, checksum = prepared, zlib.crc32(prepared) & 0xffffffff
@@ -300,5 +300,9 @@ def usb(directory, port, action):
         if not status["configured"]:
             print("手表尚未初始化，无需清除。")
             return
-        _wifi_request(directory, device, {"action": "unpair"})
+        result = _wifi_request(directory, device, {"action": "unpair"})
         print("已清除手表本地 USB 配对和 Wi-Fi，电脑上的管理密钥已保留。")
+        if result.get("photosCleared") is True:
+            print("手表已确认清除唤醒照片和自定义时钟。")
+        else:
+            print("固件未确认清除照片，移交设备前请核对。")

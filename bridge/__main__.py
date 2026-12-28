@@ -13,7 +13,7 @@ def main():
         ("status", "查看手表连接、云端绑定和 OTA 更新状态"),
         ("diagnostics", "读取本次开机以来最近的录音和网络事件"),
         ("flash-diagnostics", "读取微雪 32 MiB 布局的跨重启故障记录"),
-        ("unpair", "清除手表本地 USB 配对和 Wi-Fi，须先解除云端绑定"),
+        ("unpair", "清除本地 USB 配对和 Wi-Fi，v2.5.0 起也清除照片和自定义时钟；须先解除云端绑定"),
         ("wifi", "通过 USB 管理手表上的 Wi-Fi"),
     ):
         cmd = commands.add_parser(name, help=help_text)

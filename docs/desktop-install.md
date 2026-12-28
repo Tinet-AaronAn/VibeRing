@@ -58,4 +58,4 @@ make pair PORT=/dev/cu.usbmodem2101
 - `bound`：手表持有或正在恢复云端绑定。
 - `online`：已在当前连接收到 Zenava 会话快照。
 
-要移交设备，请先在工作台确认解绑，再从原配网电脑执行 `uv run --locked python -m bridge unpair PORT`。这会清除手表上的 USB 管理密钥和全部已保存网络，不是普通的网络切换操作。
+要移交设备，请先在工作台确认解绑，再从原配网电脑执行 `uv run --locked python -m bridge unpair PORT`。这会清除手表上的 USB 管理密钥和全部已保存网络。**v2.5.0 起还会清除本地唤醒照片、轮换相册和自定义时钟**，请先保留原图。擦除照片失败时固件保留管理密钥供重试；旧版未确认照片清除时，请核对后再移交。切换网络无需解除配对。

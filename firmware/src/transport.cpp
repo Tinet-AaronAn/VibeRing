@@ -391,6 +391,11 @@ bool wifiManage(JsonDocument& request, JsonDocument& result) {
     return true;
 }
 
+bool clearUsbIdentity() {
+    // A failed album erase must leave the management key available for retry.
+    return !job.busy() && zenava::canClearUsb() && photo::clear() && prefs.clear();
+}
+
 bool wifiCommand(std::unique_ptr<JsonDocument>& doc) {
     uint8_t client[12];
     if (!openWifi(*doc, client)) return false;
@@ -399,7 +404,8 @@ bool wifiCommand(std::unique_ptr<JsonDocument>& doc) {
     if (!action) return false;
     if (!strcmp(action, "unpair") && doc->size() == 1) {
         result["action"] = action;
-        if (job.busy() || !zenava::canClearUsb() || !prefs.clear()) return false;
+        if (!clearUsbIdentity()) return false;
+        result["photosCleared"] = true;
         const bool sent = sendWifi(result, client);
         doc->clear();
         apply(*doc, {});
@@ -566,7 +572,7 @@ bool command(size_t len) {
     } else if ((*doc)["type"] == "wifiLocal") {
         return localWifiCommand(doc);
     } else if (!configured && (*doc)["type"] == "unpair" && doc->size() == 1) {
-        if (!zenava::canClearUsb() || !prefs.clear()) return false;
+        if (!clearUsbIdentity()) return false;
         doc->clear();
         apply(*doc, {});
         Serial.println("{\"type\":\"unpaired\"}");

@@ -1865,9 +1865,15 @@ void loop() {
   static bool wasBound = false, wasConfigured = false;
   const bool bound = zenava::bound(), configured = transportConfigured();
   if (bound != wasBound || configured != wasConfigured) dirty = true;
+  static uint32_t clearedPhotos = 0;
   if (!bound && wasBound) {
-    photo::clear();
+    photoSync.reset();
+    if (clearedPhotos == photo::clearGeneration()) photo::clear();
+  }
+  if (clearedPhotos != photo::clearGeneration()) {
+    clearedPhotos = photo::clearGeneration();
     wakeSplash.skip();
+    dirty = true;
   }
   const bool allowed = zenava::mayDisplay();
   bool resetScope = session.caps.status || lastGrant.status || cachedSlots || deck.size();

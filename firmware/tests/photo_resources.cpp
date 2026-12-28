@@ -1,4 +1,5 @@
 #include "photo_album.h"
+#include "wake_dial.h"
 
 #include <algorithm>
 #include <cassert>
@@ -154,7 +155,12 @@ static void clearAndRecover() {
     Watch w;
     assert(!w.boot());
     w.save(1);
+    wake_dial::Pack clock{};
+    clock.marker = wake_dial::magic;
+    clock.crc = crc32(clock.masks, wake_dial::bytes);
+    assert(wake_dial::save(w.resources, clock));
     w.save(2);
+    assert(!memcmp(w.resources.bytes.data() + wake_dial::offset, &clock, sizeof(clock)));
     if (fault == 1) w.primary.failErase = slotSize;
     if (fault == 2) w.resources.failErase = 0;
     if (fault == 3) w.resources.failWrite = resourceSize - 4096;
