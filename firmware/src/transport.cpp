@@ -414,16 +414,37 @@ bool localWifiCommand(std::unique_ptr<JsonDocument>& doc) {
     return wifiManage(*doc, result) && sendPlainWifi(result);
 }
 
+const char* otaStateName(ota::State state) {
+    using ota::State;
+    switch (state) {
+        case State::Pending: return "pending";
+        case State::Checking: return "checking";
+        case State::Available: return "available";
+        case State::InstallPending: return "install-pending";
+        case State::Downloading: return "downloading";
+        case State::UpToDate: return "up-to-date";
+        case State::Unauthorized: return "unauthorized";
+        case State::Failed: return "failed";
+        case State::InstallFailed: return "install-failed";
+        case State::Rebooting: return "rebooting";
+    }
+    return "unknown";
+}
+
 bool command(size_t len) {
     std::unique_ptr<JsonDocument> doc(new (std::nothrow) JsonDocument);
     if (!doc || !parseCommand(*doc, len)) return false;
     if ((*doc)["type"] == "status" && doc->size() == 1) {
         const auto display = displayStatus();
         const auto auth = zenava::diagnostic();
+        const auto update = ota::status();
         const int refused = upgradeRefusal.load();
         // "configured" keeps its USB meaning: a computer holds the management key.
-        Serial.printf("{\"type\":\"status\",\"version\":\"%s\",\"configured\":%s,\"local\":%s,\"wifi\":%s,\"online\":%s,"
+        const int n = snprintf(line, kLineSize,
+                      "{\"type\":\"status\",\"version\":\"%s\",\"configured\":%s,\"local\":%s,\"wifi\":%s,\"online\":%s,"
                       "\"boardId\":\"" VIBERING_BOARD_ID "\",\"ota\":true,"
+                      "\"otaState\":\"%s\",\"otaProgress\":%u,\"otaBytes\":%u,\"otaTotal\":%u,"
+                      "\"otaBytesPerSecond\":%u,\"otaRetries\":%u,\"otaError\":\"%s\",\"otaHttp\":%d,\"otaCode\":%d,"
 #ifdef VIBERING_WS175C
                       "\"display\":%s,\"touch\":%s,\"pmu\":%s,"
 #endif
@@ -439,6 +460,9 @@ bool command(size_t len) {
                       configured && !managed ? "true" : "false",
                       transportWifi() ? "true" : "false",
                       transportOnline() ? "true" : "false",
+                      otaStateName(update.state), unsigned(update.progress), unsigned(update.bytes), unsigned(update.total),
+                      unsigned(update.bytesPerSecond), unsigned(update.retries), ota::errorName(update.error),
+                      update.http, update.code,
 #ifdef VIBERING_WS175C
                       ws::hasDisplay() ? "true" : "false", ws::hasTouch() ? "true" : "false",
                       ws::hasPower() ? "true" : "false",
@@ -457,6 +481,8 @@ bool command(size_t len) {
                       display.photoReady ? "true" : "false", display.wakePhoto ? "true" : "false",
                       zenava::bound() ? "true" : "false",
                       transportOnline() ? "zenava" : "offline");
+        if (n <= 0 || size_t(n) >= kLineSize) return false;
+        Serial.write(reinterpret_cast<const uint8_t*>(line), size_t(n));
     } else if ((*doc)["type"] == "diagnostics" && doc->size() == 1) {
         if (!wsdiag::encode(line, kLineSize)) return false;
         Serial.println(line);

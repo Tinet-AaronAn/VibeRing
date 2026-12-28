@@ -1,4 +1,4 @@
-# VibeRing v2.4.1 固件
+# VibeRing v2.4.3 固件
 
 每次交付新的固件改动（包括本地真机测试）都要先递增版本号，默认升补丁位，同步 `pyproject.toml` 和 `uv.lock` 后重新构建。刷写后通过 USB 回读 `version`，确认与本次构建一致。
 
@@ -39,6 +39,8 @@ make test
 本地复现：在仓库根目录依次运行 `make firmware`、`make test`、`uv run --locked python firmware/tools/package_release.py`。输出在 `firmware/.build/release/`；可加 `--tag vX.Y.Z` 模拟标签校验。该流程不连接手表。
 
 ## 从表上更新
+
+2.4.3 起，系统页显示下载速度及重试次数。遇到失败请先记录百分比，使用 `make status PORT=...` 读取[升级错误字段](../docs/harness-integration-spec.md#固件-ota-更新)。`range` 表示续传响应不匹配，`timeout` 为连接空闲超时，`deadline` 为总预算用尽；`flash-begin`、`flash-write`、`flash-end`、`boot-slot` 可结合 `otaCode` 定位 ESP-IDF 错误。升级旧固件时仍使用旧版下载器。
 
 <p align="center">
   <img src="../docs/images/v2.0.4/settings.png" width="290" alt="设置首页：点击左侧系统或底部的 v2.0.4">

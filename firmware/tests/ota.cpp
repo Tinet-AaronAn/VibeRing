@@ -3,7 +3,7 @@
 #ifndef VIBERING_VERSION
 #define VIBERING_VERSION "2.0.0"
 #endif
-#include "ota_target.h"
+#include "ota_download.h"
 
 #include <assert.h>
 #include <string>
@@ -210,6 +210,84 @@ static void manualUpdate() {
     }
 }
 
+struct FakeFlash {
+    std::string data;
+    int finished = 0;
+    Result write(const char* b, size_t n) { data.append(b, n); return {}; }
+    Result finish() { ++finished; return {}; }
+};
+
+static void interrupted() {
+    using ota::Error;
+    using Stream = Download<FakeFlash>;
+    Manifest image{};
+    strcpy(image.version, "2.4.3");
+    strcpy(image.path, releasePath(board, image.version).c_str());
+    image.size = 2914768;
+    std::string bin(image.size, '\x9d');
+    bin[0] = char(0xe9);
+    const std::string marker = "VIBERING_TARGET:" + board + ":2.4.3:END";
+    // The first connection breaks in the middle of the marker at ~54%.
+    const uint32_t cut = 1572864;
+    bin.replace(cut-10, marker.size(), marker);
+    for (bool ignoreRange : {true, false}) {
+        Budget budget(0);
+        budget.download(0, image.size);
+        FakeFlash flash;
+        Stream download(image, flash);
+        int attempts = 0;
+        Result done = download.run([&](Stream& s) -> Result {
+            char request[1024];
+            const int n = s.request(request, sizeof(request), "host", "2.4.2");
+            assert(n > 0 && size_t(n) < sizeof(request));
+            RangeHeaders headers;
+            if (!attempts++) {
+                assert(!strstr(request, "Range:") && !s.written);
+                assert(s.validate(headers, 200).error == Error::None);
+                assert(s.append(bin.data(), cut).error == Error::None);
+                return {Error::Disconnected, 200};
+            }
+            assert(s.written == cut && strstr(request, "\r\nRange: bytes=1572864-\r\n"));
+            if (ignoreRange) return s.validate(headers, 200);
+            if (attempts == 2) return {Error::Timeout};
+            const std::string range = "bytes 1572864-2914767/2914768";
+            assert(headers.field("Content-Range", 13) && headers.value(range.data(), range.size()));
+            assert(s.validate(headers, 206).error == Error::None);
+            return s.append(bin.data()+cut, bin.size()-cut);
+        }, [&](Result failure) { return budget.retryDelay(failure, 100); });
+        if (ignoreRange) {
+            assert(done.error == Error::Range && !flash.finished && flash.data.size() == cut);
+        } else {
+            assert(done.error == Error::None && flash.finished == 1 && flash.data == bin);
+            assert(attempts == 3 && budget.retries == 2);
+        }
+    }
+    FakeFlash flash;
+    Stream broken(image, flash);
+    Budget budget(0);
+    int calls = 0;
+    const auto exhausted = broken.run([&](Stream&) -> Result {
+        ++calls;
+        return {Error::Http, 503};
+    }, [&](Result failure) { return budget.retryDelay(failure, 100); });
+    assert(exhausted.http == 503 && calls == 4 && budget.retries == 3 && !flash.finished);
+    assert(!Budget(0).retryDelay({Error::Timeout}, 59000));
+    for (int status : {301, 401, 403, 404, 416}) assert(!Result(Error::Http, status).transient());
+    for (Error err : {Error::Protocol, Error::Target, Error::Digest, Error::FlashBegin,
+                      Error::FlashWrite, Error::FlashEnd, Error::BootSlot, Error::Deadline})
+        assert(!Result(err).transient());
+
+    Flow flow;
+    flow.start();
+    assert(flow.onManifest("2.4.2", image));
+    flow.onProgress(cut, image.size);
+    flow.report({Error::Disconnected, 200}, 1);
+    flow.onFail(206, Error::FlashWrite, 0x103);
+    assert(flow.progress == 53 && flow.bytes == cut && flow.total == image.size);
+    assert(flow.error == Error::FlashWrite && flow.code == 0x103 && flow.http == 206 && flow.retries == 1);
+    assert(flow.requestCheck() && flow.error == Error::None && !flow.retries && !flow.bytes);
+}
+
 int main() {
     versions();
     urls();
@@ -218,5 +296,6 @@ int main() {
     targets();
     stateMachine();
     manualUpdate();
+    interrupted();
     return 0;
 }

@@ -1,9 +1,9 @@
 #include "ota.h"
-#include "ota_logic.h"
-#include "ota_target.h"
+#include "ota_download.h"
 #include "zenava_auth.h"
 
 #include <Arduino.h>
+#include <WiFi.h>
 #include <WiFiClientSecure.h>
 #include <esp_ota_ops.h>
 #include <esp_timer.h>
@@ -15,6 +15,16 @@
 #include <new>
 
 namespace ota {
+const char* errorName(Error error) {
+    static const char* const names[] = {
+        "none", "offline", "memory", "tls", "request", "http", "protocol", "manifest", "range",
+        "timeout", "deadline", "disconnect", "size", "target", "digest", "partition",
+        "flash-begin", "flash-write", "flash-end", "boot-slot"
+    };
+    static_assert(sizeof(names)/sizeof(*names) == size_t(Error::BootSlot)+1, "missing OTA error");
+    return size_t(error) < sizeof(names)/sizeof(*names) ? names[size_t(error)] : "unknown";
+}
+
 namespace {
 using namespace logic;
 
@@ -30,9 +40,28 @@ struct Guard {
 
 int64_t nowMs() { return esp_timer_get_time() / 1000; }
 
-void fail(int http) {
+void fail(Result result) {
     Guard guard;
-    flow.onFail(http);
+    flow.onFail(result.http, result.error, result.code);
+}
+
+bool retry(Budget& budget, Result reason) {
+    const uint32_t wait = budget.retryDelay(reason, nowMs());
+    if (!wait) return false;
+    {
+        Guard guard;
+        flow.report(reason, budget.retries);
+    }
+    delay(wait);
+    // transport disables auto reconnect and this is its network task.
+    // Rejoin only the current STA profile, never rotate saved networks here.
+    if (WiFi.status() != WL_CONNECTED) {
+        WiFi.reconnect();
+        const int64_t stop = nowMs() + 10000;
+        while (WiFi.status() != WL_CONNECTED && nowMs() < stop && nowMs() < budget.deadline)
+            delay(100);
+    }
+    return true;
 }
 
 struct ManifestExchange {
@@ -41,14 +70,19 @@ struct ManifestExchange {
     size_t used = 0;
     bool complete = false;
 
-    int fetch() {
+    Result fetch(const Budget& budget) {
+        used = 0;
+        complete = false;
+        if (nowMs() >= budget.deadline) return {Error::Deadline};
+        if (WiFi.status() != WL_CONNECTED) return {Error::Offline};
         const int n = snprintf(chunk, sizeof(chunk),
             "GET %s HTTP/1.1\r\nHost: %s\r\nConnection: close\r\n"
             "Accept: application/json\r\nX-VibeRing-Version: %s\r\n\r\n",
             kManifestPath, zenava::host(), VIBERING_VERSION);
         WiFiClientSecure tls;
-        if (n <= 0 || size_t(n) >= sizeof(chunk) || !zenava::connectTls(tls)) return 0;
-        if (tls.write(reinterpret_cast<const uint8_t*>(chunk), n) != size_t(n)) return 0;
+        if (!zenava::connectTls(tls)) return {Error::Tls};
+        if (n <= 0 || size_t(n) >= sizeof(chunk) ||
+            tls.write(reinterpret_cast<const uint8_t*>(chunk), n) != size_t(n)) return {Error::Request};
 
         http_parser parser{};
         http_parser_init(&parser, HTTP_RESPONSE);
@@ -67,129 +101,69 @@ struct ManifestExchange {
             return 0;
         };
 
-        const int64_t limit = nowMs() + 8000;
+        const int64_t limit = nowMs() + 15000;
         size_t total = 0;
-        while (!complete && nowMs() < limit) {
+        while (!complete && nowMs() < limit && nowMs() < budget.deadline) {
             const int r = tls.read(reinterpret_cast<uint8_t*>(chunk), sizeof(chunk));
             if (r <= 0) {
                 if (!tls.connected()) {
                     http_parser_execute(&parser, &settings, nullptr, 0);
+                    if (!complete) return {Error::Disconnected, int(parser.status_code)};
                     break;
                 }
                 delay(2);
                 continue;
             }
             total += size_t(r);
-            if (total > 8192) return 0;
+            if (total > 8192) return {Error::Manifest, int(parser.status_code)};
             http_parser_execute(&parser, &settings, chunk, size_t(r));
-            if (!complete && HTTP_PARSER_ERRNO(&parser) != HPE_OK) return 0;
+            if (!complete && HTTP_PARSER_ERRNO(&parser) != HPE_OK)
+                return {Error::Protocol, int(parser.status_code), HTTP_PARSER_ERRNO(&parser)};
         }
         body[used] = 0;
-        return complete ? int(parser.status_code) : 0;
+        if (!complete) return {nowMs() >= budget.deadline ? Error::Deadline : Error::Timeout};
+        if (parser.status_code != 200) return {Error::Http, int(parser.status_code)};
+        if (!parseManifest(body, used, manifest)) return {Error::Manifest, 200};
+        return {Error::None, 200};
     }
 };
 
-struct FirmwareStream {
-    char chunk[2048];
+struct FlashSink {
+    const esp_partition_t* next = esp_ota_get_next_update_partition(nullptr);
     esp_ota_handle_t handle = 0;
     mbedtls_sha256_context sha{};
     const Manifest& image;
-    ImageTarget target;
-    uint32_t written = 0;
-    int http = 0;
-    bool complete = false;
-    bool failed = false;
     bool handleOpen = false;
 
-    explicit FirmwareStream(const Manifest& offered) : image(offered), target(offered.version) {
+    explicit FlashSink(const Manifest& offered) : image(offered) {
         mbedtls_sha256_init(&sha);
     }
-    ~FirmwareStream() {
+    ~FlashSink() {
         mbedtls_sha256_free(&sha);
         if (handleOpen) esp_ota_abort(handle);
     }
 
-    bool downloadAndFlash() {
-        const esp_partition_t* next = esp_ota_get_next_update_partition(nullptr);
-        if (!next || image.size == 0 || image.size > next->size) return false;
-
-        if (esp_ota_begin(next, image.size, &handle) != ESP_OK) return false;
-        handleOpen = true;
-        if (mbedtls_sha256_starts_ret(&sha, 0) != 0) return false;
-
-        const int n = snprintf(chunk, sizeof(chunk),
-            "GET %s HTTP/1.1\r\nHost: %s\r\nConnection: close\r\n"
-            "Accept: application/octet-stream\r\nX-VibeRing-Version: %s\r\n\r\n",
-            image.path, zenava::host(), VIBERING_VERSION);
-        WiFiClientSecure tls;
-        if (n <= 0 || size_t(n) >= sizeof(chunk) || !zenava::connectTls(tls)) return false;
-        if (tls.write(reinterpret_cast<const uint8_t*>(chunk), n) != size_t(n)) return false;
-
-        http_parser parser{};
-        http_parser_init(&parser, HTTP_RESPONSE);
-        parser.data = this;
-        http_parser_settings settings{};
-        settings.on_headers_complete = [](http_parser* p) -> int {
-            auto& s = *static_cast<FirmwareStream*>(p->data);
-            s.http = p->status_code;
-            if (p->status_code != 200) {
-                s.failed = true;
-                return 1;
-            }
-            return 0;
-        };
-        settings.on_body = [](http_parser* p, const char* bytes, size_t len) -> int {
-            auto& s = *static_cast<FirmwareStream*>(p->data);
-            if (len > s.image.size - s.written || !s.target.feed(bytes, len)) {
-                s.failed = true;
-                return 1;
-            }
-            if (esp_ota_write(s.handle, bytes, len) != ESP_OK ||
-                mbedtls_sha256_update_ret(&s.sha, reinterpret_cast<const unsigned char*>(bytes), len) != 0) {
-                s.failed = true;
-                return 1;
-            }
-            s.written += uint32_t(len);
-            Guard guard;
-            flow.onProgress(s.written, s.image.size);
-            return 0;
-        };
-        settings.on_message_complete = [](http_parser* p) -> int {
-            static_cast<FirmwareStream*>(p->data)->complete = true;
-            http_parser_pause(p, 1);
-            return 0;
-        };
-
-        // Allow up to 180s for a full firmware download over 2.4 GHz Wi-Fi,
-        // and abort if no bytes arrive for 15s.
-        const int64_t deadline = nowMs() + 180000;
-        int64_t lastRead = nowMs();
-        while (!complete && !failed && nowMs() < deadline) {
-            const int r = tls.read(reinterpret_cast<uint8_t*>(chunk), sizeof(chunk));
-            if (r <= 0) {
-                if (!tls.connected()) {
-                    http_parser_execute(&parser, &settings, nullptr, 0);
-                    break;
-                }
-                if (nowMs() - lastRead > 15000) {
-                    failed = true;
-                    break;
-                }
-                delay(2);
-                continue;
-            }
-            lastRead = nowMs();
-            http_parser_execute(&parser, &settings, chunk, size_t(r));
-            if (!complete && HTTP_PARSER_ERRNO(&parser) != HPE_OK) {
-                failed = true;
-                break;
-            }
+    Result write(const char* bytes, size_t len) {
+        if (!handleOpen) {
+            if (!next || !image.size || image.size > next->size) return {Error::Partition};
+            if (uint8_t(bytes[0]) != 0xe9) return {Error::Target};
+            // Delay erase until valid headers and data, and erase only the
+            // sectors actually touched. Never reopen this handle on retry.
+            const int rc = esp_ota_begin(next, OTA_WITH_SEQUENTIAL_WRITES, &handle);
+            if (rc != ESP_OK) return {Error::FlashBegin, 0, rc};
+            handleOpen = true;
+            if (mbedtls_sha256_starts_ret(&sha, 0)) return {Error::Digest};
         }
-        if (failed || !complete || parser.status_code != 200 || written != image.size || !target.valid())
-            return false;
+        const int rc = esp_ota_write(handle, bytes, len);
+        if (rc != ESP_OK) return {Error::FlashWrite, 0, rc};
+        const int hash = mbedtls_sha256_update_ret(&sha, reinterpret_cast<const unsigned char*>(bytes), len);
+        if (hash) return {Error::Digest, 0, hash};
+        return {};
+    }
 
+    Result finish() {
         unsigned char digest[32];
-        if (mbedtls_sha256_finish_ret(&sha, digest) != 0) return false;
+        if (mbedtls_sha256_finish_ret(&sha, digest)) return {Error::Digest};
         char actualHex[kSha256HexSize];
         static constexpr char kHex[] = "0123456789abcdef";
         for (int i = 0; i < 32; ++i) {
@@ -197,11 +171,96 @@ struct FirmwareStream {
             actualHex[i * 2 + 1] = kHex[digest[i] & 0x0f];
         }
         actualHex[64] = 0;
-        if (!equalSha256(actualHex, image.sha256)) return false;
-
+        if (!equalSha256(actualHex, image.sha256)) return {Error::Digest};
         handleOpen = false;
-        if (esp_ota_end(handle) != ESP_OK) return false;
-        return esp_ota_set_boot_partition(next) == ESP_OK;
+        const int end = esp_ota_end(handle);
+        if (end != ESP_OK) return {Error::FlashEnd, 0, end};
+        const int rc = esp_ota_set_boot_partition(next);
+        if (rc != ESP_OK) return {Error::BootSlot, 0, rc};
+        return {};
+    }
+};
+
+using Transfer = Download<FlashSink>;
+
+struct Response {
+    Transfer& transfer;
+    RangeHeaders headers;
+    Result result;
+    bool complete = false;
+    int64_t started = nowMs();
+    uint32_t initial;
+
+    explicit Response(Transfer& t) : transfer(t), initial(t.written) {}
+
+    Result receive(char* chunk, size_t capacity, const Budget& budget) {
+        if (nowMs() >= budget.deadline) return {Error::Deadline};
+        if (WiFi.status() != WL_CONNECTED) return {Error::Offline};
+        const int n = transfer.request(chunk, capacity, zenava::host(), VIBERING_VERSION);
+        WiFiClientSecure tls;
+        if (!zenava::connectTls(tls)) return {Error::Tls};
+        if (n <= 0 || size_t(n) >= capacity ||
+            tls.write(reinterpret_cast<const uint8_t*>(chunk), n) != size_t(n)) return {Error::Request};
+
+        http_parser parser{};
+        http_parser_init(&parser, HTTP_RESPONSE);
+        parser.data = this;
+        http_parser_settings settings{};
+        settings.on_header_field = [](http_parser* p, const char* b, size_t n) -> int {
+            return !static_cast<Response*>(p->data)->headers.field(b, n);
+        };
+        settings.on_header_value = [](http_parser* p, const char* b, size_t n) -> int {
+            return !static_cast<Response*>(p->data)->headers.value(b, n);
+        };
+        settings.on_headers_complete = [](http_parser* p) -> int {
+            auto& s = *static_cast<Response*>(p->data);
+            s.result = s.transfer.validate(s.headers, p->status_code);
+            if (s.result.error != Error::None) return -1;
+            Guard guard;
+            flow.report(s.result, flow.retries);
+            return 0;
+        };
+        settings.on_body = [](http_parser* p, const char* bytes, size_t len) -> int {
+            auto& s = *static_cast<Response*>(p->data);
+            s.result = s.transfer.append(bytes, len);
+            s.result.http = p->status_code;
+            if (s.result.error != Error::None) return 1;
+            const int64_t elapsed = nowMs() - s.started;
+            const uint32_t speed = elapsed > 0 ?
+                uint64_t(s.transfer.written - s.initial) * 1000 / elapsed : 0;
+            Guard guard;
+            flow.onProgress(s.transfer.written, s.transfer.image.size);
+            flow.bytesPerSecond = speed;
+            return 0;
+        };
+        settings.on_message_complete = [](http_parser* p) -> int {
+            static_cast<Response*>(p->data)->complete = true;
+            http_parser_pause(p, 1);
+            return 0;
+        };
+
+        int64_t lastRead = nowMs();
+        while (!complete) {
+            if (nowMs() >= budget.deadline) return {Error::Deadline, result.http};
+            const int r = tls.read(reinterpret_cast<uint8_t*>(chunk), capacity);
+            if (r <= 0) {
+                if (WiFi.status() != WL_CONNECTED) return {Error::Offline, result.http};
+                if (!tls.connected()) {
+                    http_parser_execute(&parser, &settings, nullptr, 0);
+                    if (!complete) return {Error::Disconnected, result.http};
+                    break;
+                }
+                if (nowMs() - lastRead >= 25000) return {Error::Timeout, result.http};
+                delay(2);
+                continue;
+            }
+            lastRead = nowMs();
+            http_parser_execute(&parser, &settings, chunk, size_t(r));
+            if (result.error != Error::None) return result;
+            if (!complete && HTTP_PARSER_ERRNO(&parser) != HPE_OK)
+                return {Error::Protocol, int(parser.status_code), HTTP_PARSER_ERRNO(&parser)};
+        }
+        return result;
     }
 };
 
@@ -241,6 +300,7 @@ void offline() {
 
 void tick() {
     bool check;
+    Budget budget(nowMs());
     {
         Guard guard;
         if (!flow.pending()) return;
@@ -249,18 +309,34 @@ void tick() {
     }
     if (check) {
         std::unique_ptr<ManifestExchange> exchange(new (std::nothrow) ManifestExchange());
-        const int http = exchange ? exchange->fetch() : 0;
-        if (http != 200 || !parseManifest(exchange->body, exchange->used, manifest))
-            return fail(http);
+        if (!exchange) return fail({Error::Memory});
+        Result result;
+        do {
+            result = exchange->fetch(budget);
+        } while (retry(budget, result));
+        if (result.error != Error::None) return fail(result);
         Guard guard;
+        flow.report(result, budget.retries);
         if (!flow.onManifest(VIBERING_VERSION, manifest)) return;
     }
 
-    std::unique_ptr<FirmwareStream> stream(new (std::nothrow) FirmwareStream(manifest));
-    if (!stream || !stream->downloadAndFlash()) return fail(stream ? stream->http : 0);
+    budget.download(nowMs(), manifest.size);
+    {
+        Guard guard;
+        flow.report({}, budget.retries);
+    }
+    std::unique_ptr<char[]> chunk(new (std::nothrow) char[2048]);
+    if (!chunk) return fail({Error::Memory});
+    FlashSink sink(manifest);
+    Transfer download(manifest, sink);
+    const Result result = download.run([&](Transfer& t) {
+        return Response(t).receive(chunk.get(), 2048, budget);
+    }, [&](Result error) { return retry(budget, error); });
+    if (result.error != Error::None) return fail(result);
 
     {
         Guard guard;
+        flow.report(result, budget.retries);
         flow.onComplete();
     }
     delay(150);

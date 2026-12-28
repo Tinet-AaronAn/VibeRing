@@ -128,6 +128,31 @@ class PairingTests(unittest.TestCase):
         self.respond()
         self.assertTrue(fields.keys().isdisjoint(pairing._status(self.device)))
 
+    def test_cli_status_reads_ota_diagnostics_without_replacing_capability_or_link_phase(self):
+        for board, state, error, http, code in (
+            ("m5stack-stopwatch", "downloading", "none", 200, 0),
+            ("waveshare-175c", "install-failed", "flash-write", 200, -1),
+        ):
+            self.status.update(boardId=board, ota=True, phase="ota", authHttp=403, otaState=state,
+                               otaProgress=50, otaBytes=1048576, otaTotal=2097152, otaBytesPerSecond=81920,
+                               otaRetries=2, otaError=error, otaHttp=http, otaCode=code)
+            expected = self.status.copy()
+            del expected["type"]
+            frame = json.dumps(dict(self.status, otaUrl="private", otaMessage="private")).encode() + b"\n"
+            self.device.read_until.side_effect = [frame[:256], frame[256:]]
+            with patch("builtins.print") as out:
+                self.run_cli("status", "COM3")
+                out.assert_called_once_with(expected)
+
+    def test_status_ignores_invalid_ota_diagnostics(self):
+        fields = dict(otaState="invalid", otaProgress=101, otaBytes=-1, otaTotal=2**32,
+                      otaBytesPerSecond=True, otaRetries=256, otaHttp="403", otaCode=2**31)
+        for error in ("private", "timeout\nprivate", "https://private", "x" * 33, None, {"error": "private"}):
+            self.status.update(fields, otaError=error, ota=True)
+            self.respond()
+            result = pairing._status(self.device)
+            self.assertEqual({key: value for key, value in result.items() if key.startswith("ota")}, {"ota": True})
+
     def test_diagnostics_returns_only_validated_events_without_pairing(self):
         events = [[2**32-1, "ws.online", 1, -72], [10, "mic.stop", 120000, 6000]]
         self.respond(dict(type="diagnostics", events=events, text="private"))

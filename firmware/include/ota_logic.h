@@ -16,8 +16,39 @@ constexpr char kManifestPath[] = "/api/companions/firmware/" VIBERING_BOARD_ID "
 constexpr size_t kVersionSize = sizeof(Status::version);
 constexpr size_t kPathSize = 256;
 constexpr size_t kSha256HexSize = 65;  // 64 hex chars + NUL
-// default_16MB.csv gives 6.5 MiB per OTA app slot; keep a safe ceiling.
+// default_16MB.csv gives 6.25 MiB per OTA app slot; keep a safe ceiling.
 constexpr uint32_t kMaxFirmwareSize = 6u * 1024u * 1024u;
+
+struct Result {
+    Error error;
+    int http, code;
+    Result(Error e = Error::None, int status = 0, int detail = 0)
+        : error(e), http(status), code(detail) {}
+    bool transient() const {
+        if (error == Error::Http)
+            return http == 408 || http == 429 || (http >= 500 && http < 600);
+        return error == Error::Offline || error == Error::Tls || error == Error::Request ||
+               error == Error::Timeout || error == Error::Disconnected;
+    }
+};
+
+// The clock and retry budget belong to the whole transaction, not a new
+// connection. Give larger images proportionally more time (8 KiB/s minimum).
+struct Budget {
+    int64_t deadline;
+    uint8_t retries;
+    explicit Budget(int64_t now, uint8_t used = 0) : deadline(now + 60000), retries(used) {}
+    void download(int64_t now, uint32_t size) {
+        deadline = now + 90000 + int64_t(size) * 1000 / 8192;
+    }
+    uint32_t retryDelay(Result failure, int64_t now) {
+        if (!failure.transient() || retries >= 3) return 0;
+        const uint32_t ms = 1000u << retries;
+        if (now + ms >= deadline) return 0;
+        ++retries;
+        return ms;
+    }
+};
 
 struct Version {
     uint32_t parts[4] = {0, 0, 0, 0};
@@ -175,10 +206,8 @@ struct Flow : Status {
 
     bool requestCheck() {
         if (pending() || busy() || installing() || state == State::Available) return false;
+        static_cast<Status&>(*this) = Status{};
         manual = true;
-        progress = 0;
-        version[0] = 0;
-        state = State::Pending;
         return true;
     }
 
@@ -197,6 +226,7 @@ struct Flow : Status {
         if (state != State::Checking) return false;
         if (isNewer(currentVersion, manifest.version)) {
             strcpy(version, manifest.version);
+            total = manifest.size;
             state = manual ? State::Available : State::Downloading;
             progress = 0;
             return !manual;
@@ -207,6 +237,8 @@ struct Flow : Status {
 
     void onProgress(uint32_t written, uint32_t total) {
         if (state != State::Downloading || !total) return;
+        bytes = written;
+        this->total = total;
         const uint64_t pct = (static_cast<uint64_t>(written) * 100u) / total;
         progress = static_cast<uint8_t>(pct > 100u ? 100u : pct);
     }
@@ -218,7 +250,16 @@ struct Flow : Status {
         }
     }
 
-    void onFail(int http = 0) {
+    void report(Result result, uint8_t attempts) {
+        error = result.error;
+        code = result.code;
+        http = result.http;
+        retries = attempts;
+        if (error != Error::None) bytesPerSecond = 0;
+    }
+
+    void onFail(int http = 0, Error reason = Error::Offline, int detail = 0) {
+        report(Result(reason, http, detail), retries);
         if (http == 401 || http == 403) state = State::Unauthorized;
         else state = installing() ? State::InstallFailed : State::Failed;
     }

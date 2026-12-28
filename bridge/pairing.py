@@ -76,6 +76,20 @@ def _status(device):
         result["link"] = status["link"]
     if status.get("authStage") in ("none", "device", "poll", "refresh", "revoke", "handshake"):
         result["authStage"] = status["authStage"]
+    if status.get("otaState") in ("pending", "checking", "available", "install-pending", "downloading",
+                                  "up-to-date", "unauthorized", "failed", "install-failed", "rebooting"):
+        result["otaState"] = status["otaState"]
+    if status.get("otaError") in ("none", "offline", "memory", "tls", "request", "http", "protocol",
+                                  "manifest", "range", "timeout", "deadline", "disconnect", "size", "target",
+                                  "digest", "partition", "flash-begin", "flash-write", "flash-end", "boot-slot"):
+        result["otaError"] = status["otaError"]
+    for key, low, high in (("otaProgress", 0, 100), ("otaRetries", 0, 255),
+                           ("otaBytes", 0, 2**32-1), ("otaTotal", 0, 2**32-1),
+                           ("otaBytesPerSecond", 0, 2**32-1), ("otaHttp", 0, 999),
+                           ("otaCode", -2**31, 2**31-1)):
+        value = status.get(key)
+        if type(value) is int and low <= value <= high:
+            result[key] = value
     return result
 
 

@@ -100,6 +100,8 @@
 - **版本清单接口：** `GET /api/companions/firmware/<boardId>/latest`。清单与下载请求携带 `X-VibeRing-Version: <当前版本>`，不携带账号凭据。HTTP 401/403 显示「服务未授权」，不影响设备绑定。
 - **清单格式（`200 OK` JSON）：** 必须包含 `boardId`（与本机完全一致）、`version`（三段十进制 `X.Y.Z`，无前导零、`v` 或后缀）、`url`、`size`（正整数字节数，上限 6 MiB）和 `sha256`（64 个十六进制字符）。版本按数字逐段比较，只安装严格更高的版本。
 - **下载地址：** `url` 的路径必须严格为 `/firmware/<boardId>/VibeRing-vX.Y.Z-<boardId>-ota.bin`，两处板型与版本须与清单一致。允许该绝对路径或同源 HTTPS 完整地址，不接受跨源、重定向、查询参数或片段。
+- **中断恢复（下载器 ≥ 2.4.3）：** 首次 GET 返回 `200`，后续 `Range: bytes=N-` 必须返回 `206` 和 `Content-Range: bytes N-(size-1)/size`，如有 `Content-Length` 必须等于剩余长度。保持同一 URL 内容不可变，禁用压缩转换。服务器忽略 Range、错位或跨版本拼接都不能切槽。2.4.3 仅在同一次安装中保留写入句柄、摘要和板型扫描状态。
+- **超时与重试：** 清单每次等响应 15 秒，总预算 60 秒；镜像连续 25 秒未读到数据或连接中断可重试，总预算为 90 秒加镜像按 8 KiB/s 下载的时长。临时网络错误和 HTTP 408/429/5xx 最多重试 3 次，依次等待 1/2/4 秒；自动检查与自动安装共用次数。校验、分区和写入错误不重试。失败后重新检查或重启前读取 USB `status` 的 `otaState`、`otaError`、`otaHttp`、`otaCode`、`otaBytes`、`otaTotal`、`otaProgress`、`otaRetries` 和 `otaBytesPerSecond`。
 - **镜像校验：** 流式写入非活动应用分区，同时核对字节数、SHA-256 和镜像内唯一的 `VIBERING_TARGET:<boardId>:<version>:END` 标记。标记缺失、重复、错板或版本不符均拒绝切槽；仅改文件名或重算摘要不能替代标记校验。
 - **切换与回滚：** 校验通过且 `esp_ota_end` 成功后，才调用 `esp_ota_set_boot_partition` 并重启。新固件启动时调用 `esp_ota_mark_app_valid_cancel_rollback()` 确认有效。异常启动能否回滚取决于实际引导程序和回滚配置，需要独立验证。
 - **配置保留与容错：** OTA 全程不擦写 NVS 分区，Wi-Fi 列表、USB 管理密钥、UI 偏好与加密凭据全部保留。清单接口不可达、无更新或下载校验失败时仅结束本次检查，不阻塞后续认证与会话同步。

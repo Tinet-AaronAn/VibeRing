@@ -737,45 +737,56 @@ String optionValue(int i) {
   return values[i] ? "开" : "关";
 }
 
-String updateLabel(const ota::Status& update) {
+String updateLabel(const ota::Status& update, String& action) {
   using ota::State;
+  // Keep the last failure visible even if the download dropped off Wi-Fi.
+  if (update.state == State::InstallFailed || update.state == State::Failed ||
+      update.state == State::Unauthorized) {
+    action = update.state == State::InstallFailed ? "安装失败 " :
+             update.state == State::Unauthorized ? "未授权 " : "检查失败 ";
+    action += String(update.progress) + "%";
+    if (update.error == ota::Error::Http && update.http) return String("HTTP ") + update.http;
+    return update.error == ota::Error::None ? "请重试" : ota::errorName(update.error);
+  }
   if (!transportWifi() && !update.installing()) return "需连接 Wi-Fi";
   switch (update.state) {
     case State::Pending: return "等待检查";
     case State::Checking: return "检查中";
     case State::Available: return waveshare ? "长按 PWR 安装" : "长按 B 安装";
     case State::InstallPending: return "准备安装";
-    case State::Downloading: return String(update.progress) + "%";
+    case State::Downloading:
+      action = String("下载 ") + update.progress + "%";
+      return String(update.bytesPerSecond / 1024) + " KiB/s";
     case State::UpToDate: return "已是最新";
-    case State::Unauthorized: return "服务未授权";
-    case State::InstallFailed: return "安装失败";
-    case State::Failed: return "检查失败";
     case State::Rebooting: return "正在重启";
+    default: return "";
   }
-  return "";
 }
 
 void drawSystem() {
   const auto update = ota::status();
   const bool offer = update.state == ota::State::Available;
   label("更新与诊断", 0, -150, cyan, large);
-  if (update.installing()) label("更新中，请勿关机", 0, -107, orange);
+  if (update.state == ota::State::Downloading)
+    face.text((String("更新中，请勿关机  重试 ") + update.retries + " 次").c_str(), 0, -107, orange, 316, 17);
+  else if (update.installing()) label("更新中，请勿关机", 0, -107, orange);
   else if (menuError) label(menuError, 0, -107, orange);
   else if (offer) face.text((String("新版本 v") + update.version).c_str(), 0, -107, green, 316, 17);
   else if (waveshare) face.text(menu.onUpdate() ? "1.75C  v" VIBERING_VERSION "  PWR 检查" :
                                                   "1.75C  v" VIBERING_VERSION, 0, -107, muted, 300, 17);
   else face.text(menu.onUpdate() ? "v" VIBERING_VERSION "  A 切换  长按 A 返回  B 检查" :
                                    "v" VIBERING_VERSION "  A 切换  长按 A 返回", 0, -107, muted, 316, 17);
-  const char* action = offer ? "安装更新" : update.installing() ? "正在更新" : "检查更新";
+  String action = offer ? "安装更新" : update.installing() ? "正在更新" : "检查更新";
+  const String value = updateLabel(update, action);
 #ifdef VIBERING_WS175C
-  const char* names[] = {action, "Wi-Fi", "链路", "电池", "熄屏", "关机"};
-  const String values[] = {updateLabel(update), transportWifi() ? "已连接" : String("未连接 ") + transportReason(),
+  const char* names[] = {action.c_str(), "Wi-Fi", "链路", "电池", "熄屏", "关机"};
+  const String values[] = {value, transportWifi() ? "已连接" : String("未连接 ") + transportReason(),
       linkState(), battery.percent == -2 ? String("仅 USB") : battery.percent < 0 ? String("未知") :
       String(battery.percent) + (battery.charging ? "% 充电" : "%"),
       "立即熄屏", menu.onShutdown() ? "长按 PWR" : "点此选择"};
 #else
-  const char* names[] = {action, "Wi-Fi", "原因码", "链路"};
-  const String values[] = {updateLabel(update), transportWifi() ? "已连接" : "未连接",
+  const char* names[] = {action.c_str(), "Wi-Fi", "原因码", "链路"};
+  const String values[] = {value, transportWifi() ? "已连接" : "未连接",
                            String(transportReason()), linkState()};
 #endif
   face.beginMenuRows(menu.rows(), menu.list.pixel());

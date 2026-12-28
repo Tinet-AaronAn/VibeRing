@@ -2,7 +2,7 @@
 
 在 466 × 466 的圆屏上同时查看五个会话。点橙色待办处理选择，或打开会话阅读最新回复、按住 B 说话（微雪为长按 PWR 约 0.8 秒启动录音、短按结束）。VibeRing 通过 2.4 GHz Wi-Fi 直连 Zenava Harness。联网和绑定都在表上完成，不需要电脑常驻程序或手机 App。
 
-**VibeRing v2.4.1**。 安装正式版请先核对机身型号，再从 [GitHub Releases](https://github.com/Tinet-AaronAn/VibeRing/releases) 选择已发布版本的对应包，按包内说明操作。两包中的 `factory.bin` 不通用，首刷会清除配置，请分目录解压并先备份。
+**VibeRing v2.4.3**。安装正式版请先核对机身型号，再从 [GitHub Releases](https://github.com/Tinet-AaronAn/VibeRing/releases) 选择已发布版本的对应包，按包内说明操作。两包中的 `factory.bin` 不通用，首刷会清除配置，请分目录解压并先备份。
 
 - **M5Stack StopWatch（16 MB）**：[首次烧录](docs/first-flash.md)用 `VibeRing-vX.Y.Z-factory.zip`。已有 OTA 的旧版可通过 Harness 升级。
 - **Waveshare ESP32-S3-Touch-AMOLED-1.75C（32 MB）**：[首刷和旧版迁移](firmware/waveshare-175c.md)用 `VibeRing-vX.Y.Z-waveshare-175c-usb.zip`。从 2.3.x 及更早版本需先用 USB 升级一次到 2.4.0 或更高版本，后续走微雪独立 OTA。
@@ -38,6 +38,8 @@
 **手动更新：** 在「设置 → 系统」点首行「检查更新」。发现新版后核对版本，选中首行，长按 B（微雪长按 PWR）约 0.8 秒确认安装。检查期间会话可能短暂断开。
 
 **开机更新：** 联网校时后自动检查，有更高版本时自动下载安装。镜像写入非活动应用分区，通过长度和 SHA-256 校验后才切换启动分区。检查失败不阻止后续连接。
+
+**下载中断：** 运行 2.4.3 起的固件时，两板会在本次升级中对临时网络错误最多重试 3 次。下载页显示速度、进度和重试次数；失败后可用 `make status PORT=...` 读取错误。旧版本首次升到 2.4.3 仍由旧下载器执行。2.4.3 断电或重启后不会保留下载进度。
 
 **升级保留什么？** 从 2.0.1 起，正常重启、OTA 和保留 NVS 的应用刷写会保留已保存的绑定、Wi-Fi、USB 管理密钥与显示偏好。配对短码只用一次。「已绑定·仅本次」表示本次授权未保存。旧版未保存过绑定、主动解绑、授权失效或整片擦除后需重新配对。
 

@@ -8,10 +8,21 @@ enum class State {
     Unauthorized, Failed, InstallFailed, Rebooting
 };
 
+enum class Error : uint8_t {
+    None, Offline, Memory, Tls, Request, Http, Protocol, Manifest, Range,
+    Timeout, Deadline, Disconnected, Size, Target, Digest, Partition,
+    FlashBegin, FlashWrite, FlashEnd, BootSlot
+};
+const char* errorName(Error error);
+
 struct Status {
     State state = State::Pending;
     uint8_t progress = 0;
     char version[32]{};
+    uint32_t bytes = 0, total = 0, bytesPerSecond = 0;
+    uint8_t retries = 0;
+    int http = 0, code = 0;
+    Error error = Error::None;
 
     bool installing() const {
         return state == State::InstallPending || state == State::Downloading || state == State::Rebooting;
