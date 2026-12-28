@@ -71,6 +71,7 @@ struct Face {
                       bool confirming, const char* code, const char* auth, const char* error = nullptr,
                       const char* network = nullptr, int offset = 0);
   void choice(Box b, const char* option, bool picked, const char* description = nullptr);
+  void decisionCards(const std::string& reject, const std::string& allow, int pick, float confirm, bool last = true);
   void drawReadPanel(const approval::TextPage& text, uint16_t color);
   void approvalPage(int index, const approval::Review& review, const std::string* labels, int pick,
                     uint32_t now, float confirm);

@@ -269,6 +269,10 @@ void Face::approvalPage(int index, const approval::Review& review, const std::st
   snprintf(heading, sizeof(heading), "%02d 工具审批", index+1);
   text(heading, 0, -152, white, 196);
   text("下滑重读审批内容", 0, -118, orange, 260, 17);
+  decisionCards(labels[approval::Review::wirePick(0)], labels[approval::Review::wirePick(1)], pick, confirm);
+}
+
+void Face::decisionCards(const std::string& reject, const std::string& allow, int pick, float confirm, bool last) {
   for (int i = 0; i < 2; ++i) {
     const Box b = approvalCards[i];
     const uint16_t tint = i == 0 ? red : green;
@@ -283,7 +287,7 @@ void Face::approvalPage(int index, const approval::Review& review, const std::st
       g->drawWideLine(ix-13, iy, ix-4, iy+10, 4, ink);
       g->drawWideLine(ix-4, iy+10, ix+14, iy-11, 4, ink);
     }
-    text(labels[approval::Review::wirePick(i)].c_str(), b.x, b.y+34, picked ? 0x0000 : white, b.w-16, 24);
+    text((i == 0 ? reject : allow).c_str(), b.x, b.y+34, picked ? 0x0000 : white, b.w-16, 24);
     if (picked && confirm > 0.f) {
       const int w = b.w - 36;
       const int bx = x + b.x - w/2, by = y + b.y + b.h/2 - 14;
@@ -291,6 +295,10 @@ void Face::approvalPage(int index, const approval::Review& review, const std::st
       const int fill = int(w * confirm);
       if (fill > 4) g->fillRoundRect(bx, by, fill, 6, 3, white);
     }
+  }
+  if (!last && pick >= 0) {
+    text("下滑下一题 · 上滑重读", 0, 130, cyan, 244, 17);
+    return;
   }
   text(pick < 0 ? "点选或左右滑动选择" : "已选中，按住确认发送", 0, 130,
        pick < 0 ? muted : cyan, 244, 17);

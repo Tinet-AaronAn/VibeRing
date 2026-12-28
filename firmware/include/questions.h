@@ -19,6 +19,16 @@ struct Item {
   std::string id, header, prompt, detail;
   std::vector<Option> options;
   bool multi = false, longPrompt = false, quick = false;
+  // Display layout only. The original option index stays on the answer wire.
+  int rejectIndex() const {
+    if (multi || options.size() != 2) return -1;
+    for (int i = 0; i < 2; ++i) {
+      const auto& other = options[1-i].label;
+      if (options[i].label == "拒绝" && (other == "仅允许本次" || other == "允许" ||
+          other == "允许本次" || other == "允许一次" || other == "同意本次")) return i;
+    }
+    return -1;
+  }
   bool operator==(const Item& o) const {
     return id == o.id && header == o.header && prompt == o.prompt && detail == o.detail &&
            multi == o.multi && options == o.options;
@@ -93,7 +103,18 @@ struct Form {
   }
   int voiceRow(const Item& q) const { return int(q.options.size()); }
   int skipRow(const Item& q) const { return voiceRow(q)+1; }
-  int rowCount(const Items&, const Item& q) const { return skipRow(q)+1; }
+  int rowCount(const Items&, const Item& q) const { return q.rejectIndex() >= 0 ? 2 : skipRow(q)+1; }
+  int pickedCard(const Item& q) const {
+    const int left = q.rejectIndex();
+    if (left < 0) return -1;
+    return answers[index].selected(left) ? 0 : answers[index].selected(1-left) ? 1 : -1;
+  }
+  void pickCard(const Items& items, int card) {
+    const int left = items[index].rejectIndex();
+    if (left < 0 || card < 0 || card > 1) return;
+    focus = card == 0 ? left : 1-left;
+    choose(items, focus);
+  }
   // Latch the gesture at touch-down: wheel movement can change the focus.
   bool navigating = false;
   bool navigationZone(const Item& q, int x, int y) const {
@@ -132,7 +153,12 @@ struct Form {
       if (!value.empty()) approval::layout(value, value.size(), advance, &lines);
     };
     if (next == Page::Draft) append(draft);
-    else { append(q.header); append(q.prompt); append(q.detail); }
+    else {
+      append(q.header); append(q.prompt); append(q.detail);
+      if (q.rejectIndex() >= 0)
+        for (const auto& o : q.options)
+          if (!o.description.empty()) append(o.label + "：" + o.description);
+    }
     reader.assign(std::move(lines));
   }
 
@@ -265,6 +291,7 @@ struct Form {
       return reader.pixel() != before || reader.moving() != wasMoving;
     }
     if (page == Page::Choices) {
+      if (q.rejectIndex() >= 0) return false;
       const int beforePixel = wheel.pixel();
       const int beforeFocus = focus;
       const uint32_t beforeSnaps = wheel.snaps;
@@ -287,6 +314,10 @@ struct Form {
     if (page != Page::Choices) return Effect::Blocked;
     const auto& q = items[index];
     const int rows = rowCount(items, q);
+    if (q.rejectIndex() >= 0) {
+      pickCard(items, (pickedCard(q)+1)%2);
+      return Effect::Changed;
+    }
     focus = (focus + 1) % rows;
     wheel.select(focus, true);
     focusAt = now;
@@ -361,6 +392,15 @@ struct Form {
       const int size = int(q.options.size());
       const int rows = rowCount(items, q);
       if (event == Event::ClickA) return stepSelection(items, now);
+      if (q.rejectIndex() >= 0) {
+        if (event == Event::ClickB) return stepSelection(items, now);
+        if (event == Event::Tap) for (int i = 0; i < 2; ++i) {
+          if (!dial::approvalCards[i].contains(x, y)) continue;
+          pickCard(items, i);
+          return Effect::Changed;
+        }
+        return Effect::Blocked;
+      }
       int hit = event == Event::ClickB ? focus : -1;
       if (event == Event::Tap) hit = dial::questionHit(rows, wheel.pixel(), x, y);
       if (hit < 0 || hit >= rows) return Effect::Blocked;

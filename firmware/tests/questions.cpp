@@ -251,6 +251,33 @@ int main() {
   longPick.input(longOptions,Event::ClickB);
   assert(longPick.input(longOptions,Event::Tap,0,dial::questionPitch,t)==Effect::Changed);
   assert(longPick.page==Page::Choices && longPick.answers[0].mask==2 && longPick.canSubmit(longOptions));
+  // Binary consent questions must not become approval commands.
+  assert(items[0].rejectIndex() == -1);
+  auto pair = singleTask;
+  auto& pairItems = pair.card.items;
+  auto& binary = pairItems[0];
+  binary.options.resize(2);
+  binary.options[1].label = "拒绝";
+  for (int left : {1, 0}) {
+    assert(binary.rejectIndex() == left);
+    Form cards;
+    cards.open(pairItems, advance, pair.answerKey());
+    finishRead(cards, pairItems, t);
+    assert(cards.rowCount(pairItems, binary) == 2 && !cards.canSubmit(pairItems));
+    cards.stepSelection(pairItems, t);
+    assert(cards.pickedCard(binary) == 0);
+    for (int i : {1, 0}) {
+      const auto box = dial::approvalCards[i];
+      cards.input(pairItems, Event::Tap, box.x, box.y, t);
+      assert(cards.pickedCard(binary) == i && cards.canSubmit(pairItems));
+      JsonDocument result;
+      assert(companion::decision(result, pair, caps(), "cmd", -1, &cards));
+      assert(result["type"] == "answer" && result["answers"][0]["selected"][0] == (i ? "仅允许本次" : "拒绝"));
+    }
+    std::swap(binary.options[0], binary.options[1]);
+  }
+  binary.multi = true;
+  assert(binary.rejectIndex() == -1);
   // Protocol validation stays identical.
   f.answers[0].mask = 3;
   JsonDocument bad;

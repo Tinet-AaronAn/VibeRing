@@ -205,6 +205,10 @@ bool historyOpen() {
          (preview() || (available() && !current().id.empty()));
 }
 bool canDictate() { return historyOpen() && available() && current().voice(session.caps); }
+bool pairedQuestion() {
+  return ready() && !current().card.approval && form.page == questions::Page::Choices &&
+         current().card.items[form.index].rejectIndex() >= 0;
+}
 bool touchHoldTarget(int sx, int sy) {
   if (!ready()) return false;
   if (current().card.approval) {
@@ -214,6 +218,10 @@ bool touchHoldTarget(int sx, int sy) {
       !form.canSubmit(current().card.items)) return false;
   const auto& items = current().card.items;
   if (form.index < 0 || form.index >= int(items.size())) return false;
+  if (pairedQuestion()) {
+    const int card = form.pickedCard(items[form.index]);
+    return card >= 0 && dial::approvalCards[card].contains(sx, sy);
+  }
   if (!form.selectedRow(items[form.index], form.focus)) return false;
   const dial::Box b = dial::questionRow(form.focus * dial::questionPitch - form.wheel.pixel());
   return b.contains(sx, sy);
@@ -223,7 +231,7 @@ bool marqueeActive() {
   const auto& items = current().card.items;
   if (form.index < 0 || form.index >= int(items.size())) return false;
   const auto& q = items[form.index];
-  if (form.focus < 0 || form.focus >= int(q.options.size())) return false;
+  if (q.rejectIndex() >= 0 || form.focus < 0 || form.focus >= int(q.options.size())) return false;
   const auto& o = q.options[form.focus];
   const int avail = dial::questionTextAvail(dial::questionRow(0).w);
   if (lcd.textWidth(o.label.c_str(), &lgfx::fonts::efontCN_24) > avail) return true;
@@ -1068,7 +1076,7 @@ void render(uint32_t now) {
   // Restore the narrow left strip from the unchanged sprite as the back
   // indicator follows the finger. Never commit navigation before release.
   static int previousDrag = 0;
-  const bool zoneDrag = buffered && ready() && current().card.approval && review.choosing &&
+  const bool zoneDrag = buffered && ready() && ((current().card.approval && review.choosing) || pairedQuestion()) &&
                         keys.touching() && dial::approvalZone.contains(keys.touchX, keys.touchY);
   const int drag = buffered && !powerPrompt && !zoneDrag && (menu.open || detail)
                        ? min(100, keys.backDrag()) : 0;
@@ -1719,6 +1727,22 @@ void input(uint32_t now) {
           decisionDrag = false;
         }
       }
+    } else if (pairedQuestion()) {
+      const auto& q = card.items[form.index];
+      if (event == Event::Older || event == Event::Newer) {
+        form.navigate(card.items, event == Event::Older && !form.last(card.items));
+        sound::play(Cue::Page);
+        dirty = true;
+        event = Event::None;
+      } else if (keys.touching() && dial::approvalZone.contains(keys.touchX, keys.touchY)) {
+        const int dx = keys.horizontalDrag();
+        if (abs(dx) > 24 && form.pickedCard(q) != (dx > 0 ? 1 : 0)) {
+          form.pickCard(card.items, dx > 0 ? 1 : 0);
+          sound::play(Cue::Step);
+          dirty = true;
+        }
+      } else if (decisionDrag && event == Event::LongA) event = Event::None;
+      decisionDrag = keys.touching() && dial::approvalZone.contains(keys.touchX, keys.touchY);
     } else if (form.active() && (form.reading() || form.page == questions::Page::Choices)) {
       const auto beforePage = form.page;
       const int beforeFocus = form.focus;

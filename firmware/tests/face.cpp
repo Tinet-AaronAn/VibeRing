@@ -120,6 +120,12 @@ int main(int argc, char** argv) {
     review.text.scroll.step(100000);
     review.skipReading();
     renderAndCheck("approval-choose", [&] { face.approvalPage(9, review, actions, 1, 0, 0.45f); });
+    items.resize(1);
+    items[0].options.erase(items[0].options.begin()+1);
+    form.open(items, approvalAdvance, "binary");
+    form.choices(items);
+    form.pickCard(items, 0);
+    renderAndCheck("binary", [&] { face.questionPage(0, items, form, false, true, 0, 0.f); });
     if (preview) return 0;
   }
   if (argc == 2 && std::string(argv[1]) == "test") {

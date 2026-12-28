@@ -103,6 +103,12 @@ void Face::questionPage(int slot, const questions::Items& items, const questions
     return;
   }
 
+  const int left = q.rejectIndex();
+  if (left >= 0) {
+    text(answer.filled() && !f.last(items) ? "已选中" : "下滑重读题目", 0, -118, orange, 260, 17);
+    decisionCards(q.options[left].label, q.options[1-left].label, f.pickedCard(q), confirm, f.last(items));
+    return;
+  }
   // Choice wheel: one large card per row, centered card is the focus/selection.
   const int rows = f.rowCount(items, q);
   const int pixel = f.wheel.pixel();
