@@ -637,12 +637,13 @@ void details() {
     const bool record = canDictate();
     const char* hint = reader.scrollable() ? "上下滑动 · 右滑返回" : "右滑返回";
     if (record)
-      hint = waveshare ? (values[ToggleRecord] ? "按 BOOT 0.8 秒录音" : "按住 BOOT 说话")
+      hint = waveshare ? "长按 PWR 0.8 秒录音"
                        : (values[ToggleRecord] ? "按 B 0.8 秒录音" : "按住 B 说话");
     const char* status = task.id.empty() ? (available() ? "待同步 · 只读" : "离线 · 只读") : st.label;
     face.history(title.c_str(), status, st.color, history, historyOffset, hint,
                  preview() ? "暂无回复" : "未授权预览");
-    if (record) face.text(!waveshare && reader.scrollable() ? "B 滚动 · 右滑返回" : "右滑返回",
+    if (record) face.text(reader.scrollable() ? (waveshare ? "PWR 滚动 · 右滑返回" : "B 滚动 · 右滑返回")
+                                              : "右滑返回",
                           0, 169, muted, 148, 17);
   } else if (ready()) {
     const auto& c = task.card;
@@ -695,7 +696,11 @@ int menuOption(int row) {
     return rows[row + (waveshare ? 1 : 0)];
   }
   if (menu.section == settings::Voice) {
+#ifdef VIBERING_WS175C
+    constexpr int rows[] = {VoiceDuration, AutoSend};
+#else
     constexpr int rows[] = {ToggleRecord, VoiceDuration, AutoSend};
+#endif
     return rows[row];
   }
   if (menu.section == settings::Display) {
@@ -706,7 +711,7 @@ int menuOption(int row) {
 }
 
 String optionValue(int i) {
-  if (i == ToggleRecord) return values[i] ? "长按启动" : "按住说话";
+  if (i == ToggleRecord) return (waveshare || values[i]) ? "长按启动" : "按住说话";
   if (i == AutoSend) return values[i] ? "自动发送" : "确认发送";
   if (i == VoiceDuration) {
     const char* labels[] = {"30 秒", "2 分钟", "5 分钟"};
@@ -738,7 +743,7 @@ String updateLabel(const ota::Status& update) {
   switch (update.state) {
     case State::Pending: return "等待检查";
     case State::Checking: return "检查中";
-    case State::Available: return waveshare ? "长按 BOOT 安装" : "长按 B 安装";
+    case State::Available: return waveshare ? "长按 PWR 安装" : "长按 B 安装";
     case State::InstallPending: return "准备安装";
     case State::Downloading: return String(update.progress) + "%";
     case State::UpToDate: return "已是最新";
@@ -757,7 +762,7 @@ void drawSystem() {
   if (update.installing()) label("更新中，请勿关机", 0, -107, orange);
   else if (menuError) label(menuError, 0, -107, orange);
   else if (offer) face.text((String("新版本 v") + update.version).c_str(), 0, -107, green, 316, 17);
-  else if (waveshare) face.text(menu.onUpdate() ? "1.75C  v" VIBERING_VERSION "  BOOT 检查" :
+  else if (waveshare) face.text(menu.onUpdate() ? "1.75C  v" VIBERING_VERSION "  PWR 检查" :
                                                   "1.75C  v" VIBERING_VERSION, 0, -107, muted, 300, 17);
   else face.text(menu.onUpdate() ? "v" VIBERING_VERSION "  A 切换  长按 A 返回  B 检查" :
                                    "v" VIBERING_VERSION "  A 切换  长按 A 返回", 0, -107, muted, 316, 17);
@@ -767,7 +772,7 @@ void drawSystem() {
   const String values[] = {updateLabel(update), transportWifi() ? "已连接" : String("未连接 ") + transportReason(),
       linkState(), battery.percent == -2 ? String("仅 USB") : battery.percent < 0 ? String("未知") :
       String(battery.percent) + (battery.charging ? "% 充电" : "%"),
-      "立即熄屏", menu.onShutdown() ? "长按 BOOT" : "点此选择"};
+      "立即熄屏", menu.onShutdown() ? "长按 PWR" : "点此选择"};
 #else
   const char* names[] = {action, "Wi-Fi", "原因码", "链路"};
   const String values[] = {updateLabel(update), transportWifi() ? "已连接" : "未连接",
@@ -804,7 +809,7 @@ const char* dailyMessage() {
   if (yesterday.state == daily::State::Denied) return "统计不可用，请核对授权";
   if (yesterday.state == daily::State::NotReady) return "昨日数据尚未就绪";
   if (yesterday.state == daily::State::Failed)
-    return waveshare ? "获取失败，按 BOOT 重试" : "获取失败，按 B 重试";
+    return waveshare ? "获取失败，按 PWR 重试" : "获取失败，按 B 重试";
   return "正在获取昨日统计";
 }
 
@@ -831,14 +836,14 @@ void drawMenu() {
   label(menu.section == settings::Display ? "显示" : menu.section == settings::Alerts ? "提醒" : "语音",
         0, -150, cyan, large);
   if (menuError) label(menuError, 0, -107, orange);
-  else if (menu.section == settings::Voice && menu.row == 2)
+  else if (menu.section == settings::Voice && menu.row == (waveshare ? 1 : 2))
     label(values[AutoSend] ? "转写后直接发送，不再确认" :
-          waveshare ? "转写后长按 BOOT 发送" : "转写后需长按 B 发送", 0, -107, muted);
-  else if (menu.section == settings::Voice && menu.row == 1)
+          waveshare ? "转写后长按 PWR 发送" : "转写后需长按 B 发送", 0, -107, muted);
+  else if (menu.section == settings::Voice && menu.row == (waveshare ? 0 : 1))
     label("长录音需工作台支持", 0, -107, muted);
   else if (menu.section == settings::Voice && values[ToggleRecord])
-    label(waveshare ? "按 BOOT 0.8 秒启动，短按结束" : "按 B 0.8 秒启动，短按结束", 0, -107, muted);
-  else if (menu.onPreview()) label(waveshare ? "长按 BOOT 切换消息范围" : "B 试听  长按 B 切换消息范围", 0, -107, muted);
+    label("按 B 0.8 秒启动，短按结束", 0, -107, muted);
+  else if (menu.onPreview()) label(waveshare ? "长按 PWR 切换消息范围" : "B 试听  长按 B 切换消息范围", 0, -107, muted);
   else label(waveshare ? "点按修改" : "A 切换  B 修改", 0, -107, muted);
   face.beginMenuRows(menu.rows(), menu.list.pixel());
   for (int i = 0; i < menu.rows(); ++i) {
@@ -962,7 +967,8 @@ void render(uint32_t now) {
     surface->fillArc(cx, cy, 216, 206, 0, 360, panel);
     surface->fillArc(cx, cy, 216, 206, -90, -90+sweep, armed ? red : orange);
     face.text(shuttingDown ? "正在关机" : armed ? "松开关机" : "长按关机", 0, -18, white, 300, 38);
-    face.text(shuttingDown ? deviceName : armed ? "继续按住将进入下载模式" : "提前松开取消",
+    face.text(shuttingDown ? deviceName : armed ? (waveshare ? "继续按住将强制关机" : "继续按住将进入下载模式")
+                                                : "提前松开取消",
               0, 37, muted, 300, 17);
     if (buffered) frame.pushSprite(&lcd, 0, 0);
     else lcd.endWrite();
@@ -1037,7 +1043,7 @@ void updateFirmware(bool confirmed) {
   if (!transportWifi()) menuError = "请先连接 Wi-Fi";
   else if (receipt.pending() || dictation::directPending()) menuError = "请等待回执";
   else if (!confirmed && ota::status().state == ota::State::Available)
-    menuError = waveshare ? "请长按 BOOT 安装" : "请长按 B 安装";
+    menuError = waveshare ? "请长按 PWR 安装" : "请长按 B 安装";
   else if (!(confirmed ? ota::requestInstall() : ota::requestCheck())) menuError = "暂时无法更新";
 }
 
@@ -1224,20 +1230,48 @@ void sleepDial() {
   sound::play(Cue::Lock);
   screen.sleepNow();
   keys.block();
+#ifdef VIBERING_WS175C
+  powerKey.cancel();
+#endif
 }
 
 void input(uint32_t now) {
   using settings::Event;
 #ifdef VIBERING_WS175C
   const auto touch = ws::sample(now);
-  const bool a = false, b = touch.boot, touched = touch.touched;
+  // BOOT only sleeps/wakes; PWR (GPIO3 level) is the B input.
+  const bool a = false, b = touch.pwr, touched = touch.touched;
   static bool previousTouch = false;
   const bool firstTouch = touched && !previousTouch;
   previousTouch = touched;
   if (touch.cancel) keys.block();
-  if (touch.power && !screen.asleep && !menu.open && !detail && !b && !touched &&
-      !receipt.pending() && !dictation::active() && !wakeSplash.showing(now)) sleepDial();
-  const bool interaction = b || touched || touch.power;
+  // A press claimed by recording/confirmation cannot also become the
+  // shutdown hold. Latch it from the previous frame's Keys state; the
+  // release-to-shutdown path below then stays blocked for this press.
+  static bool pwrClaimed = false;
+  if (!b) pwrClaimed = false;
+  else if (keys.confirming() || keys.recordingHold() || dictation::active()) pwrClaimed = true;
+  const bool pwrWasArmed = powerKey.armed();
+  if (powerKey.poll(now, ws::hasPower(), b,
+                    pwrClaimed || screen.asleep || touched || receipt.pending() ||
+                    ota::status().installing())) {
+    shuttingDown = true;
+    sound::farewell(now);
+  }
+  if (!pwrWasArmed && powerKey.armed()) sound::play(Cue::Power);
+  if (shuttingDown) return;
+  // BOOT short-click sleeps from any screen. The press that woke the
+  // panel must not sleep it again on release; long BOOT holds do nothing.
+  static bool bootHeld = false, bootWoke = false;
+  static uint32_t bootDownAt = 0;
+  if (touch.boot && !bootHeld) {
+    bootDownAt = now;
+    bootWoke = screen.asleep;
+  } else if (!touch.boot && bootHeld && !bootWoke && !b && !touched &&
+             now - bootDownAt < settings::holdMs && !dictation::protectedInput() &&
+             !ota::status().installing()) sleepDial();
+  bootHeld = touch.boot;
+  const bool interaction = touch.boot || b || touched;
 #else
   const bool a = M5.BtnA.isPressed(), b = M5.BtnB.isPressed();
   const auto& touch = M5.Touch.getDetail();
@@ -1317,7 +1351,7 @@ void input(uint32_t now) {
     }
 #ifdef VIBERING_WS175C
     // A touch that started in the cancel target wins over a simultaneous
-    // BOOT release. Scrolling across it must not cancel the draft.
+    // PWR release. Scrolling across it must not cancel the draft.
     if (firstTouch && !dictation::reviewing() && !dictation::retrying() &&
         !wakeSplash.showing(now) && dictation::touchCancel(touch.x-cx, touch.y-cy)) {
       dictation::cancel();
@@ -1344,7 +1378,10 @@ void input(uint32_t now) {
                   canSubmit() || revokeConfirm || systemConfirm || wifi_panel::confirmingDelete() || menu.onPreview(),
                   touch.x-cx, touch.y-cy,
                   (canDictate() || (voiceAnswer() && voiceAvailable())) && !dictation::active(),
-                  !menu.open && !detail, menu.onPreview(), canDictate() && values[ToggleRecord]);
+                  !menu.open && !detail, menu.onPreview(),
+                  // The 1.75C PWR key is toggle-only: a long hold would
+                  // otherwise run into the PMU hardware power-off.
+                  canDictate() && (waveshare || values[ToggleRecord]));
   if (keys.confirming() || keys.chording() || keys.centerHold())
     sound::play(sound::beat(previous, keys.progress()));
   else if (charging && previous >= .2f && event != Event::Confirm && event != Event::Toggle &&
@@ -1362,7 +1399,7 @@ void input(uint32_t now) {
     const bool wasBottom = reader.bottom();
     const int before = reader.pixel();
     reader.update(now, keys.touching(), keys.verticalDrag(), keys.touchY, touch.y-cy, values[Animation]);
-    // A finger already moved the viewport while down. Only B/BOOT adds a line.
+    // A finger already moved the viewport while down. Only B/PWR adds a line.
     if (event == Event::ClickB) reader.step();
     if (!wasBottom && reader.bottom()) {
       sound::play(Cue::Bottom);
@@ -1436,7 +1473,7 @@ void input(uint32_t now) {
     if (event == Event::Confirm) return submit();
     if (event == Event::Record && voiceAnswer() && voiceAvailable()) {
       form.warning = nullptr;
-      dictation::start(current().id.c_str(), current().turn.c_str(), true);
+      dictation::start(current().id.c_str(), current().turn.c_str(), true, 30, false, waveshare);
     } else {
       const auto before = form.page;
       const auto result = form.input(current().card.items, event, keys.touchX, keys.touchY);
@@ -1454,7 +1491,8 @@ void input(uint32_t now) {
   const int oldPage = page, oldFocus = focus, oldPick = pick;
   if (event == Event::Record && canDictate()) {
     dictation::start(current().id.c_str(), current().turn.c_str(), false,
-                     settings::voiceSeconds[values[VoiceDuration]], values[AutoSend], values[ToggleRecord]);
+                     settings::voiceSeconds[values[VoiceDuration]], values[AutoSend],
+                     waveshare || values[ToggleRecord]);
     dirty = true;
   } else if (ready() && current().card.approval &&
              (event == Event::ClickB || event == Event::Older || event == Event::Newer)) {
@@ -1654,6 +1692,9 @@ void setup() {
 #endif
   loadOptions();
   if (waveshare) values[Vibration] = 0;
+#ifdef VIBERING_WS175C
+  if (const uint32_t pwrOffMs = ws::powerOffLevelMs()) powerKey.setWindow(pwrOffMs);
+#endif
   sound::configure(sound::Mode(values[SoundMode]), values[Volume]);
   cx = lcd.width()/2;
   cy = lcd.height()/2;

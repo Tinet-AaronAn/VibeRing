@@ -57,7 +57,7 @@ static void voiceInput() {
   const auto b = face.target;
   assert(b.w && touchCancel(b.x,b.y) && !touchCancel(b.x,b.y-b.h));
   assert(receive(id, "ready", "") && voice::recording());
-  // Cancel before processing a simultaneous BOOT release.
+  // Cancel before processing a simultaneous PWR release.
   if (touchCancel(b.x,b.y)) cancel();
   poll(false);
   assert(!active() && !touchCancel(b.x,b.y) && sentMessage.find("audio.cancel") != String::npos);
@@ -68,8 +68,8 @@ static void voiceInput() {
   assert(phase == Recognizing && touchCancel(b.x,b.y));
   assert(receive(id, "draft", String(200, 'x')) && !canSend());
   settings::Keys keys;
-  auto input = [&](bool boot, bool down, int y = 0) {
-    return gesture(keys, now += 50, false, boot, down, b.x, y);
+  auto input = [&](bool pwr, bool down, int y = 0) {
+    return gesture(keys, now += 50, false, pwr, down, b.x, y);
   };
   input(false,false);
   input(false,true,b.y);

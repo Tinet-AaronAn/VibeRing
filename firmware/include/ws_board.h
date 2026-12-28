@@ -15,13 +15,18 @@ public:
 
 struct Input {
   int x = 0, y = 0;
-  bool touched = false, boot = false, power = false, cancel = false;
+  // boot: debounced GPIO0 level. pwr: debounced GPIO3 (SYS_OUT) level,
+  // high while the PMU power key is held.
+  bool touched = false, boot = false, pwr = false, cancel = false;
 };
 
 bool beginBoard();
 Input sample(uint32_t now);
 int batteryPercent(bool& charging);
 bool powerOff();
+// PMU hardware long-press power-off time (register 0x27 OFFLEVEL), or 0
+// when the PMU was not read. Firmware only reads it; the value is kept.
+uint32_t powerOffLevelMs();
 bool hasTouch();
 bool hasPower();
 bool hasDisplay();

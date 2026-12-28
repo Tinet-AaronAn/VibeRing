@@ -23,9 +23,18 @@ int main() {
   boot.update(3200, false);
   assert(!boot.update(3220, false));
 
+  // PWR is the active-high mirror on GPIO3: same debounce and arming.
+  ws::PowerButton pwr;
+  assert(!pwr.update(1000, true) && !pwr.update(3000, true));
+  assert(!pwr.update(3100, false) && !pwr.update(3120, false));
+  assert(!pwr.update(3140, true) && pwr.update(3160, true));
+  assert(pwr.update(3200, true));
+  assert(pwr.update(3220, false));  // Release inside the debounce window.
+  assert(!pwr.update(3240, false));
+
   settings::Keys keys;
   using settings::Event;
-  // BOOT is the detail page's B input after debounce. Trigger once at 800 ms.
+  // PWR is the detail page's B input after debounce. Trigger once at 800 ms.
   settings::Keys record;
   record.poll(0, false, false, false, false, false);
   for (int elapsed = 0; elapsed <= 1000; elapsed += 10) {
@@ -132,7 +141,7 @@ int main() {
   reader.update(ms+=20, true, true, 0, 90, true);
   assert(!reader.moving() && reader.pixel() == 0);
 
-  // BOOT checks on a short click. An offer requires a new uninterrupted hold.
+  // PWR checks on a short click. An offer requires a new uninterrupted hold.
   auto update = [&](bool down, bool offer) {
     return keys.poll(ms+=100, false, down, false, false, menu.onUpdate() && offer);
   };

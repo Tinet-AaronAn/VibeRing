@@ -363,7 +363,11 @@ void start(const String& selectedTask, const String& selectedTurn, bool forAnswe
   answering = forAnswer;
   maxSeconds = answering ? 30 : seconds;
   automatic = !answering && autoSend;
+#ifdef VIBERING_WS175C
+  latched = toggle;  // Answer recordings latch too: PWR is toggle-only.
+#else
   latched = !answering && toggle;
+#endif
   stopRequested = false;
   task = selectedTask;
   turn = selectedTurn;
@@ -525,7 +529,7 @@ void draw(dial::Face& face, const char* title) {
       face.text(lines[offset+i].c_str(), 0, (2*i-visible+1)*16, white, 302);
     face.scrollbar(offset, count, 0, muted);
 #ifdef VIBERING_WS175C
-    if (atEnd()) face.text("长按 BOOT 发送", 0, 99, cyan, 240);
+    if (atEnd()) face.text("长按 PWR 发送", 0, 99, cyan, 240);
     else face.text("上下滑动，读到底再发送", 0, 99, muted, 292, 17);
     drawCancel(face);
 #else
@@ -543,7 +547,7 @@ void draw(dial::Face& face, const char* title) {
     face.text(title, 0, -146, cyan, 206);
     face.text(message ? message : "上传超时", 0, -50, orange, 280, 38);
 #ifdef VIBERING_WS175C
-    face.text("长按 BOOT 重试上传", 0, 4, cyan, 260);
+    face.text("长按 PWR 重试上传", 0, 4, cyan, 260);
     drawCancel(face);
 #else
     face.text("长按 B 重试上传", 0, 4, cyan, 260);
@@ -558,7 +562,7 @@ void draw(dial::Face& face, const char* title) {
     snprintf(timer, sizeof(timer), "%u / %u 秒", unsigned(voice::samples()/voice::sampleRate), unsigned(maxSeconds));
     face.text(timer, 0, 4, white, 220);
 #ifdef VIBERING_WS175C
-    face.text(latched ? "短按 BOOT 结束" : "松开 BOOT 结束", 0, 58, white, 252);
+    face.text(latched ? "短按 PWR 结束" : "松开 PWR 结束", 0, 58, white, 252);
     face.text(answering ? "松开后查看草稿" : automatic ? "转写后自动发送" : "转写后确认发送",
               0, 96, muted, 252, 17);
 #else

@@ -199,7 +199,7 @@ void Face::connectionPage(connection::Status status, int focus, bool configured,
   const char* hint = !configured ? "请先完成 USB 初始化" :
                      pairing ? "选择添加设备，输入上方短码" :
 #ifdef VIBERING_WS175C
-                     confirming ? "长按 BOOT 解绑，右滑取消" :
+                     confirming ? "长按 PWR 解绑，右滑取消" :
 #else
                      confirming ? "按住 B 0.8 秒解绑，A 取消" :
 #endif
@@ -256,8 +256,8 @@ void Face::approvalPage(int index, const approval::Review& review, const std::st
   }
   for (int i = 0; i < 2; ++i) choice(approvalOptions[i], labels[i].c_str(), pick == i);
 #ifdef VIBERING_WS175C
-  const char* hint = !review.atEnd() ? "上滑或按 BOOT 翻页" :
-                     pick < 0 ? "点按选择" : "长按 BOOT 0.8 秒确认";
+  const char* hint = !review.atEnd() ? "上滑或按 PWR 翻页" :
+                     pick < 0 ? "点按选择" : "长按 PWR 0.8 秒确认";
 #else
   const char* hint = !review.atEnd() ? "上滑或按 B 翻页" :
                      pick < 0 ? "点选或按 A 选择" : "按住 B 0.8 秒确认";

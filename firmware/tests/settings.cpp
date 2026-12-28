@@ -376,6 +376,22 @@ int main() {
         assert(power.poll(base+duration+25, true, false, false) == expected);
         assert(!power.poll(base+duration+50, true, false, false));
     }
+    // A widened window (Waveshare PMU OFFLEVEL) delays only the cancel:
+    // release inside it still shuts down, holding past it cancels.
+    {
+        settings::PowerKey power;
+        power.setWindow(6000);
+        assert(!power.poll(0, true, false, false));
+        for (int t = 25; t <= 5000; t += 25)
+            assert(!power.poll(t, true, true, false));
+        assert(power.poll(5025, true, false, false));
+        settings::PowerKey late;
+        late.setWindow(6000);
+        assert(!late.poll(0, true, false, false));
+        for (int t = 25; t <= 6100; t += 25)
+            assert(!late.poll(t, true, true, false));
+        assert(!late.poll(6125, true, false, false));
+    }
     // Boot press, wake gesture, invalid sample, another input, or an
     // unobserved gap must all require a fresh press before shutdown.
     for (int mode = 0; mode < 5; ++mode) {

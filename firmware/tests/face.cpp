@@ -209,7 +209,7 @@ int main(int argc, char** argv) {
       assert(pixel(0, sign*hubRadius) == cyan && !pixel(0, sign*(hubRadius+1)));
     }
     const char* names[] = {"安装更新", "闲置降亮", "最长时长", "链路", "唤醒照片", "关机"};
-    const char* values[] = {"长按 BOOT 安装", "30 秒", "5 分钟", "工作台访问受限", "开", "长按 BOOT"};
+    const char* values[] = {"长按 PWR 安装", "30 秒", "5 分钟", "工作台访问受限", "开", "长按 PWR"};
     for (int offset : {-22, 0, 37, 81, 124, 243, 264}) {
       frame.fillScreen(0);
       face.beginMenuRows(6, offset);

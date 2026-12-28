@@ -27,7 +27,7 @@ M5Stack StopWatch（16 MB）与 Waveshare ESP32-S3-Touch-AMOLED-1.75C（32 MB）
 - `zenava_auth.cpp`、`zenava_auth_logic.h`、`zenava_ca.h`：固定开发主机和 CA，校时后验证证书链、主机名和期限。设备码与访问凭据不进入显示、日志、USB 或 URL。开机先恢复刷新令牌，联网校时后换取新的访问令牌。
 - `zenava_storage.h`：普通板以管理密钥（USB 写入或本机生成）为密钥材料，使用 HMAC-SHA256 和独立用途标签、出厂 MAC 派生 AES-256-GCM 密钥。每次轮换使用新的 96 位随机数，以部署主机名为附加认证数据，整条记录写入 `watch-net/zenava-v1`。格式独立于固件版本。管理密钥也在 Flash 中，不能抵御整片读取。已同时开启 Flash 和 NVS 加密的设备沿用 `zenava-dev-v1/refresh`。
 - `board_identity.h`：编译期确定 `boardId`，用于 USB 状态、OAuth device 请求头、WSS `hello` 和 OTA 路径。字段约定见[授权与连接](harness-integration-spec.md#授权与连接)。
-- `ota.cpp`、`ota_logic.h`、`ota_target.h`：开机自动检查和安装，手动安装需长按 B（微雪为 BOOT）确认。按板型和版本核对同源路径、镜像标记、大小和 SHA-256，流式写入非活动应用分区，不修改 NVS。更新服务返回 401/403 不触发 Zenava 解绑。
+- `ota.cpp`、`ota_logic.h`、`ota_target.h`：开机自动检查和安装，手动安装需长按 B（微雪为 PWR）确认。按板型和版本核对同源路径、镜像标记、大小和 SHA-256，流式写入非活动应用分区，不修改 NVS。更新服务返回 401/403 不触发 Zenava 解绑。
 - `ws_board.cpp`、`ws_display.cpp`、`ws_audio.cpp`：微雪独立的供电、触控、显示和音频适配。2.3.x 及更早版本需[用 USB 迁移一次](../firmware/waveshare-175c.md)，以后走微雪独立 OTA。OTA 后严禁假定活动槽仍为 `app0`。
 - `zenava_socket.cpp`、`companion_wire.h`：WSS Upgrade 校验、客户端掩码、下行分片和控制帧。上行文本最多 32 KiB，二进制仅限 640 字节的录音帧。下行按完整消息限制在 192 KiB。
 - `companion.h`、`main.cpp`、`retention.h`：实时任务和只读预览分开。按会话 `id` 维持选择，写入同时校验 `turn` 和请求标识。断线或请求替换时清除旧的交互状态，权限变化时清除预览。

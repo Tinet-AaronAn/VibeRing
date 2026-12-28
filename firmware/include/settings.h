@@ -82,9 +82,12 @@ constexpr uint8_t powerConfig(uint8_t config) { return config | 0x19; }
 class PowerKey {
     enum State { WaitRelease, Idle, Holding, Armed };
     State state = WaitRelease;
-    uint32_t last = 0, since = 0;
+    uint32_t last = 0, since = 0, windowMs = 4000;
 public:
     static constexpr uint32_t holdMs = 2000;
+    // Release-to-shutdown deadline. M5PM1 cancels at 4 s; the Waveshare
+    // PMU cuts power at its OFFLEVEL instead, so its caller widens this.
+    void setWindow(uint32_t ms) { windowMs = ms; }
     bool armed() const { return state == Armed; }
     bool holding() const { return state == Holding || armed(); }
     uint32_t duration(uint32_t now) const { return holding() ? now - since : 0; }
@@ -96,14 +99,14 @@ public:
         if (!valid) return false;
         if (!pressed) {
             // A late release sample alone must never arm shutdown.
-            const bool shutdown = armed() && duration(now) < 4000;
+            const bool shutdown = armed() && duration(now) < windowMs;
             state = Idle;
             return shutdown;
         }
         if (state == Idle) {
             state = Holding;
             since = now;
-        } else if (holding() && duration(now) >= 4000) {
+        } else if (holding() && duration(now) >= windowMs) {
             cancel();
         } else if (state == Holding && duration(now) >= holdMs) {
             state = Armed;
@@ -380,6 +383,7 @@ struct Menu {
 #ifdef VIBERING_WS175C
         if (section == Alerts) return 3;  // Sound, volume, preview.
         if (section == Diagnostics) return shutdownRow+1;
+        if (section == Voice) return 2;  // Duration, sending. Recording is toggle-only.
 #endif
         if (section == Display) return 5;
         if (section == Voice) return 3;

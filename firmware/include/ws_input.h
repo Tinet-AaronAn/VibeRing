@@ -36,4 +36,23 @@ public:
     return pressed;
   }
 };
+
+// PWR reaches the ESP32-S3 as SYS_OUT on GPIO3, high while pressed. Same
+// 15 ms debounce and release-first arming as BOOT, opposite polarity.
+class PowerButton {
+  bool last = false, pressed = false, armed = false;
+  uint32_t changed = 0;
+public:
+  bool update(uint32_t now, bool high) {
+    if (last != high) {
+      changed = now;
+      last = high;
+    }
+    if (now - changed >= 15) {
+      if (!high) armed = true;
+      pressed = armed && high;
+    }
+    return pressed;
+  }
+};
 }  // namespace ws

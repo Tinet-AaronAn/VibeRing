@@ -376,7 +376,7 @@ void input(settings::Event event, int x, int y, uint32_t) {
         page = Page::Delete;
         focus = 0;
     } else if (page == Page::Delete) {
-        // Only a new, uninterrupted B/BOOT hold can commit a deletion.
+        // Only a new, uninterrupted B/PWR hold can commit a deletion.
         if (a) focus = 1 - focus;
         else if (event == Event::Confirm && confirmingDelete()) manage(true);
         else if (tap && deletePrompt.contains(x,y)) sound::play(Cue::Blocked);
@@ -414,7 +414,7 @@ void draw(dial::Face& face) {
         networkName(face, target, -104, 310);
         face.text("删除后需重新输入密码", 0, -42, white, 310);
 #ifdef VIBERING_WS175C
-        face.text("长按 BOOT 确认删除", 0, deletePrompt.y, red, 280);
+        face.text("长按 PWR 确认删除", 0, deletePrompt.y, red, 280);
         face.text("右滑取消", 0, 125, muted, 240, 17);
 #else
         face.text("长按 B 确认删除", 0, deletePrompt.y, confirmingDelete() ? red : muted, 280);

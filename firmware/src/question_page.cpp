@@ -42,12 +42,14 @@ void Face::questionPage(int slot, const questions::Items& items, const questions
   if (page == Page::Voice) {
     text("语音回答", 0, -87, white, 236);
 #ifdef VIBERING_WS175C
-    text(voice ? "按住 BOOT 说话" : "暂不可录音", 0, -25, voice ? cyan : orange, 298);
+    text(voice ? "长按 PWR 0.8 秒录音" : "暂不可录音", 0, -25, voice ? cyan : orange, 298);
+    text(f.warning ? f.warning : voice ? "短按 PWR 结束，核对后再提交" : "请核对语音权限或选择其他方式",
+         0, 23, muted, 300, 17);
 #else
     text(voice ? "按住 B 说话" : "暂不可录音", 0, -25, voice ? cyan : orange, 298);
-#endif
     text(f.warning ? f.warning : voice ? "松开查看文字，不会直接发送" : "请核对语音权限或选择其他方式",
          0, 23, muted, 300, 17);
+#endif
     text("右滑返回", 0, 86, muted, 200, 17);
     return;
   }
@@ -78,7 +80,7 @@ void Face::questionPage(int slot, const questions::Items& items, const questions
     }
     const bool final = review && end && f.last(items);
 #ifdef VIBERING_WS175C
-    const char* confirm = "长按 BOOT";
+    const char* confirm = "长按 PWR";
 #else
     const char* confirm = "按住 B";
 #endif
@@ -91,7 +93,7 @@ void Face::questionPage(int slot, const questions::Items& items, const questions
       box(readerAction(1), 0x3121, orange);
       text(next, readerAction(1).x, readerAction(1).y, orange, 110, 17);
 #ifdef VIBERING_WS175C
-      snprintf(meta, sizeof(meta), "长按 BOOT 提交 %d 题", int(items.size()));
+      snprintf(meta, sizeof(meta), "长按 PWR 提交 %d 题", int(items.size()));
 #else
       snprintf(meta, sizeof(meta), "长按 B 提交 %d 题", int(items.size()));
 #endif
@@ -176,7 +178,7 @@ void Face::questionPage(int slot, const questions::Items& items, const questions
            f.focus == count+1, answer.filled());
   }
 #ifdef VIBERING_WS175C
-  const char* hint = f.canSubmit(items) ? "长按 BOOT 确认" : size > 3 ? "上下滑动翻页" : "右滑返回";
+  const char* hint = f.canSubmit(items) ? "长按 PWR 确认" : size > 3 ? "上下滑动翻页" : "右滑返回";
 #else
   const char* hint = f.canSubmit(items) ? "长按 B 确认" : fast ? "A 切换 · 右滑返回" : "A 切换  B 选择";
 #endif

@@ -15,6 +15,8 @@ SemaphoreHandle_t bus;
 bool powerReady, touchReady, displayReady;
 volatile bool interruptPending;
 BootButton button;
+PowerButton pwrButton;
+uint32_t powerOffMs;
 
 void IRAM_ATTR onTouch() { interruptPending = true; }
 
@@ -62,6 +64,7 @@ bool beginBoard() {
   bus = xSemaphoreCreateRecursiveMutex();
   if (!bus) return false;
   pinMode(0, INPUT_PULLUP);
+  pinMode(3, INPUT);  // SYS_OUT: PWR key state, high while pressed.
   pinMode(46, OUTPUT);
   digitalWrite(46, LOW);
   pinMode(touchInt, INPUT_PULLUP);
@@ -80,6 +83,14 @@ bool beginBoard() {
     setBits(0x30, 1);
     setBits(0x41, shortPress);
     clearShortPress();
+    // OFFLEVEL (0x27 bits[3:2]) is the PMU's own long-press power-off
+    // time. Read-only here: the firmware shutdown window must fit inside
+    // it, and the hardware cut-off stays as the last-resort shutdown.
+    uint8_t level;
+    if (readRegister(0x27, level)) {
+      static constexpr uint32_t offMs[] = {4000, 6000, 8000, 10000};
+      powerOffMs = offMs[(level >> 2) & 3];
+    }
   }
   displayReady = beginDisplay();
   delay(100);
@@ -97,9 +108,10 @@ bool beginBoard() {
 
 Input sample(uint32_t now) {
   static Input state;
-  static uint32_t lastTouch, lastPower;
-  state.cancel = state.power = false;
+  static uint32_t lastTouch;
+  state.cancel = false;
   state.boot = button.update(now, digitalRead(0) == LOW);
+  state.pwr = pwrButton.update(now, digitalRead(3) == HIGH);
   // INT pulses on reports; its level alone is not a reliable held state.
   if (touchReady && (interruptPending || digitalRead(touchInt) == LOW)) {
     interruptPending = false;
@@ -110,12 +122,6 @@ Input sample(uint32_t now) {
   } else if (state.touched && now - lastTouch > 1200) {
     state.cancel = true;
     state.touched = false;
-  }
-  if (powerReady && now - lastPower >= 60) {
-    lastPower = now;
-    BusLock lock;
-    uint8_t irq;
-    if (readRegister(0x49, irq) && (irq & shortPress)) state.power = clearShortPress();
   }
   return state;
 }
@@ -135,6 +141,7 @@ bool powerOff() {
   BusLock lock;
   return powerReady && setBits(0x10, 1);
 }
+uint32_t powerOffLevelMs() { return powerReady ? powerOffMs : 0; }
 bool hasTouch() { return touchReady; }
 bool hasPower() { return powerReady; }
 bool hasDisplay() { return displayReady; }
