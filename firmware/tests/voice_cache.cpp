@@ -92,8 +92,11 @@ bool transportAudio(const uint8_t* bytes, size_t n) {
 }  // namespace
 
 namespace private_cache {
+uint32_t epoch = 0;
+uint32_t generation() { return epoch; }
 bool ready() { return enabled; }
-bool save(Kind k, uint32_t slot, const void* data, size_t len, uint32_t ttl) {
+bool save(Kind k, uint32_t slot, const void* data, size_t len, uint32_t ttl, uint32_t g) {
+  if (g != epoch) return false;
   assert(k == Kind::Voice && slot < 64 && len <= 65000 && ttl && ttl <= 900);
   assert(!voice::recording());
   if (!clockOk || int(slot) == failSlot) return false;
@@ -109,7 +112,8 @@ size_t load(Kind k, uint32_t slot, void* data, size_t cap) {
   memcpy(data, b.data(), b.size());
   return b.size();
 }
-bool remove(Kind k, uint32_t slot) {
+bool remove(Kind k, uint32_t slot, uint32_t g) {
+  if (g != epoch) return false;
   assert(k == Kind::Voice && slot < 64);
   flash[slot].clear();
   return true;
@@ -451,6 +455,26 @@ int main() {
   clearCache(); // Binding changed before the final slot.
   tick();
   assert(writes.size() == 1 && flash[0].empty());
+  clearAll();
+
+  // The auth task may rotate the epoch before the UI notices.
+  openMic();
+  record(201, false);
+  disconnect();
+  tick(1);
+  ++private_cache::epoch;
+  flash[1].clear();
+  tick();
+  assert(writes.size() == 1 && flash[0].empty() && allocations.empty());
+  clearAll();
+  interrupted();
+  start("a", "t");
+  assert(retrying());
+  ++private_cache::epoch;
+  flash[0].clear();
+  flash[1].clear();
+  tick();
+  assert(!active() && allocations.empty());
   clearAll();
 
   for (size_t n : {6301, 15000}) {

@@ -6,6 +6,7 @@
 #include <esp_mac.h>
 #include <esp_system.h>
 #include <nvs.h>
+#include <atomic>
 #include <mutex>
 #include <memory>
 #include <time.h>
@@ -13,6 +14,9 @@
 namespace private_cache {
 namespace {
 std::mutex lock;
+// Auth runs on the network task. Invalidate in-flight work without touching
+// the loop-owned recorder from that task. Flash mutations recheck under lock.
+std::atomic<uint32_t> revision{0};
 Key key;
 Binding epoch{};
 nvs_handle_t nvs;
@@ -52,9 +56,12 @@ Buffer scratch(size_t n) {
 }
 }  // namespace
 
+uint32_t generation() { return revision.load(); }
+
 void identity(const char* secret) {
     if (!wsstore::available()) return;
     std::lock_guard<std::mutex> guard(lock);
+    ++revision;
     if (initialized) nvs_close(nvs);
     initialized = haveEpoch = false;
     mbedtls_platform_zeroize(&epoch, sizeof(epoch));
@@ -76,6 +83,7 @@ bool ready() {
 
 void clear() {
     std::lock_guard<std::mutex> guard(lock);
+    ++revision;
     if (!initialized) return;
     const auto rc = nvs_erase_key(nvs, epochName);
     blocked = (rc != ESP_OK && rc != ESP_ERR_NVS_NOT_FOUND) || nvs_commit(nvs) != ESP_OK;
@@ -83,16 +91,17 @@ void clear() {
     mbedtls_platform_zeroize(&epoch, sizeof(epoch));
 }
 
-bool remove(Kind kind, uint32_t slot) {
+bool remove(Kind kind, uint32_t slot, uint32_t expected) {
     std::lock_guard<std::mutex> guard(lock);
-    return initialized && slot < slots(kind) && invalidate(kind, slot);
+    return expected == generation() && initialized && slot < slots(kind) && invalidate(kind, slot);
 }
 
-bool save(Kind kind, uint32_t slot, const void* data, size_t len, uint32_t ttl) {
+bool save(Kind kind, uint32_t slot, const void* data, size_t len, uint32_t ttl, uint32_t expected) {
     const uint32_t now = clockSeconds();
     if (!now || !data || !len || len > maxPayload || slot >= slots(kind) || !ttl || ttl > maxTtl) return false;
     std::lock_guard<std::mutex> guard(lock);
-    if (!initialized || blocked || !zenava::mayDisplay() || !ensureEpoch()) return false;
+    if (expected != generation() || !initialized || blocked || !zenava::mayDisplay() || !ensureEpoch())
+        return false;
     auto buffer = scratch(len);
     Header h{magic, uint32_t(kind), slot, uint32_t(len), now, ttl, epoch.id, {}, {}};
     esp_fill_random(h.nonce, sizeof(h.nonce));

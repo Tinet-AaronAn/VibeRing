@@ -405,11 +405,17 @@ void leaveSession() {
 }
 
 #ifdef VIBERING_VOICE_CACHE
-void tickCache() { voice_cache::tick(); }
-bool syncCache(const companion::Projection& session) { return voice_cache::reconcile(session); }
 void clearCache() {
   if (attached) reset();
   else voice_cache::discard();
+}
+void tickCache() {
+  if (attached && voice_cache::scopeChanged()) reset();
+  voice_cache::tick();
+}
+bool syncCache(const companion::Projection& session) {
+  if (attached && voice_cache::scopeChanged()) reset();
+  return voice_cache::reconcile(session);
 }
 #endif
 

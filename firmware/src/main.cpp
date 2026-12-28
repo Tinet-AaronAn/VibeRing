@@ -295,6 +295,7 @@ void abbreviate(char (&name)[40], const std::string& title) {
 #ifdef VIBERING_WS175C
 void clearPrivateHistory() {
   // Cancel first: a queued write must never recreate data under a new key.
+  dictation::clearCache();
   history_cache::reset();
   private_cache::clear();  // Shared epoch also invalidates all cached audio.
   cachedSlots = 0;
@@ -382,7 +383,6 @@ void serviceHistory(uint32_t now) {
   if (result == history_cache::Result::WrongScope) {
     // A newer welcome won the race with the scan. Only its live data is
     // in the deck, so discard the old epoch without dropping that session.
-    dictation::clearCache();
     clearPrivateHistory();
     saveHome();
   } else if (result == history_cache::Result::Restored) {

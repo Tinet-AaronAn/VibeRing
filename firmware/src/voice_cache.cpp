@@ -37,7 +37,7 @@ enum State { Empty, Capturing, Saving, Local, Stored, Reading, Loaded };
 State state = Empty;
 Manifest meta{};
 Block* blocks[blockCount]{};
-uint32_t sealedAt;
+uint32_t sealedAt, generation;
 size_t written, loaded, eraseThrough;
 bool detached, invalidateHeader;
 
@@ -76,6 +76,7 @@ bool readManifest(Manifest& m) {
 
 void discover() {
   if (state != Empty || invalidateHeader) return;
+  if (!eraseThrough) generation = private_cache::generation();
   Manifest m{};
   if (readManifest(m)) {
     meta = m;
@@ -105,7 +106,10 @@ bool expired() {
 }
 }  // namespace
 
+bool scopeChanged() { return generation != private_cache::generation(); }
+
 Source open(const Target& target, uint16_t seconds) {
+  if (scopeChanged()) discard();
   if (!private_cache::ready()) return Source::Disabled;
   discover();
   if ((state == Stored || state == Saving) && !expired() &&
@@ -117,6 +121,7 @@ Source open(const Target& target, uint16_t seconds) {
   discard();
   // The question's request and item IDs are required in addition to task/turn.
   if (target.answer && (!target.request[0] || !target.question[0])) return Source::Disabled;
+  if (!eraseThrough && !invalidateHeader) generation = private_cache::generation();
   meta.version = format;
   for (auto& word : meta.clip) word = esp_random();
   meta.target = target;
@@ -146,6 +151,7 @@ bool append(size_t count) {
 }
 
 bool seal(bool interrupted) {
+  if (scopeChanged()) return false;
   if (state != Capturing) return state != Empty;
   const auto n = voice::samples();
   if (!voice::ready() || voice::failedCapture() || !n || n % voice::frameSamples ||
@@ -160,13 +166,14 @@ bool seal(bool interrupted) {
 }
 
 bool valid() {
-  if (expired() || !private_cache::ready()) return false;
+  if (scopeChanged() || expired() || !private_cache::ready()) return false;
   if (state == Local) return true;  // Same connection only; never survives detach().
   Manifest m{};
   return stored() && readManifest(m) && !memcmp(&m, &meta, sizeof(m));
 }
 
 Read prepare() {
+  if (scopeChanged()) return Read::Failed;
   if (state == Loaded || state == Local) return Read::Done;
   if (state != Stored && state != Reading) return Read::Failed;
   state = Reading;
@@ -179,7 +186,7 @@ Read prepare() {
 }
 
 bool readFrame(size_t index, uint8_t (&out)[voice::frameBytes]) {
-  if ((state != Loaded && state != Local) || index >= meta.count) return false;
+  if (scopeChanged() || (state != Loaded && state != Local) || index >= meta.count) return false;
   memcpy(out, blocks[index / perBlock]->pcm[index % perBlock], sizeof(out));
   return true;
 }
@@ -187,8 +194,13 @@ bool readFrame(size_t index, uint8_t (&out)[voice::frameBytes]) {
 void discard() {
   // Invalidate the commit record synchronously; reclaim ciphertext headers
   // incrementally. Never erase a slot after it has been reused.
-  if (stored() || (state == Empty && private_cache::ready()))
-    invalidateHeader = !private_cache::remove(kind, 0);
+  if (scopeChanged()) {
+    // The old epoch is already gone; never touch slots of the new one.
+    written = eraseThrough = 0;
+    invalidateHeader = false;
+    generation = private_cache::generation();
+  } else if (stored() || (state == Empty && private_cache::ready()))
+    invalidateHeader = !private_cache::remove(kind, 0, generation);
   if (written > eraseThrough) eraseThrough = written;
   written = 0;
   wipe();
@@ -206,10 +218,10 @@ void detach() {
 }
 
 void tick() {
-  if (expired()) discard();
+  if (scopeChanged() || expired()) discard();
   if (state == Capturing || state == Loaded || state == Reading || voice::recording()) return;
   if (invalidateHeader) {
-    invalidateHeader = !private_cache::remove(kind, 0);
+    invalidateHeader = !private_cache::remove(kind, 0, generation);
     return;
   }
   if (state == Saving) {
@@ -219,23 +231,25 @@ void tick() {
     if (age >= ttlSeconds) return discard();
     const uint32_t ttl = ttlSeconds - age;
     if (written < blockTotal()) {
-      if (private_cache::save(kind, written + 1, blocks[written], bytes(written), ttl)) {
+      if (private_cache::save(kind, written + 1, blocks[written], bytes(written), ttl, generation)) {
         ++written;
         return;
       }
-    } else if (private_cache::save(kind, 0, &meta, sizeof(meta), ttl)) {
+    } else if (private_cache::save(kind, 0, &meta, sizeof(meta), ttl, generation)) {
       wipe();
       state = Stored;
       return;
     }
+    if (scopeChanged()) return discard();
     state = Local;
     if (detached) discard();
   } else if (eraseThrough > written) {
-    if (private_cache::remove(kind, eraseThrough)) --eraseThrough;
+    if (private_cache::remove(kind, eraseThrough, generation)) --eraseThrough;
   } else eraseThrough = 0;
 }
 
 bool reconcile(const companion::Projection& session) {
+  if (scopeChanged()) discard();
   if (!session.synced || !private_cache::ready()) return false;
   discover();
   if (state == Empty) return false;

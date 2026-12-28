@@ -27,6 +27,7 @@ bool append(size_t count);   // Copy published frames before releasing ring slot
 bool seal(bool interrupted); // Freeze only a complete prefix of a stopped mic.
 bool saving();
 bool stored();
+bool scopeChanged();
 bool valid();
 enum class Read { More, Done, Failed };
 Read prepare();              // Verify all blocks before starting a new WS stream.

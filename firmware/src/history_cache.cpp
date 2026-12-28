@@ -9,6 +9,8 @@ namespace history_cache {
 namespace {
 enum class Job { Start, Loading, Loaded, Idle, Writing, Saved, Failed };
 std::atomic<Job> job{Job::Start};
+uint32_t jobGeneration = 0;
+bool tracked = false;
 std::mutex io;
 TaskHandle_t worker = nullptr;
 Snapshot *last = nullptr, *work = nullptr;
@@ -36,7 +38,7 @@ void run(void*) {
       std::lock_guard<std::mutex> guard(io);
       if (job != Job::Writing) continue;
       job = private_cache::save(kind, work->slot(), work, work->size(),
-                                retention::previewLifetime) ? Job::Saved : Job::Failed;
+                                retention::previewLifetime, jobGeneration) ? Job::Saved : Job::Failed;
     }
   }
 }
@@ -60,6 +62,7 @@ bool start(uint32_t now) {
 void reset() {
   std::lock_guard<std::mutex> guard(io);
   job = Job::Idle;
+  tracked = false;  // The caller rotates the epoch right after this.
   if (last) memset(last, 0, sizeof(*last));
   if (work) memset(work, 0, sizeof(*work));
   schedule = {};
@@ -75,10 +78,14 @@ Result poll(retention::Deck& deck, const companion::Caps& caps, int open,
             uint32_t now, uint32_t wall, bool canWrite, bool shutdown,
             uint8_t& cached, int& resume) {
   if (wall < retention::firstClock || !start(now)) return Result::None;
+  const auto generation = private_cache::generation();
   if (reading != open) {
     reading = open;
     changed(now);
   }
+  if (tracked && jobGeneration != generation) return Result::WrongScope;
+  jobGeneration = generation;
+  tracked = true;
   switch (job.load()) {
     case Job::Start:
       job = Job::Loading;
