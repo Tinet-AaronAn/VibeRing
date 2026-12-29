@@ -80,8 +80,8 @@ inline Box readerAction(int i, int count = 2) {
   return count == 3 ? Box{(i-1)*102, 74, 96, 56, 26} : Box{i ? 77 : -77, 74, 146, 60, 28};
 }
 constexpr Box answerText = {0, -35, 300, 140, 24};
-// Three compact actions under the draft reader (use, rerecord, cancel).
-inline Box draftAction(int i) { return {(i-1)*66, 138, 60, 32, 16}; }
+// Three actions under the draft reader (use, rerecord, cancel).
+inline Box draftAction(int i) { return {(i-1)*74, 140, 66, 36, 16}; }
 
 // Width available to the label/description inside a centered option card.
 inline int questionTextAvail(int boxWidth) {

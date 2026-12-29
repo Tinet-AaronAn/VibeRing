@@ -199,8 +199,13 @@ bool ready() {
 }
 bool canSubmit() {
   if (!ready() || dictation::active()) return false;
-  return current().card.approval ? review.choosing && pick >= 0 && pick < 2 :
-         form.canSubmit(current().card.items);
+  if (current().card.approval) return review.choosing && pick >= 0 && pick < 2;
+  if (!form.canSubmit(current().card.items)) return false;
+#ifdef VIBERING_WS175C
+  return form.submitFocus(current().card.items);
+#else
+  return true;
+#endif
 }
 bool voiceAnswer() { return ready() && form.active() && form.page == questions::Page::Voice; }
 bool voiceAvailable() { return session.caps.prompt && session.caps.pcm && !form.voiceDenied; }
@@ -982,7 +987,7 @@ void drawSystem() {
 #ifdef VIBERING_WS175C
   else {
     String info = wsstore::available() ? "32 MiB  v" VIBERING_VERSION : "16 MiB  v" VIBERING_VERSION;
-    if (menu.onUpdate()) info += "  PWR 检查";
+    if (menu.onUpdate()) info += "  点按检查";
     face.text(info.c_str(), 0, -107, muted, 316, 17);
   }
 #else
@@ -1033,7 +1038,7 @@ const char* dailyMessage() {
   if (yesterday.state == daily::State::Denied) return "统计不可用，请核对授权";
   if (yesterday.state == daily::State::NotReady) return "昨日数据尚未就绪";
   if (yesterday.state == daily::State::Failed)
-    return waveshare ? "获取失败，按 PWR 重试" : "获取失败，按 B 重试";
+    return waveshare ? "获取失败，点按重试" : "获取失败，按 B 重试";
   return "正在获取昨日统计";
 }
 
@@ -1068,7 +1073,7 @@ void drawMenu() {
   else if (menu.section == settings::Voice && values[ToggleRecord])
     label("按 B 0.8 秒启动，短按结束", 0, -107, muted);
   else if (menu.onPreview()) label(waveshare ? "长按 PWR 切换消息范围" : "B 试听  长按 B 切换消息范围", 0, -107, muted);
-  else label(waveshare ? "点按修改" : "A 切换  B 修改", 0, -107, muted);
+  else label(waveshare ? "PWR 切换 · 点按修改" : "A 切换  B 修改", 0, -107, muted);
   face.beginMenuRows(menu.rows(), menu.list.pixel());
   for (int i = 0; i < menu.rows(); ++i) {
     const auto row = dial::menuRow(i, menu.list.pixel());
@@ -1131,6 +1136,9 @@ void render(uint32_t now) {
   if (!dirty && detail && !menu.open && keys.idle() &&
       now-lastFrame >= 45 && marqueeActive())
     dirty = true;
+  static bool hadPowerPrompt = false;
+  if (hadPowerPrompt && !powerPrompt) dirty = true;  // Restore the page under a cancelled ring.
+  hadPowerPrompt = powerPrompt;
   if (powerPrompt && !shuttingDown && now-lastFrame >= 50) dirty = true;
   if (menu.open && menu.section == settings::Connection && now-lastFrame >= 1000) dirty = true;
   if (menu.open && menu.section == settings::Diagnostics && now-lastFrame >= 250) dirty = true;
@@ -1322,6 +1330,8 @@ void activateRow() {
     else if (menu.row == settings::sleepRow) {
       menu = {};
       sleepDial();
+    } else if (menu.onShutdown()) {
+      menuError = "请长按 PWR 关机";
     }
 #endif
   } else if (menu.onPreview()) {
@@ -1371,9 +1381,10 @@ void menuInput(settings::Event event, int x, int y) {
       if (!dailyFromHome) return menu.back();
       menu = {};
       moveTo(indexOf(focus), false);
-    } else if (event == Event::ClickB &&
-               (yesterday.state == daily::State::Failed || yesterday.state == daily::State::NotReady))
-      yesterday.reset();
+    } else if ((event == Event::ClickB && !waveshare) || (event == Event::Tap && waveshare)) {
+      if (yesterday.state == daily::State::Failed || yesterday.state == daily::State::NotReady)
+        yesterday.reset();
+    }
     return;
   }
   if (wifi_panel::active()) return wifi_panel::input(event, x, y, millis());
@@ -1403,7 +1414,9 @@ void menuInput(settings::Event event, int x, int y) {
 #endif
   if (menu.onUpdate() && event == Event::Confirm) updateFirmware(true);
   else if (event == Event::ClickB) {
-    if (menu.inside) activateRow();
+    // Waveshare short PWR only moves. Tap enters a section or runs the row.
+    if (waveshare) menu.navigate(Event::ClickA);
+    else if (menu.inside) activateRow();
     else enterSection();
   } else if (event == Event::Tap) {
     if (!menu.inside) {
@@ -1434,7 +1447,7 @@ void menuAction(settings::Event event, int x, int y) {
     sound::play(Cue::Back);
   else if ((!old.inside && menu.inside) || wifi_panel::active() || revokeConfirm)
     sound::play(Cue::Enter);
-  else if (event == Event::ClickA)
+  else if (event == Event::ClickA || (waveshare && event == Event::ClickB && !menu.onDaily()))
     sound::play((menu.inside ? menu.row : menu.section) == 0 ? Cue::Wrap : Cue::Step);
   else if (old.inside && (event == Event::ClickB || event == Event::Tap)) {
     if (menu.section == settings::Alerts && (waveshare || menu.row != 0)) return; // preview or mute
@@ -1508,15 +1521,20 @@ void input(uint32_t now) {
   // release-to-shutdown path below then stays blocked for this press.
   static bool pwrClaimed = false;
   if (!b) pwrClaimed = false;
-  else if (keys.confirming() || keys.recordingHold() || dictation::active()) pwrClaimed = true;
+  else if (keys.confirming() || keys.recordingHold() || dictation::active() ||
+           dictation::directPending()) pwrClaimed = true;
+  const bool pwrWasHolding = powerKey.holding();
   const bool pwrWasArmed = powerKey.armed();
+  const bool allowPowerHold = settings::powerHoldAllowed(menu.open, detail, wakeSplash.showing(now));
   if (powerKey.poll(now, ws::hasPower(), b,
-                    pwrClaimed || screen.asleep || touched || receipt.pending() ||
-                    ota::status().installing())) {
+                    pwrClaimed || !allowPowerHold || screen.asleep || touched ||
+                    receipt.pending() || ota::status().installing() ||
+                    dictation::protectedInput() || dictation::directPending())) {
     shuttingDown = true;
     sound::farewell(now);
   }
   if (!pwrWasArmed && powerKey.armed()) sound::play(Cue::Power);
+  dirty |= pwrWasHolding != powerKey.holding() || pwrWasArmed != powerKey.armed();
   if (shuttingDown) return;
   // BOOT short-click sleeps from any screen. The press that woke the
   // panel must not sleep it again on release; long BOOT holds do nothing.
@@ -1643,13 +1661,16 @@ void input(uint32_t now) {
   Event event = dictation::protectedInput()
       ? dictation::gesture(keys, now, a, b, touched, touch.x-cx, touch.y-cy)
       : keys.poll(now, a, b, touched, !menu.open && (receipt.pending() || waitingPrompt),
-                  canSubmit() || revokeConfirm || systemConfirm || wifi_panel::confirmingDelete() || menu.onPreview(),
+                  canSubmit() || revokeConfirm || systemConfirm ||
+                  wifi_panel::confirmingDelete() || menu.onPreview(),
                   touch.x-cx, touch.y-cy,
                   (canDictate() || (voiceAnswer() && voiceAvailable())) && !dictation::active(),
                   !menu.open && !detail, menu.onPreview(),
                   // The 1.75C PWR key is toggle-only: a long hold would
-                  // otherwise run into the PMU hardware power-off.
-                  canDictate() && (waveshare || values[ToggleRecord]), choiceTap);
+                  // otherwise run into the PMU hardware power-off. Voice
+                  // answers use the same 0.8 s hold the page asks for.
+                  (canDictate() || (waveshare && voiceAnswer() && voiceAvailable())) &&
+                  (waveshare || values[ToggleRecord]), choiceTap);
   if (keys.confirming() || keys.chording() || keys.centerHold()) {
     const auto beat = sound::beat(previous, keys.progress());
     sound::play(beat);
@@ -1920,10 +1941,15 @@ void input(uint32_t now) {
       uiDoubleBuzz(now);
       return submit();
     }
-    if (event == Event::ClickB && form.page == questions::Page::Choices && waveshare) {
+    if (event == Event::ClickB && waveshare &&
+        (form.page == questions::Page::Choices || form.cyclesFocus())) {
       const int beforeFocus = form.focus;
-      form.stepSelection(current().card.items, now);
-      if (form.focus != beforeFocus) {
+      const bool beforeDiscard = form.discardSelected;
+      if (form.page == questions::Page::Choices)
+        form.stepSelection(current().card.items, now);
+      else
+        form.input(current().card.items, Event::ClickA, 0, 0, now);
+      if (form.focus != beforeFocus || form.discardSelected != beforeDiscard) {
         sound::play(Cue::Step);
         uiBuzz(now, 18);
       }

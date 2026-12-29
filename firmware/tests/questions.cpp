@@ -271,6 +271,60 @@ int main() {
            ws.canSubmit(choices));
     ws.stepSelection(choices, w);
     assert(ws.focus == 0 && ws.answers[0].mask == 1);
+    // Short PWR only moves. Skip waits for a tap, and a completed last
+    // question submits only while focus stays on the selected option.
+    while (ws.focus != ws.skipRow(choices[0])) ws.stepSelection(choices, w);
+    settle(ws, choices, w);
+    assert(ws.answers[0].mask == 16 && !ws.answers[0].skipped && !ws.submitFocus(choices));
+    assert(ws.input(choices, Event::Tap, dial::questionRow(0).x, dial::questionRow(0).y, w) ==
+           Effect::Changed && ws.answers[0].skipped);
+    ws.stepSelection(choices, w);
+    assert(ws.focus == 0 && ws.answers[0].mask == 1 && ws.submitFocus(choices));
+  }
+  {
+    Items multi{items[1]};
+    Form pick;
+    pick.open(multi, advance, "multi");
+    uint32_t w = 5000;
+    finishRead(pick, multi, w);
+    assert(pick.page == Page::Choices && multi[0].multi && pick.focus == 0 &&
+           pick.answers[0].mask == 0 && !pick.submitFocus(multi));
+    pick.stepSelection(multi, w);
+    settle(pick, multi, w);
+    assert(pick.focus == 1 && pick.answers[0].mask == 0);
+    assert(pick.input(multi, Event::Tap, dial::questionRow(0).x, dial::questionRow(0).y, w) ==
+           Effect::Changed && pick.answers[0].mask == 2 && pick.submitFocus(multi));
+    while (pick.focus != pick.skipRow(multi[0])) pick.stepSelection(multi, w);
+    settle(pick, multi, w);
+    assert(pick.answers[0].mask == 2 && !pick.submitFocus(multi));
+    assert(pick.input(multi, Event::Tap, dial::questionRow(0).x, dial::questionRow(0).y, w) ==
+           Effect::Changed && pick.answers[0].skipped);
+  }
+  {
+    Items onlyNote{items[2]};
+    Form note;
+    note.open(onlyNote, advance, "note-hold");
+    uint32_t w = 6000;
+    finishRead(note, onlyNote, w);
+    assert(note.focus == note.voiceRow(onlyNote[0]) && !note.submitFocus(onlyNote));
+    assert(note.input(onlyNote, Event::Tap, dial::questionRow(0).x, dial::questionRow(0).y, w) ==
+           Effect::Changed && note.page == Page::Voice);
+    note.transcribed(onlyNote, "北京时间", w);
+    assert(note.draftReady() && note.cyclesFocus() && note.focus == 0);
+    assert(note.input(onlyNote, Event::ClickA, 0, 0, w) == Effect::Changed && note.focus == 1);
+    assert(note.input(onlyNote, Event::Tap, dial::draftAction(1).x, dial::draftAction(1).y, w) ==
+           Effect::Changed && note.page == Page::Voice && note.draft.empty());
+    note.transcribed(onlyNote, "北京时间", w);
+    assert(note.input(onlyNote, Event::Tap, dial::draftAction(0).x, dial::draftAction(0).y, w) ==
+           Effect::Changed && note.answers[0].custom == "北京时间" && note.page == Page::Choices);
+    assert(note.back(onlyNote) == Effect::Changed && note.page == Page::Exit);
+    assert(note.cyclesFocus() && note.focus == 0);
+    assert(note.back(onlyNote) == Effect::Changed && note.page == Page::Choices &&
+           note.answers[0].custom == "北京时间");
+    assert(note.back(onlyNote) == Effect::Changed && note.page == Page::Exit);
+    assert(note.input(onlyNote, Event::ClickA, 0, 0, w) == Effect::Changed && note.focus == 1);
+    assert(note.input(onlyNote, Event::Tap, dial::answerRow(1).x, dial::answerRow(1).y, w) ==
+           Effect::Close);
   }
   Items longOptions=choices;
   longOptions[0].options[1].label.assign(200,'b');

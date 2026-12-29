@@ -279,8 +279,13 @@ Input sample(uint32_t now) {
   if (touch::pollDue(now, lastPoll, state.touched, irq, low)) {
     interruptPending = false;
     lastPoll = now;
+    const bool expected = touch::reportExpected(irq, low);
     bool bad = false;
     const Contact event = readPoint(state.x, state.y, bad);
+    // No INT and no usable report: the controller simply has nothing new.
+    // Counting that as a lost controller resets touch about every 0.7 s and
+    // keys.block() on each cancel, so a 0.8 s PWR hold can never finish.
+    if (!expected && (bad || event == Contact::Invalid)) return state;
     lastTouch = now;
     if (bad && ++touchBadReads >= touch::maxBadReads) {
       WS_TRACE("touch.lost", touchBadReads, 0);

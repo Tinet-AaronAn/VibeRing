@@ -93,7 +93,7 @@ void Face::settingsHub(int selected, const char* version) {
   text("昨日统计", 0, 4, white, 146);
   text("点按查看", 0, 40, cyan, 128, 17);
 #ifdef VIBERING_WS175C
-  text("右滑返回", 0, 135, cyan, 146, 17);
+  text("PWR 切换 · 点按进入", 0, 135, cyan, 180, 17);
 #else
   text("A 切换  B 进入  右滑返回", 0, 139, cyan, 220, 17);
 #endif

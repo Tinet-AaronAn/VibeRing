@@ -169,15 +169,28 @@ static void answerInput() {
   assert(form.discardDraft && !form.draft.empty());
   key(Event::LongA);
   assert(!form.discardDraft && form.page == Page::Draft && !form.draft.empty());
-  tap(dial::draftAction(0));
+  // Short PWR cycles the draft actions. Using the draft is a tap.
+  assert(form.draftReady() && form.cyclesFocus() && form.focus == 0);
+  key(Event::ClickA);
+  assert(form.focus == 1 && form.page == Page::Draft && form.draft == "draft");
+  key(Event::ClickA);
+  key(Event::ClickA);
+  assert(form.focus == 0);
+  assert(tap(dial::draftAction(0)) == Effect::Changed);
   assert(form.page == Page::Choices && form.answers[1].custom == "draft" &&
          form.answers[1].mask == 0 && !form.answers[1].skipped &&
-         form.focus == form.voiceRow(items[1]) && form.canSubmit(items));
+         form.focus == form.voiceRow(items[1]) && form.submitFocus(items));
   assert(form.navigate(items, true) == Effect::Blocked);
   key(Event::LongA);
   assert(form.page == Page::Prompt && form.index == 0);
   key(Event::LongA);  // has draft -> Exit dialog
+  assert(form.page == Page::Exit && form.focus == 0 && form.cyclesFocus());
+  assert(form.back(items) == Effect::Changed && form.page == Page::Choices &&
+         form.index == 0 && form.answers[1].custom == "draft");
+  key(Event::LongA);
   assert(form.page == Page::Exit);
+  key(Event::ClickA);
+  assert(form.focus == 1);
   assert(tap(dial::answerRow(1)) == Effect::Close);
 }
 

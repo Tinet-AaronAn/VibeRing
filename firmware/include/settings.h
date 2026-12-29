@@ -115,6 +115,13 @@ public:
     }
 };
 
+// Waveshare PWR is also the B key. The 2 s shutdown ring is only for the
+// home dial and Settings; task details, prompts, voice and the wake photo
+// keep the same hold for their own actions.
+inline bool powerHoldAllowed(bool menuOpen, bool detail, bool splash) {
+    return !splash && (menuOpen || !detail);
+}
+
 enum class Event { None, Tap, NextPage, PrevPage, Older, Newer, ClickA, LongA, ClickB,
                    Record, Confirm, Cancel, Toggle };
 
@@ -281,6 +288,11 @@ public:
             recordThreshold = toggleRecord ? holdMs : recordMs;
             if (a) state = A;
             if (b) state = canConfirm ? Confirming : B;
+        } else if (state == B && !recordingKey && canRecord && b && !a && !touch) {
+            // Session or mic permission can arrive after the press started.
+            recordingKey = true;
+            recordThreshold = toggleRecord ? holdMs : recordMs;
+            held = now - since;
         } else if (!a && !b) {
             const State released = state;
             state = Idle;

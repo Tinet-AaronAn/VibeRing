@@ -82,6 +82,21 @@ struct Form {
   bool canSubmit(const Items& items) const {
     return page == Page::Choices && last(items) && complete(items);
   }
+  bool draftReady() const { return page == Page::Draft && reader.atEnd() && !discardDraft; }
+  // Waveshare short PWR only moves. Skip, voice, draft buttons and the exit
+  // dialog execute by tap; a hold is reserved for submit.
+  bool cyclesFocus() const {
+    return discardDraft || page == Page::Exit || draftReady();
+  }
+  // A completed batch submits only while the focused row is the chosen answer.
+  // Multi-select may submit from any option row. Skip and voice rows do not submit.
+  bool submitFocus(const Items& items) const {
+    if (!canSubmit(items) || index < 0 || index >= int(items.size())) return false;
+    const auto& q = items[index];
+    if (q.rejectIndex() >= 0) return selectedRow(q, focus);
+    if (q.multi) return focus >= 0 && focus < int(q.options.size());
+    return selectedRow(q, focus);
+  }
   bool selectedRow(const Item& q, int i) const {
     if (i < 0 || i > skipRow(q)) return false;
     const auto& a = answers[index];
@@ -242,6 +257,10 @@ struct Form {
   }
   Effect back(const Items& items) {
     if (page == Page::Prompt && rereading) {
+      choices(items);
+      return Effect::Changed;
+    }
+    if (page == Page::Exit) {
       choices(items);
       return Effect::Changed;
     }

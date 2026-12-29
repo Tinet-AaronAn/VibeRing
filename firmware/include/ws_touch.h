@@ -55,5 +55,10 @@ inline bool pollDue(uint32_t now, uint32_t last, bool touched, bool irq, bool in
   if (irq || intLow) return true;
   return now - last >= (touched ? activePollMs : idlePollMs);
 }
+
+// CST9217 only guarantees a point report while INT is asserted. A periodic
+// read with no interrupt is a missed-edge fallback: a failed or empty read
+// must leave the previous contact alone and must not cancel PWR.
+inline bool reportExpected(bool irq, bool intLow) { return irq || intLow; }
 }  // namespace touch
 }  // namespace ws

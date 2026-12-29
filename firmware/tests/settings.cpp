@@ -163,6 +163,18 @@ int main() {
     missedRecord.hold(B, 440);
     missedRecord.sample(10, Released); // Too late for a click, no longer down to record.
 
+    // Capability can arrive after PWR/B is already down. The same hold must
+    // still become a recording gesture instead of a dead key.
+    Watch lateRecord;
+    lateRecord.toggle = true;
+    lateRecord.sample(1, Released);
+    lateRecord.sample(1, B);
+    lateRecord.hold(B, 200);
+    lateRecord.canRecord = true;
+    lateRecord.hold(B, 599);
+    lateRecord.sample(1, B, Event::Record);
+    lateRecord.sample(1, Released);
+
     // A long B on a normal row must not open or activate anything on release.
     Watch approval;
     approval.sample(1, Released);
@@ -415,6 +427,13 @@ int main() {
             assert(!late.poll(t, true, true, false));
         assert(!late.poll(6125, true, false, false));
     }
+    assert(settings::powerHoldAllowed(false, false, false));   // Home dial.
+    assert(settings::powerHoldAllowed(true, false, false));    // Settings hub or section.
+    assert(settings::powerHoldAllowed(true, true, false));     // Settings opened over a detail.
+    assert(!settings::powerHoldAllowed(false, true, false));   // Task detail, prompt or voice.
+    assert(!settings::powerHoldAllowed(false, false, true));   // Wake photo.
+    assert(!settings::powerHoldAllowed(true, false, true));
+
     // Boot press, wake gesture, invalid sample, another input, or an
     // unobserved gap must all require a fresh press before shutdown.
     for (int mode = 0; mode < 5; ++mode) {

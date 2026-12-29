@@ -242,7 +242,12 @@ void drawKeyboard(Face& face) {
     char info[56];
     snprintf(info, sizeof(info), "密码 %u/63  ·  %s", password.length,
              password.canJoin() ? "试连成功后保存" : "至少 8 位");
-    if (password.selected(Keyboard::Back)) face.text("按 B 返回", 0, -162, cyan, 260, 17);
+    if (password.selected(Keyboard::Back))
+#ifdef VIBERING_WS175C
+        face.text("点按返回", 0, -162, cyan, 260, 17);
+#else
+        face.text("按 B 返回", 0, -162, cyan, 260, 17);
+#endif
     else face.text(info, 0, -162, muted, 260, 17);
     if (password.length) showSecret(face, password.text, -136);
     else face.text("输入 Wi-Fi 密码", 0, -136, muted, 340, 17);
@@ -317,7 +322,16 @@ bool scroll(uint32_t now, settings::Keys& keys, int y, bool animate) {
 }
 
 void input(settings::Event event, int x, int y, uint32_t) {
-    const bool tap = event == Event::Tap, a = event == Event::ClickA, b = event == Event::ClickB;
+    const bool tap = event == Event::Tap;
+#ifdef VIBERING_WS175C
+    // Short PWR only moves. Tap executes, and a hold still confirms deletion.
+    const bool a = event == Event::ClickA ||
+                   (event == Event::ClickB && page != Page::Delete &&
+                    page != Page::Joining && page != Page::Notice);
+    const bool b = false;
+#else
+    const bool a = event == Event::ClickA, b = event == Event::ClickB;
+#endif
     if (event == Event::LongA) return goBack();
     if (a) sound::play(Cue::Step);
     if (page == Page::Discard) {

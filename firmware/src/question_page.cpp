@@ -55,7 +55,11 @@ void Face::questionPage(int slot, const questions::Items& items, const questions
       button(draftAction(0), replace ? "替换" : "使用", f.focus == 0, true, 17);
       button(draftAction(1), "重录", f.focus == 1, true, 17);
       button(draftAction(2), "取消", f.focus == 2, true, 17);
+#ifdef VIBERING_WS175C
+      text("短按切换 · 点按执行", 0, 168, muted, 148, 15);
+#else
       text("使用只填入本题", 0, 166, muted, 170, 17);
+#endif
       return;
     }
     text(end ? "上滑看选项" : r.scrollable() ? "上下滑动 · 右滑返回" : "右滑返回", 0, 146, muted, 240, 17);
@@ -73,7 +77,12 @@ void Face::questionPage(int slot, const questions::Items& items, const questions
     text("放弃语音草稿？", 0, -124, white, 250);
     button(answerRow(0), "继续核对", !f.discardSelected);
     button(answerRow(1), "放弃草稿", f.discardSelected);
+#ifdef VIBERING_WS175C
+    text("短按切换 · 点按执行", 0, 122, muted, 200, 17);
+    text("右滑继续核对", 0, 154, muted, 180, 17);
+#else
     text("右滑继续核对", 0, 130, muted, 220, 17);
+#endif
     return;
   }
   if (page == Page::Voice) {
@@ -95,10 +104,12 @@ void Face::questionPage(int slot, const questions::Items& items, const questions
     const char* actions[] = {"继续作答", "放弃草稿"};
     const int rows = 2;
     for (int i = 0; i < rows; ++i) button(answerRow(i), actions[i], f.focus == i);
-#ifndef VIBERING_WS175C
+#ifdef VIBERING_WS175C
+    text("短按切换 · 点按执行", 0, 136, muted, 200, 17);
+#else
     text("A 切换  B 选择", 0, 136, muted, 200, 17);
 #endif
-    text("右滑返回", 0, 164, muted, 170, 17);
+    text("右滑继续作答", 0, 164, muted, 170, 17);
     return;
   }
 
@@ -189,7 +200,28 @@ void Face::questionPage(int slot, const questions::Items& items, const questions
 #endif
   const char* hint;
   uint16_t hintInk = muted;
-  if (f.canSubmit(items)) {
+  if (f.focus == f.skipRow(q)) {
+#ifdef VIBERING_WS175C
+    hint = "点按跳过";
+#else
+    hint = "长按 B 跳过";
+#endif
+    hintInk = cyan;
+  } else if (f.focus == f.voiceRow(q)) {
+#ifdef VIBERING_WS175C
+    hint = "点按语音回答";
+#else
+    hint = "点按或 B 语音回答";
+#endif
+    hintInk = cyan;
+  } else if (q.multi && f.focus >= 0 && f.focus < size) {
+#ifdef VIBERING_WS175C
+    hint = f.submitFocus(items) ? confirmHint : "短按切换 · 点按勾选";
+#else
+    hint = "滑动 · A 切换";
+#endif
+    hintInk = f.submitFocus(items) ? orange : cyan;
+  } else if (f.submitFocus(items)) {
     hint = confirmHint;
     hintInk = orange;
   } else {

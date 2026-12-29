@@ -39,4 +39,6 @@ int main() {
   assert(pollDue(1020, 1000, true, false, false));
   assert(!pollDue(0x10, 0xfffffff0u, false, false, false));
   assert(pollDue(0x60, 0xfffffff0u, false, false, false));
+  assert(reportExpected(true, false) && reportExpected(false, true));
+  assert(!reportExpected(false, false));
 }
