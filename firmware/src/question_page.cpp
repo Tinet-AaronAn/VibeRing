@@ -91,9 +91,8 @@ void Face::questionPage(int slot, const questions::Items& items, const questions
     return;
   }
   if (page != Page::Choices) {
-    const char* heading = page == Page::Exit ? "放弃本批答案？" : "替换语音回答？";
-    text(heading, 0, -124, white, 268);
-    const char* actions[] = {"继续作答", page == Page::Exit ? "放弃草稿" : "替换"};
+    text("放弃本批答案？", 0, -124, white, 268);
+    const char* actions[] = {"继续作答", "放弃草稿"};
     const int rows = 2;
     for (int i = 0; i < rows; ++i) button(answerRow(i), actions[i], f.focus == i);
 #ifndef VIBERING_WS175C
@@ -122,6 +121,7 @@ void Face::questionPage(int slot, const questions::Items& items, const questions
     const Box b = questionRow(dy);
     const bool centered = i == f.focus;
     const bool isOption = i < size;
+    const bool isVoice = i == f.voiceRow(q);
     const bool chosen = f.selectedRow(q,i);
     uint16_t fill, edge, ink;
     if (!isOption && !chosen) {
@@ -139,7 +139,7 @@ void Face::questionPage(int slot, const questions::Items& items, const questions
     }
     box(b, fill, edge);
     const int iconX = -b.w/2 + 28;
-    if (i == f.voiceRow(q) && !chosen) {
+    if (isVoice && !chosen) {
       const int ix = x + iconX, iy = y + dy;
       g->drawWideLine(ix-3, iy-8, ix+4, iy, 2.5f, ink);
       g->drawWideLine(ix+4, iy, ix-3, iy+8, 2.5f, ink);
@@ -157,7 +157,7 @@ void Face::questionPage(int slot, const questions::Items& items, const questions
       if (chosen) g->fillSmoothCircle(ix, iy, 4, orange);
     }
     if (!isOption) {
-      const char* label = i == f.skipRow(q) ? "跳过本题" : voice ? "语音回答" : "语音不可用";
+      const char* label = isVoice ? (voice ? "语音回答" : "语音不可用") : "跳过本题";
       drawMarquee(*this, labelFont, std::string(label), b, dy, dy - 38, 76, 0, marqueeSpeed, ink);
       continue;
     }

@@ -35,6 +35,7 @@ bool readFrame(size_t index, uint8_t (&out)[voice::frameBytes]);
 void detach();               // Disconnect: preserve only a sealed retry.
 void discard();              // Local cancellation, stale target or successful ASR.
 void tick();
+bool matchesTarget(const companion::Projection& session);
 bool reconcile(const companion::Projection& session);
 }  // namespace voice_cache
 #endif

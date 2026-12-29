@@ -44,18 +44,19 @@ struct Answer {
   bool filled() const { return skipped || mask || !custom.empty(); }
   bool valid(const Item& item) const {
     if (skipped) return !mask && custom.empty();
-    if (!filled() || (mask >> item.options.size())) return false;
-    return item.multi || !mask || (custom.empty() && !(mask & (mask - 1)));
+    if (item.options.empty()) return mask == 0 && !custom.empty();
+    if (!custom.empty() || !mask || (mask >> item.options.size())) return false;
+    return item.multi || !(mask & (mask - 1));
   }
 };
 
-enum class Page { Choices, Prompt, Voice, Draft, Exit, Replace };
+enum class Page { Choices, Prompt, Voice, Draft, Exit };
 enum class Effect { Changed, Blocked, Close };
 
 struct Form {
   std::vector<Answer> answers;
   Page page = Page::Prompt;
-  int index = 0, focus = -1, option = 0;
+  int index = 0, focus = -1;
   approval::TextPage reader;
   inertia::Wheel wheel;
   std::string draft, target;
@@ -84,7 +85,9 @@ struct Form {
   bool selectedRow(const Item& q, int i) const {
     if (i < 0 || i > skipRow(q)) return false;
     const auto& a = answers[index];
-    return i == skipRow(q) ? a.skipped : i == voiceRow(q) ? !a.custom.empty() : a.selected(i);
+    if (i == skipRow(q)) return a.skipped;
+    if (i == voiceRow(q)) return !a.custom.empty();
+    return i < int(q.options.size()) && a.selected(i);
   }
 
   void open(const Items& items, approval::Advance measure, const std::string& key) {
@@ -101,8 +104,10 @@ struct Form {
     warning = nullptr;
     ++serial;
   }
-  int voiceRow(const Item& q) const { return int(q.options.size()); }
-  int skipRow(const Item& q) const { return voiceRow(q)+1; }
+  // Only questions without options offer voice self-fill. A choice question
+  // lists its options followed by Skip, with no voice row.
+  int voiceRow(const Item& q) const { return q.options.empty() ? 0 : -1; }
+  int skipRow(const Item& q) const { return q.options.empty() ? 1 : int(q.options.size()); }
   int rowCount(const Items&, const Item& q) const { return q.rejectIndex() >= 0 ? 2 : skipRow(q)+1; }
   int pickedCard(const Item& q) const {
     const int left = q.rejectIndex();
@@ -134,7 +139,6 @@ struct Form {
         if (answers[index].selected(i)) { initial = i; break; }
     }
     if (answers[index].skipped) initial = skipRow(q);
-    else if (!answers[index].custom.empty()) initial = voiceRow(q);
     focus = initial;
     wheel.select(focus, false);
   }
@@ -163,7 +167,7 @@ struct Form {
   }
 
   void transcribed(const Items& items, const std::string& raw, uint32_t now = 0) {
-    if (page != Page::Voice || !active()) return;
+    if (page != Page::Voice || !active() || !items[index].options.empty()) return;
     size_t start = 0, end = raw.size();
     while (start < end) {
       if (raw.compare(start, 3, "　") == 0) start += 3;
@@ -201,36 +205,21 @@ struct Form {
   void autoSelect(const Item& q, int which) {
     if (q.multi) return;
     auto& a = answers[index];
-    if (!a.custom.empty()) return;  // Keep the explicit replace flow.
     a.skipped = false;
     a.mask = 1u << which;
   }
   void choose(const Items& items, int which) {
     const auto& q = items[index];
     auto& a = answers[index];
-    option = which;
-    if (!q.multi && !a.custom.empty() && page != Page::Replace) {
-      show(Page::Replace);
-      return;
-    }
     a.skipped = false;
+    a.custom.clear();
     if (q.multi) a.mask ^= 1u << which;
-    else {
-      a.custom.clear();
-      a.mask = 1u << which;
-    }
-    if (page == Page::Replace) {
-      choices(items);
-      focus = which < 0 ? 0 : which;
-      if (focus >= rowCount(items, q)) focus = 0;
-      wheel.select(focus, false);
-    }
+    else a.mask = 1u << which;
   }
 
   void useDraft(const Items& items) {
-    const auto& q = items[index];
     auto& a = answers[index];
-    if (!q.multi) a.mask = 0;
+    a.mask = 0;
     a.custom.swap(draft);
     draft.clear();
     a.skipped = false;
@@ -409,7 +398,7 @@ struct Form {
       focusAt = now;
       if (hit < size) choose(items, hit);
       else if (hit == skipRow(q)) skip(items);
-      else show(Page::Voice);
+      else if (hit == voiceRow(q)) show(Page::Voice);
       return Effect::Changed;
     }
     const int rows = 2;
@@ -423,14 +412,8 @@ struct Form {
         if (dial::answerRow(i).contains(x, y)) action = i;
     }
     if (action < 0 || action >= rows) return Effect::Blocked;
-    if (page == Page::Exit) {
-      if (action == 0) choices(items);
-      else return Effect::Close;
-
-    } else if (page == Page::Replace) {
-      if (action == 0) choices(items);
-      else choose(items, option);
-    }
+    if (action == 0) choices(items);
+    else return Effect::Close;
     return Effect::Changed;
   }
 };

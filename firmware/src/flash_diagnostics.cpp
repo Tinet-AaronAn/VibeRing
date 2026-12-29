@@ -17,7 +17,7 @@ namespace {
 constexpr size_t kEnd = 0xf0000, kSector = 4096;
 constexpr uint32_t kCommit = 0x31474446;  // FDG1, written last
 constexpr size_t kRecent = 16, kQueue = 8;
-enum class Kind : uint8_t { Boot = 1, Wifi, Check, Install };
+enum class Kind : uint8_t { Boot = 1, Wifi, Check, Install, AudioWrite };
 struct Event {
     uint32_t seq, boot, ms;
     int32_t code, http;
@@ -44,7 +44,7 @@ uint32_t crc32(const Event& event) {
 
 bool valid(const Record& r) {
     return r.commit == kCommit && r.event.kind >= Kind::Boot &&
-           r.event.kind <= Kind::Install && r.crc == crc32(r.event);
+           r.event.kind <= Kind::AudioWrite && r.crc == crc32(r.event);
 }
 
 // Only begin/tick access the partition or advance the writer.
@@ -176,6 +176,17 @@ void update(const ota::Status& s) {
     }
 }
 
+void audioWrite(uint32_t elapsed, int error, unsigned queued) {
+    Event e{};
+    e.ms = millis();
+    e.kind = Kind::AudioWrite;
+    e.code = error;
+    e.http = elapsed > INT32_MAX ? INT32_MAX : int32_t(elapsed);
+    e.progress = queued > 255 ? 255 : queued;
+    Guard lock;
+    if (state.available && state.pending < kQueue - 1) state.queue[state.pending++] = e;
+}
+
 void wifi(int reason) {
     Event e{};
     e.ms = millis();
@@ -226,7 +237,11 @@ bool encode(char* out, size_t capacity) {
                      i ? "," : "", unsigned(e.seq), unsigned(e.boot), unsigned(e.ms));
         if (n < 0 || size_t(n) >= capacity - used) return false;
         used += n;
-        if (e.kind == Kind::Boot || e.kind == Kind::Wifi) {
+        if (e.kind == Kind::AudioWrite) {
+            n = snprintf(out + used, capacity - used,
+                         "\"type\":\"audioWrite\",\"writeMs\":%d,\"tlsError\":%d,\"queued\":%u}",
+                         int(e.http), int(e.code), unsigned(e.progress));
+        } else if (e.kind == Kind::Boot || e.kind == Kind::Wifi) {
             n = snprintf(out + used, capacity - used, "\"type\":\"%s\",\"reason\":%d}",
                          e.kind == Kind::Boot ? "boot" : "wifi", int(e.code));
         } else {
@@ -248,6 +263,7 @@ namespace flashdiag {
 void begin() {}
 void update(const ota::Status&) {}
 void wifi(int) {}
+void audioWrite(uint32_t, int, unsigned) {}
 void tick() {}
 bool encode(char* out, size_t capacity) {
     constexpr char empty[] = "{\"type\":\"flashDiagnostics\",\"available\":false,\"events\":[]}";

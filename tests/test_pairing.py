@@ -49,7 +49,9 @@ class PairingTests(unittest.TestCase):
         event = dict(type="ota", stage="install", error="cache", code=-1, http=206,
                      progress=54, retries=3, seq=3, boot=1, ms=30000)
         result = dict(available=True, events=[dict(type="boot", seq=1, boot=1, ms=0, reason=1),
-                                              dict(type="wifi", seq=2, boot=1, ms=42, reason=202), event])
+                                              dict(type="wifi", seq=2, boot=1, ms=42, reason=202), event,
+                                              dict(type="audioWrite", seq=4, boot=1, ms=31000,
+                                                   writeMs=4005, tlsError=-1, queued=12)])
         self.respond(dict(type="flashDiagnostics", **result))
         self.run_cli("flash-diagnostics", "COM3")
         self.assertEqual(self.requests()[-1], {"type": "flashDiagnostics"})

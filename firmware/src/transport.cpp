@@ -752,7 +752,16 @@ bool runSession(bool& incompatible) {
                 if (frame->audio) lastPcm = writing;
                 if (frame->audio ? !ws.send(2, frame->audio.get(), frame->length)
                                  : !ws.send(frame->text.c_str())) {
-                    WS_TRACE("ws.write_failed", bool(frame->audio), millis()-writing);
+                    const uint32_t elapsed = millis()-writing;
+                    WS_TRACE("ws.write_failed", bool(frame->audio), elapsed);
+                    if (frame->audio) {
+                        const int error = ws.writeError();
+                        const auto queued = uxQueueMessagesWaiting(outgoing);
+                        WS_TRACE("pcm.write_error", error, queued);
+#ifdef VIBERING_WS175C
+                        flashdiag::audioWrite(elapsed, error, queued);
+#endif
+                    }
                     break;
                 }
                 const uint32_t done = millis();

@@ -100,10 +100,20 @@ int main(int argc, char** argv) {
     form.focus = 2;
     form.wheel.select(2, false);
     renderAndCheck("multi", [&] { face.questionPage(1, items, form, false, true, 0, 0.f); });
-    form.show(questions::Page::Voice);
-    renderAndCheck("voice", [&] { face.questionPage(1, items, form, false, true, 0, 0.f); });
-    form.transcribed(items, "日期按北京时间显示", 0);
-    renderAndCheck("draft", [&] { face.questionPage(1, items, form, false, true, 0, 0.f); });
+    // Voice self-fill is only offered on a question without options.
+    questions::Items noteItems(1);
+    noteItems[0].prompt = "补充说明";
+    questions::Form noteForm;
+    noteForm.open(noteItems, approvalAdvance, "note");
+    noteForm.tick(noteItems, 0, false, false, 0, 0, true);
+    noteForm.tick(noteItems, approval::readDwellMs + 1, false, false, 0, 0, true);
+    assert(noteForm.page == questions::Page::Choices &&
+           noteForm.voiceRow(noteItems[0]) == 0 && noteForm.rowCount(noteItems, noteItems[0]) == 2);
+    noteForm.input(noteItems, settings::Event::ClickB, 0, 0, 0);
+    assert(noteForm.page == questions::Page::Voice);
+    renderAndCheck("voice", [&] { face.questionPage(0, noteItems, noteForm, false, true, 0, 0.f); });
+    noteForm.transcribed(noteItems, "日期按北京时间显示", 0);
+    renderAndCheck("draft", [&] { face.questionPage(0, noteItems, noteForm, false, true, 0, 0.f); });
     // Both questions already hold valid answers. The last question's final
     // wheel row is Submit and the 0.8 s hold unlocks directly (no review page).
     form.edit(items, 1);

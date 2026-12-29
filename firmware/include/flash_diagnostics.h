@@ -12,6 +12,7 @@ void begin();
 // Pass OTA state transitions, including non-failures to rearm deduplication.
 void update(const ota::Status& status);
 void wifi(int reason);
+void audioWrite(uint32_t elapsed, int error, unsigned queued);
 
 // Single consumer: call from loop(). Persists at most one queued event.
 void tick();

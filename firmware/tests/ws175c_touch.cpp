@@ -147,10 +147,22 @@ static void answerInput() {
   form.wheel.select(3,false);
   form.tick(items,now+=16,false,false,0,0,true);
   assert(tap(dial::questionRow(0))==Effect::Changed && form.page==Page::Choices && form.answers[0].mask==9);
-  form.wheel.select(form.voiceRow(q),false);
-  form.tick(items,now+=16,false,false,0,0,true);
-  tap(dial::questionRow(0));
-  assert(form.page == Page::Voice);
+  // A choice question ends with Skip only; there is no voice row.
+  assert(form.voiceRow(q) == -1 && form.skipRow(q) == 4 && form.rowCount(items, q) == 5);
+  form.wheel.select(form.skipRow(q), false);
+  form.tick(items, now += 16, false, false, 0, 0, true);
+  assert(tap(dial::questionRow(0)) == Effect::Changed);
+  assert(form.answers[0].skipped && form.answers[0].mask == 0 &&
+         form.focus == form.skipRow(q) && form.page == Page::Choices);
+  assert(form.navigate(items, true) == Effect::Changed);
+  assert(form.index == 1 && form.page == Page::Prompt);
+  form.tick(items, now, false, false, 0, 0, true);
+  form.tick(items, now += approval::readDwellMs, false, false, 0, 0, true);
+  assert(form.page == Page::Choices && form.focus == 0 &&
+         form.voiceRow(items[1]) == 0 && form.skipRow(items[1]) == 1 &&
+         form.rowCount(items, items[1]) == 2);
+  // Only the free-form question offers voice self-fill.
+  assert(tap(dial::questionRow(0)) == Effect::Changed && form.page == Page::Voice);
   form.transcribed(items, "draft", now);
   assert(form.page == Page::Draft && form.reader.atEnd());
   key(Event::LongA);
@@ -158,16 +170,10 @@ static void answerInput() {
   key(Event::LongA);
   assert(!form.discardDraft && form.page == Page::Draft && !form.draft.empty());
   tap(dial::draftAction(0));
-  assert(form.page == Page::Choices && form.answers[0].custom == "draft" &&
-         form.answers[0].mask == 9 && form.focus == form.voiceRow(q));
-  assert(form.navigate(items,true)==Effect::Changed);
-  assert(form.index == 1 && form.page == Page::Prompt);
-  form.tick(items, now, false, false, 0, 0, true);
-  form.tick(items, now += approval::readDwellMs, false, false, 0, 0, true);
-  assert(form.page == Page::Choices && form.focus == 0);
-  key(Event::ClickA);
-  key(Event::ClickB);  // 跳过本题
-  assert(form.answers[1].skipped && form.focus==form.skipRow(items[1]) && form.canSubmit(items));
+  assert(form.page == Page::Choices && form.answers[1].custom == "draft" &&
+         form.answers[1].mask == 0 && !form.answers[1].skipped &&
+         form.focus == form.voiceRow(items[1]) && form.canSubmit(items));
+  assert(form.navigate(items, true) == Effect::Blocked);
   key(Event::LongA);
   assert(form.page == Page::Prompt && form.index == 0);
   key(Event::LongA);  // has draft -> Exit dialog

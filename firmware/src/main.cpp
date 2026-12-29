@@ -22,6 +22,7 @@
 #include "retention.h"
 #include "motion.h"
 #include "dictation.h"
+#include "voice.h"
 #include "ota.h"
 #include "photo.h"
 #include "photo_render.h"
@@ -122,6 +123,9 @@ constexpr char homeKey[] = "home-v1";
 uint8_t cachedSlots = 0;
 #ifdef VIBERING_WS175C
 bool extendedHistory = false, historyStorage = false;
+// Only used to validate a reconnect; never render or act on the stale card.
+Task suspendedVoice;
+int suspendedQuestion = -1;
 #endif
 bool resuming = false;
 dial::Battery battery{-1, false};
@@ -317,6 +321,30 @@ void invalidate() {
   const bool reading = historyOpen();
   const bool uncertain = receipt.pending() || dictation::directPending();
   photoSync.reset();
+#ifdef VIBERING_WS175C
+  const bool suspended = dictation::awaitingLink();
+  if (zenava::mayDisplay() && (suspended || !current().id.empty()) && dictation::suspendUpload()) {
+    if (!suspended) {
+      suspendedQuestion = form.active() ? form.index : -1;
+      if (suspendedQuestion >= 0) suspendedVoice = current();
+      else {
+        suspendedVoice.id = current().id;
+        suspendedVoice.turn = current().turn;
+      }
+    }
+    resuming |= session.synced && session.caps.preview;
+    session = {};
+    deck.disconnect();
+    page = focus = 0;
+    detail = true;
+    form = {};
+    review = {};
+    yesterday.reset();
+    resetTouchConfirm();
+    dirty = true;
+    return;
+  }
+#endif
   dictation::leaveSession();
   if (session.synced && session.caps.preview) resuming = true;
   session = {};
@@ -470,6 +498,9 @@ void expireHistory(uint32_t now) {
   checked = now;
   const auto selected = focusedKey();
   if (!deck.expireMs(wallMillis())) return;
+#ifdef VIBERING_WS175C
+  if (dictation::awaitingLink()) return;
+#endif
   saveHome();
   const int index = deck.position(selected);
   if (index < 0) {
@@ -550,6 +581,41 @@ bool snapshot(JsonObjectConst root) {
   // A pending prompt may already have advanced the turn. Keep only its
   // receipt view, never a recording or a draft, while the same task remains.
   const bool pendingPrompt = index >= 0 && dictation::directPending() && !next.tasks[index].waiting();
+#ifdef VIBERING_WS175C
+  if (dictation::awaitingLink()) {
+    // A reconnect may begin with an empty synchronization frame. No grant
+    // to transmit until the real destination is present and verified.
+    if (next.tasks.empty()) return true;
+    const int live = next.find(suspendedVoice.id);
+    const bool answer = suspendedQuestion >= 0;
+    const bool sameTarget = live >= 0 && suspendedVoice.sameTurn(next.tasks[live]) &&
+        (!answer || (suspendedVoice.sameAction(next.tasks[live]) &&
+          suspendedQuestion < int(next.tasks[live].card.items.size()) && selectable(next.tasks[live])));
+    updateDeck(session, next);
+    session = std::move(next);
+    const int pos = deck.positionOfLive(live);
+    if (sameTarget && pos >= 0 && dictation::resumeTarget(session)) {
+      page = pos / pageSize;
+      focus = pos % pageSize;
+      detail = true;
+      if (answer) {
+        form.open(current().card.items, dial::approvalAdvance, current().answerKey());
+        form.index = suspendedQuestion;
+        form.show(questions::Page::Voice);
+      }
+      updateHistory();
+      keys.drain();
+    } else {
+      notice = "目标已变，录音未发送";
+      noticeAt = millis();
+      moveTo(0, false);
+    }
+    suspendedVoice = {};
+    suspendedQuestion = -1;
+    dirty = true;
+    return true;
+  }
+#endif
   updateDeck(session, next);
   index = index >= 0 ? deck.positionOfLive(index) : deck.position(selected);
   if (first && !detail) {
@@ -759,6 +825,9 @@ const char* unavailableReason(const Task& task) {
 }
 
 void details() {
+#ifdef VIBERING_WS175C
+  if (dictation::awaitingLink()) return dictation::draw(face, "语音录音");
+#endif
   const auto& task = current();
   const int index = indexOf(focus);
   const auto st = slotState(focus);
@@ -1532,7 +1601,14 @@ void input(uint32_t now) {
   }
   const bool waitingPrompt = dictation::directPending();
   if (!waitingPrompt && dictation::active()) {
-    if (dictation::protectedInput() && !canDictate() && !(voiceAnswer() && voiceAvailable())) {
+#ifdef VIBERING_WS175C
+    // The transport task can drop the link between loop() and this sample.
+    if (session.synced && !transportOnline()) invalidate();
+    const bool localCapture = dictation::awaitingLink();
+#else
+    constexpr bool localCapture = false;
+#endif
+    if (!localCapture && dictation::protectedInput() && !canDictate() && !(voiceAnswer() && voiceAvailable())) {
       dictation::cancel();
       keys.drain();
       dirty = true;
@@ -2029,6 +2105,8 @@ DisplayStatus displayStatus() {
 
 void onCompanionScopeReset() {
 #ifdef VIBERING_WS175C
+  suspendedVoice = {};
+  suspendedQuestion = -1;
   dictation::clearCache();
 #endif
   invalidate();
@@ -2152,8 +2230,17 @@ void loop() {
   transportLoop();
 #ifdef VIBERING_WS175C
   flashdiag::update(ota::status());
-  flashdiag::tick();
+  if (!voice::recording()) flashdiag::tick();
   dictation::tickCache();
+  if (!dictation::awaitingLink() && !suspendedVoice.id.empty()) {
+    suspendedVoice = {};
+    suspendedQuestion = -1;
+    if (const auto* status = dictation::resultMessage()) {
+      notice = status;
+      noticeAt = millis();
+    }
+    moveTo(0, false);
+  }
   if (!ota::status().installing() && !dictation::active() && !history_cache::busy())
     private_cache::tick();
 #else

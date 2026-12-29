@@ -27,6 +27,10 @@ void start(const String& task, const String& turn, bool forAnswer = false,
 // Call on every loop (including while disconnected), after accepting a full
 // snapshot, and BEFORE invalidating a revoked identity/grant, respectively.
 void tickCache();
+// Keep only a local recording across transient outages, never a live stream.
+bool suspendUpload();
+bool awaitingLink();
+bool resumeTarget(const companion::Projection& session);
 bool syncCache(const companion::Projection& session);
 void clearCache();
 #endif

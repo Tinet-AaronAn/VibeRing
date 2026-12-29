@@ -242,4 +242,10 @@ int main() {
     capture();
     powerLoss();
     wrap();
+    flashdiag::audioWrite(4005, -42, 12);
+    flashdiag::tick();
+    flashdiag::begin();
+    auto log = events();
+    assert(log[14]["type"] == "audioWrite" && log[14]["writeMs"] == 4005);
+    assert(log[14]["tlsError"] == -42 && log[14]["queued"] == 12);
 }

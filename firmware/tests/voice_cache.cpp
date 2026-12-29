@@ -194,14 +194,14 @@ void openMic(uint16_t seconds = 30, bool answer = false) {
   assert(voice::recording());
   if (!rejectStart) assert(receive(stream, "ready", ""));
 }
-void record(size_t n, bool stop = true) {
-  for (size_t i = 0; i < n; ++i) {
+void record(size_t n, bool stop = true, size_t startAt = 0) {
+  for (size_t i = startAt; i < startAt + n; ++i) {
     now += voice::frameMs;
     auto* ptr = voice::reserveFrame(i);
     assert(ptr);
     std::fill_n(ptr, voice::frameSamples, int16_t(i + 1));
     assert(voice::publishFrame((i + 1) * voice::frameSamples));
-    poll(!stop || i + 1 < n);
+    poll(!stop || i + 1 < startAt + n);
     tickCache();
   }
 }
@@ -262,6 +262,107 @@ void interrupted(size_t n = 3, bool answer = false) {
 }  // namespace
 
 int main() {
+  // Match the field failure: 11 s of backlog, socket lost mid-capture, and
+  // another outage after rejoining. Every PCM sample must survive ring wrap.
+  openMic(120);
+  record(249, false);
+  congested = true;
+  record(555, false, 249);
+  congested = false;
+  assert(voice::recording() && suspendUpload() && awaitingLink());
+  const auto oldStream = stream;
+  const size_t beforeReconnect = commands.size();
+  assert(suspendUpload() && !receive(oldStream, "ready", ""));
+  record(900, false, 804);
+  assert(voice::recording() && writes.empty() && resumeTarget(snapshot()));
+  record(100, false, 1704);
+  assert(suspendUpload());
+  record(100, true, 1804);
+  drainMic();
+  tick();
+  assert(retrying() && awaitingLink() && voice_cache::frames() == 1904);
+  retry();
+  poll(false);
+  assert(commands.size() == beforeReconnect && resumeTarget(snapshot()));
+  retry();
+  for (int i = 0; i < 70 && retrying(); ++i) poll(false);
+  assert(commands.size() == beforeReconnect+1 && stream != oldStream);
+  assert(receive(stream, "ready", ""));
+  replayAll(1904);
+  clearAll();
+
+  // Weak-link warning before fallback, and immediate cancellation while offline.
+  openMic(120);
+  congested = true;
+  record(110, false);
+  congested = false;
+  dial::Face weak;
+  draw(weak, "录音");
+  assert(weak.textSeen.find("网络较慢") != String::npos);
+  assert(suspendUpload());
+  cancel();
+  assert(!awaitingLink() && !voice::recording() && writes.empty());
+  clearAll();
+
+  // Long mode has a smaller offline cache than its online duration.
+  openMic(300);
+  assert(suspendUpload());
+  record(6250, false);
+  assert(retrying() && !voice::recording() && voice_cache::frames() == 6250);
+  drainMic();
+  tick();
+  assert(voice_cache::stored() && resumeTarget(snapshot()));
+  clearAll();
+
+  // Loss before audio.ready, while waiting for ASR, or during a replay.
+  start("a", "t", false, 30, true, true);
+  assert(suspendUpload());
+  record(60, false);
+  assert(voice::recording() && resumeTarget(snapshot()));
+  stopRequested = true;
+  poll(false);
+  drainMic();
+  tick();
+  poll(false);
+  assert(retrying() && voice_cache::frames() == 60);
+  retry();
+  poll(false);
+  assert(receive(stream, "ready", ""));
+  poll(false);
+  assert(suspendUpload() && retrying());
+  assert(resumeTarget(snapshot()));
+  retry();
+  poll(false);
+  assert(receive(stream, "ready", ""));
+  replayAll(60);
+  clearAll();
+
+  openMic();
+  record(5);
+  assert(commands.back() == "audio.end" && suspendUpload());
+  assert(!receive(stream, "draft", "late") && !directPending());
+  tick();
+  assert(resumeTarget(snapshot()));
+  clearAll();
+
+  openMic(30, true);
+  record(5, false);
+  assert(suspendUpload());
+  auto wrong = snapshot(true);
+  wrong.tasks[0].turn = "different";
+  assert(!resumeTarget(wrong));
+  wrong = snapshot(true);
+  wrong.tasks[0].card.request = "replaced";
+  assert(!resumeTarget(wrong));
+  wrong = snapshot(true);
+  wrong.caps.pcm = false;
+  assert(!resumeTarget(wrong));
+  assert(awaitingLink() && voice::recording());
+  ++private_cache::epoch;
+  tick();
+  assert(!active() && !voice::recording());
+  clearAll();
+
   openMic(120);
   rejectEnd = true;
   record(6000);

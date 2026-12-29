@@ -90,30 +90,20 @@ int main() {
   assert(f.navigationZone(items[0], 0, 0));
   assert(!f.navigationZone(items[0], 0, 96));
   assert(f.navigationZone(items[0], 0, -160));
-  assert(f.rowCount(items,items[0]) == 4);
+  // A choice question has only its options followed by Skip; no voice row.
+  assert(f.rowCount(items, items[0]) == 3 && f.voiceRow(items[0]) == -1 &&
+         f.skipRow(items[0]) == 2);
   assert(f.navigate(items,false)==Effect::Changed && f.rereading);
   finishRead(f,items,now);
   assert(f.page==Page::Prompt && f.answers[0].mask==2);
-  key(Event::ClickB); key(Event::ClickA);
-  assert(f.focus==f.voiceRow(items[0]));
   key(Event::ClickB);
-  assert(f.page == Page::Voice && !send());
-  f.transcribed(items, " 　北京时间　 ", now);
-  assert(f.page == Page::Draft && f.answers[0].custom.empty() && !send());
-  key(Event::LongA);
-  assert(f.discardDraft && !f.discardSelected && !send());
+  assert(f.page == Page::Choices && f.focus == 1 && f.answers[0].mask == 2);
   key(Event::ClickA);
-  assert(f.discardSelected && !send());
-  key(Event::LongA);  // Swiping back again keeps the draft.
-  assert(!f.discardDraft && f.draft == "北京时间" && !send());
-  key(Event::LongA);
+  assert(f.focus == f.skipRow(items[0]) && f.answers[0].mask == 2);
+  key(Event::ClickA);
+  assert(f.focus == 0 && f.answers[0].mask == 1);
   key(Event::ClickB);
-  assert(f.page == Page::Draft && !f.discardDraft && f.draft == "北京时间");
-  // Draft text fits one screen, so its actions are immediately available.
-  assert(f.reader.atEnd());
-  key(Event::ClickB);  // 使用
-  assert(f.page == Page::Choices && f.answers[0].custom == "北京时间" &&
-         f.answers[0].mask == 0 && f.focus == f.voiceRow(items[0]));
+  assert(f.answers[0].mask == 1 && f.answers[0].custom.empty());
   assert(f.navigate(items,true)==Effect::Changed);
   assert(f.index == 1 && f.page == Page::Prompt);
   finishRead(f, items, now);
@@ -131,52 +121,85 @@ int main() {
   settle(f, items, now);
   key(Event::ClickB);
   assert(f.answers[1].mask == 6);
-  assert(f.rowCount(items,items[1])==14 && !f.canSubmit(items));
+  assert(f.rowCount(items,items[1])==13 && f.voiceRow(items[1])==-1 && !f.canSubmit(items));
   assert(f.navigate(items,true)==Effect::Changed && f.index==2 && f.page==Page::Prompt);
   finishRead(f,items,now);
-  assert(f.rowCount(items,items[2])==2 && !f.canSubmit(items));
-  key(Event::ClickA);
-  assert(f.focus==f.skipRow(items[2]) && !f.answers[2].skipped);
+  // A free-form question keeps voice self-fill followed by Skip.
+  assert(f.rowCount(items,items[2])==2 && f.voiceRow(items[2])==0 &&
+         f.skipRow(items[2])==1 && f.focus==0 && !f.canSubmit(items));
   key(Event::ClickB);
-  assert(f.answers[2].skipped && f.canSubmit(items));
+  assert(f.page == Page::Voice && !send());
+  f.transcribed(items, " 　北京时间　 ", now);
+  assert(f.page == Page::Draft && f.answers[2].custom.empty() && !send());
+  key(Event::LongA);
+  assert(f.discardDraft && !f.discardSelected && !send());
+  key(Event::ClickA);
+  assert(f.discardSelected && !send());
+  key(Event::LongA);  // Swiping back again keeps the draft.
+  assert(!f.discardDraft && f.draft == "北京时间" && !send());
+  key(Event::LongA);
+  key(Event::ClickB);
+  assert(f.page == Page::Draft && !f.discardDraft && f.draft == "北京时间");
+  // Draft text fits one screen, so its actions are immediately available.
+  assert(f.reader.atEnd());
+  key(Event::ClickB);  // 使用
+  assert(f.page == Page::Choices && f.answers[2].custom == "北京时间" &&
+         f.answers[2].mask == 0 && f.focus == f.voiceRow(items[2]) && f.canSubmit(items));
   assert(f.navigate(items,true)==Effect::Blocked && f.index==2);
   JsonDocument out;
   assert(companion::decision(out, task, caps(), "cmd", -1, &f));
   assert(out["type"] == "answer" && out["task"] == "s0" && out["turn"] == "3" &&
          out["request"] == "q17" && out["answers"].size() == 3);
   auto batch = out["answers"].as<JsonArray>();
-  assert(batch[0]["id"] == "format" && batch[0]["selected"].size() == 0 &&
-         batch[0]["custom"] == "北京时间");
+  assert(batch[0]["id"] == "format" && batch[0]["selected"].size() == 1 &&
+         batch[0]["selected"][0] == "CSV" && batch[0]["custom"].isNull());
   assert(batch[1]["id"] == "fields" && batch[1]["selected"][0] == "field1" &&
          batch[1]["selected"][1] == "field2");
   assert(batch[2]["id"] == "note" && batch[2]["selected"].is<JsonArray>() &&
-         !batch[2]["selected"].size() && batch[2]["custom"].isNull());
+         !batch[2]["selected"].size() && batch[2]["custom"] == "北京时间");
 
   // Back steps through earlier questions with all answers intact.
   key(Event::LongA);
-  assert(f.page == Page::Prompt && f.index == 1 && f.answers[0].custom == "北京时间");
+  assert(f.page == Page::Prompt && f.index == 1 && f.answers[0].mask == 1 &&
+         f.answers[2].custom == "北京时间");
   key(Event::LongA);
-  assert(f.page == Page::Prompt && f.index == 0 && f.answers[0].custom == "北京时间");
-  // Replace flow: choosing an option when a voice answer exists asks first.
-  Form replaceForm;
-  replaceForm.open(items, advance, task.answerKey());
+  assert(f.page == Page::Prompt && f.index == 0 && f.answers[0].mask == 1 &&
+         f.answers[2].custom == "北京时间");
+
+  // Choice questions never accept a custom voice answer; Skip clears selection.
   {
+    Form choiceForm;
+    choiceForm.open(items, advance, task.answerKey());
     uint32_t t = 2000;
-    finishRead(replaceForm, items, t);
-    replaceForm.choose(items, 0);
-    assert(replaceForm.answers[0].mask == 1 && replaceForm.page == Page::Choices);
-    // Force a voice custom answer to reach the Replace dialog.
-    replaceForm.answers[0].mask = 0;
-    replaceForm.answers[0].custom = "voice";
-    replaceForm.choices(items);
-    replaceForm.focus = 1;
-    replaceForm.wheel.select(1, false);
-    replaceForm.input(items, Event::ClickB, 0, 0, t);
-    assert(replaceForm.page == Page::Replace && replaceForm.focus == 0);
-    replaceForm.input(items, Event::ClickA, 0, 0, t);
-    replaceForm.input(items, Event::ClickB, 0, 0, t);
-    assert(replaceForm.page == Page::Choices && replaceForm.answers[0].mask == 2 &&
-           replaceForm.answers[0].custom.empty() && replaceForm.focus == 1);
+    finishRead(choiceForm, items, t);
+    assert(choiceForm.voiceRow(items[0]) == -1 && choiceForm.skipRow(items[0]) == 2 &&
+           choiceForm.rowCount(items, items[0]) == 3);
+    choiceForm.answers[0].custom = "voice";
+    assert(!choiceForm.answers[0].valid(items[0]));
+    choiceForm.answers[0].custom.clear();
+    choiceForm.choose(items, 0);
+    assert(choiceForm.answers[0].mask == 1 && choiceForm.answers[0].custom.empty());
+    choiceForm.skip(items);
+    assert(choiceForm.answers[0].skipped && choiceForm.answers[0].mask == 0);
+    assert(choiceForm.focus == choiceForm.skipRow(items[0]));
+    choiceForm.stepSelection(items, t);
+    assert(!choiceForm.answers[0].skipped && choiceForm.answers[0].mask == 1 &&
+           choiceForm.focus == 0);
+  }
+  // A free-form question can still be explicitly skipped.
+  {
+    Items onlyNote{items[2]};
+    Form note;
+    note.open(onlyNote, advance, "note");
+    uint32_t t = 2000;
+    finishRead(note, onlyNote, t);
+    assert(note.page == Page::Choices && note.focus == note.voiceRow(onlyNote[0]) &&
+           note.rowCount(onlyNote, onlyNote[0]) == 2);
+    note.input(onlyNote, Event::ClickA, 0, 0, t);
+    assert(note.focus == note.skipRow(onlyNote[0]) && !note.answers[0].skipped);
+    note.input(onlyNote, Event::ClickB, 0, 0, t);
+    assert(note.answers[0].skipped && note.answers[0].custom.empty() &&
+           note.canSubmit(onlyNote));
   }
 
   // Single question single-select: direct hold-confirm on the wheel.
@@ -215,7 +238,9 @@ int main() {
   // Drag down one row selects option 1; a fresh hold confirms.
   dragDown(one, choices, t, 104);
   assert(one.focus == 1 && one.answers[0].mask == 2 && one.canSubmit(choices));
-  // A cycles all rows: option 2 selects, row 5 (voice) and row 6 (skip) do not.
+  assert(one.rowCount(choices, choices[0]) == 6 && one.skipRow(choices[0]) == 5 &&
+         one.voiceRow(choices[0]) == -1);
+  // A cycles all rows: options 2-4 select, row 5 is Skip and keeps the choice.
   one.input(choices, Event::ClickA, 0, 0, t);
   assert(one.focus == 2 && one.answers[0].mask == 4 && one.canSubmit(choices));
   // The programmatic wheel animation must not pull focus back to row 1.
@@ -225,8 +250,6 @@ int main() {
   one.input(choices, Event::ClickA, 0, 0, t);
   one.input(choices, Event::ClickA, 0, 0, t);
   assert(one.focus == 5 && one.answers[0].mask == 16 && one.canSubmit(choices));
-  one.input(choices, Event::ClickA, 0, 0, t);
-  assert(one.focus == 6 && one.canSubmit(choices));  // Skip requires an explicit tap.
   one.input(choices, Event::ClickA, 0, 0, t);
   assert(one.focus == 0 && one.answers[0].mask == 1 && one.canSubmit(choices));
   // Single-step selection (Waveshare PWR short) moves and selects the next row.
@@ -240,6 +263,14 @@ int main() {
     assert(ws.focus == 1 && ws.answers[0].mask == 2 && ws.canSubmit(choices));
     ws.stepSelection(choices, w);
     assert(ws.focus == 2 && ws.answers[0].mask == 4);
+    ws.stepSelection(choices, w);
+    ws.stepSelection(choices, w);
+    assert(ws.focus == 4 && ws.answers[0].mask == 16);
+    ws.stepSelection(choices, w);
+    assert(ws.focus == ws.skipRow(choices[0]) && ws.answers[0].mask == 16 &&
+           ws.canSubmit(choices));
+    ws.stepSelection(choices, w);
+    assert(ws.focus == 0 && ws.answers[0].mask == 1);
   }
   Items longOptions=choices;
   longOptions[0].options[1].label.assign(200,'b');
