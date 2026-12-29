@@ -38,8 +38,11 @@ bool answering, cancelled;
 #ifdef VIBERING_VOICE_CACHE
 bool attached, offline, replay, preparing, recovering, confirmed, wasSaving;
 uint32_t checkedAt;
+bool waitingLink = false, weakLink = false;
+constexpr size_t weakFrames = 2000 / voice::frameMs;
 
 void forgetClip() {
+  waitingLink = weakLink = false;
   if (attached) voice_cache::discard();
   attached = offline = replay = preparing = recovering = confirmed = wasSaving = false;
 }
@@ -97,7 +100,7 @@ bool newId(char prefix) {
 
 bool send(const char* type) {
 #ifdef VIBERING_VOICE_CACHE
-  if (offline) return false;
+  if (offline || waitingLink) return false;
 #endif
   JsonDocument doc;
   doc["type"] = type;
@@ -405,6 +408,32 @@ void leaveSession() {
 }
 
 #ifdef VIBERING_VOICE_CACHE
+bool awaitingLink() { return waitingLink; }
+
+bool suspendUpload() {
+  if (!attached || voice_cache::scopeChanged() || (!streamOpen() && !retrying())) return false;
+  if (waitingLink) return true;  // A new welcome invalidates the old session again.
+  if (retrying() && !voice_cache::saving() && !voice_cache::stored()) return false;
+  WS_TRACE("voice.suspend", phase, sent);
+  automatic = preparing = confirmed = false;
+  cancelled = waitingLink = offline = true;
+  id = "";  // Never cancel an old stream on the replacement connection.
+  if (!voice::recording()) {
+    uploadFailed("录音待补传");
+    if (!retrying() || !attached) return false;
+  }
+  return true;
+}
+
+bool resumeTarget(const companion::Projection& session) {
+  if (!waitingLink || !voice_cache::matchesTarget(session)) return false;
+  waitingLink = false;
+  WS_TRACE("voice.rejoined", phase, voice_cache::frames());
+  // Continue locally until stop. Only a fresh user gesture can open a new stream.
+  if (retrying()) message = "录音待补传";
+  return true;
+}
+
 void clearCache() {
   if (attached) reset();
   else voice_cache::discard();
@@ -447,7 +476,7 @@ void retry() {
   if (discarding || phase != Retry) return;
 #ifdef VIBERING_VOICE_CACHE
   if (attached) {
-    if (preparing || voice_cache::saving()) return;
+    if (waitingLink || preparing || voice_cache::saving()) return;
     if (!voice_cache::valid()) return finish("录音已失效，请重录");
     if (recovering && !confirmed) {
       confirmed = true;
@@ -544,7 +573,7 @@ bool poll(bool held) {
   if (phase == Retry && attached && !voice_cache::saving()) {
     if (wasSaving || now - checkedAt >= 1000) {
       checkedAt = now;
-      if (!voice_cache::valid()) {
+      if (!voice_cache::valid() || (waitingLink && !voice_cache::stored())) {
         finish("录音已失效，请重录");
         return true;
       }
@@ -573,6 +602,14 @@ bool poll(bool held) {
     const bool recording = voice::recording();
     voice::poll();
     if (latched ? stopRequested : !held) voice::stop();
+#ifdef VIBERING_VOICE_CACHE
+    // Stop visibly before the last second of the bounded local cache. Never
+    // keep recording only to discover at seal time that the tail cannot fit.
+    if (offline && voice::recording() && voice::samples()/voice::frameSamples >= voice_cache::maxFrames - 50) {
+      WS_TRACE("voice.local_limit", voice_cache::frames());
+      voice::stop();
+    }
+#endif
     if (recording && voice::ready()) {
       stopped = true;
       stoppedAt = now;
@@ -601,6 +638,7 @@ bool poll(bool held) {
     const bool redraw = recording && (stopped || (samples && shownSeconds != samples / voice::sampleRate));
     if (redraw) shownSeconds = samples / voice::sampleRate;
 #ifdef VIBERING_VOICE_CACHE
+    weakLink = pending >= weakFrames;
     if (attached && !replay && maxSeconds != 30 && !voice_cache::append(frames)) {
       // PSRAM pressure or >126 s: keep the original network stream, never
       // publish or retry the captured prefix as if it were a whole clip.
@@ -623,7 +661,8 @@ bool poll(bool held) {
       // In local-only mode the PSRAM copy owns each released ring slot.
       while (sent < frames) voice::releaseFrame(sent++);
       if (!voice::ready()) return redraw;
-      uploadFailed("等待重连");
+      WS_TRACE("voice.local_done", frames, peakBacklog);
+      uploadFailed("录音待补传");
       return true;
     }
 #endif
@@ -688,7 +727,7 @@ bool poll(bool held) {
 }
 
 bool receive(const String& key, const String& code, const String& text) {
-  if ((!streamOpen() && !directPending()) || key != id) return false;
+  if ((!streamOpen() && !directPending()) || !id.length() || key != id) return false;
 #ifdef VIBERING_VOICE_CACHE
   if (offline && code != "forbidden" && code != "unsupported" && code != "stale") return false;
 #endif
@@ -777,6 +816,7 @@ void draw(dial::Face& face, const char* title) {
                unsigned(ms / 1000), unsigned(ms % 1000 / 10));
       face.text(length, 0, -14, white, 270);
       const char* action = voice_cache::saving() ? "正在保存录音" :
+          waitingLink ? "等待网络重连" :
           preparing ? "正在校验录音" : recovering && !confirmed ? "长按 PWR 恢复" :
           "长按 PWR 确认重传";
       face.text(action, 0, 37, cyan, 280);
@@ -801,12 +841,17 @@ void draw(dial::Face& face, const char* title) {
   if ((phase == Starting || phase == Streaming) && voice::recording()) {
     face.text(voice::samples() ? "正在录音" : "准备录音", 0, -50, red, 240, 38);
     char timer[32];
-    snprintf(timer, sizeof(timer), "%u / %u 秒", unsigned(voice::samples()/voice::sampleRate), unsigned(maxSeconds));
+    unsigned limit = maxSeconds;
+#ifdef VIBERING_VOICE_CACHE
+    if (offline && limit > 125) limit = 125;
+#endif
+    snprintf(timer, sizeof(timer), "%u / %u 秒", unsigned(voice::samples()/voice::sampleRate), limit);
     face.text(timer, 0, 4, white, 220);
 #ifdef VIBERING_WS175C
     face.text(latched ? "短按 PWR 结束" : "松开 PWR 结束", 0, 58, white, 252);
 #ifdef VIBERING_VOICE_CACHE
-    if (offline) face.text("离线录音，结束后保存", 0, 96, orange, 260, 17);
+    if (offline) face.text(waitingLink ? "网络中断，本地录音中" : "本地录音，结束后补传", 0, 96, orange, 260, 17);
+    else if (weakLink) face.text("网络较慢，继续录音", 0, 96, orange, 260, 17);
     else
 #endif
     face.text(answering ? "松开后查看草稿" : automatic ? "转写后自动发送" : "转写后确认发送",

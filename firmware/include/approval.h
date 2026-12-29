@@ -125,7 +125,14 @@ struct TextPage {
 // two large decision cards unlock.
 struct Review {
   TextPage text;
-  bool choosing = false;
+  bool choosing = false, revisiting = false;
+  // Visual order (reject, allow) is opposite to the v1 protocol indices.
+  static int wirePick(int card) { return card == 0 ? 1 : card == 1 ? 0 : -1; }
+  void reread() {
+    choosing = false;
+    revisiting = true;
+    text.scroll.step(-text.scroll.maxPixel());
+  }
   uint32_t enteredAt = 0, serial = 0, seen = 0;
 
   void open(const std::string& tool, const std::string& reason, const std::string& args,
@@ -137,7 +144,7 @@ struct Review {
         (!reason.empty() && !layout(reason, reasonLimit, advance, &lines, "理由：")) ||
         (!args.empty() && !layout(args, argsLimit, advance, &lines, "参数："))) lines.clear();
     text.assign(std::move(lines));
-    choosing = false;
+    choosing = revisiting = false;
     enteredAt = now;
     ++serial;
   }
@@ -151,7 +158,7 @@ struct Review {
     if (text.lines.empty()) return false;
     const bool ready = text.scrollable()
         ? (!touching && text.atEnd() && !text.moving())
-        : (now - enteredAt >= readDwellMs);
+        : (!touching && !revisiting && now - enteredAt >= readDwellMs);
     if (!ready) return false;
     choosing = true;
     return true;

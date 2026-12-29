@@ -141,61 +141,56 @@ static void answerInput() {
   // Tap the centered card toggles a multi-select checkbox in place.
   assert(tap(dial::questionRow(0)) == Effect::Changed);
   assert(form.answers[0].mask == 1 && form.page == Page::Choices);
-  // Scroll the wheel to the More row, then activate it with PWR.
-  form.wheel.select(4, false);
-  form.tick(items, now += 16, false, false, 0, 0, true);
-  assert(form.focus == 4);
-  key(Event::ClickB);
-  assert(form.page == Page::More && form.focus == 0);
-  key(Event::ClickB);  // 重读题目
-  assert(form.page == Page::Prompt && form.rereading);
+  assert(form.navigate(items,false)==Effect::Changed && form.rereading);
   key(Event::LongA);
-  assert(form.page == Page::Choices && form.focus == 0);
-  // An expanded option opens its full text before selecting.
-  form.wheel.select(3, false);
+  assert(form.page==Page::Choices && form.answers[0].mask==1);
+  form.wheel.select(3,false);
+  form.tick(items,now+=16,false,false,0,0,true);
+  assert(tap(dial::questionRow(0))==Effect::Changed && form.page==Page::Choices && form.answers[0].mask==9);
+  // A choice question ends with Skip only; there is no voice row.
+  assert(form.voiceRow(q) == -1 && form.skipRow(q) == 4 && form.rowCount(items, q) == 5);
+  form.wheel.select(form.skipRow(q), false);
   form.tick(items, now += 16, false, false, 0, 0, true);
-  assert(form.focus == 3);
-  key(Event::ClickB);
-  assert(form.page == Page::OptionText && !form.answers[0].selected(3));
-  form.reader.scroll.step(100000);
-  form.tick(items, now += 16, false, false, 0, 0, true);
-  form.tick(items, now += 16, false, false, 0, 0, true);
-  assert(form.page == Page::Choices && form.focus == 3 && form.answers[0].mask == 9);
-  // More -> voice -> transcript draft. Back asks before discarding a draft.
-  form.focus = 4;
-  form.wheel.select(4, false);
-  key(Event::ClickB);
-  assert(form.page == Page::More);
-  key(Event::ClickA);
-  key(Event::ClickB);
-  assert(form.page == Page::Voice);
+  assert(tap(dial::questionRow(0)) == Effect::Changed);
+  assert(form.answers[0].skipped && form.answers[0].mask == 0 &&
+         form.focus == form.skipRow(q) && form.page == Page::Choices);
+  assert(form.navigate(items, true) == Effect::Changed);
+  assert(form.index == 1 && form.page == Page::Prompt);
+  form.tick(items, now, false, false, 0, 0, true);
+  form.tick(items, now += approval::readDwellMs, false, false, 0, 0, true);
+  assert(form.page == Page::Choices && form.focus == 0 &&
+         form.voiceRow(items[1]) == 0 && form.skipRow(items[1]) == 1 &&
+         form.rowCount(items, items[1]) == 2);
+  // Only the free-form question offers voice self-fill.
+  assert(tap(dial::questionRow(0)) == Effect::Changed && form.page == Page::Voice);
   form.transcribed(items, "draft", now);
   assert(form.page == Page::Draft && form.reader.atEnd());
   key(Event::LongA);
   assert(form.discardDraft && !form.draft.empty());
   key(Event::LongA);
   assert(!form.discardDraft && form.page == Page::Draft && !form.draft.empty());
-  tap(dial::draftAction(0));
-  assert(form.page == Page::Choices && form.answers[0].custom == "draft" &&
-         form.answers[0].mask == 9 && form.focus == 5);
-  // Next question (no options): skip via the wheel action rows.
-  key(Event::ClickB);
-  assert(form.index == 1 && form.page == Page::Prompt);
-  form.tick(items, now, false, false, 0, 0, true);
-  form.tick(items, now += approval::readDwellMs, false, false, 0, 0, true);
-  assert(form.page == Page::Choices && form.focus == 0);
+  // Short PWR cycles the draft actions. Using the draft is a tap.
+  assert(form.draftReady() && form.cyclesFocus() && form.focus == 0);
   key(Event::ClickA);
-  key(Event::ClickB);  // 跳过本题
-  assert(form.answers[1].skipped && form.focus == 3);
-  // All answers are valid and the last question's final row is Submit; only a
-  // hold may send, so a short PWR press is blocked.
-  assert(form.page == Page::Choices && form.index == 1 && form.focus == 3 &&
-         form.canSubmit(items));
-  assert(key(Event::ClickB) == Effect::Blocked && form.canSubmit(items));
+  assert(form.focus == 1 && form.page == Page::Draft && form.draft == "draft");
+  key(Event::ClickA);
+  key(Event::ClickA);
+  assert(form.focus == 0);
+  assert(tap(dial::draftAction(0)) == Effect::Changed);
+  assert(form.page == Page::Choices && form.answers[1].custom == "draft" &&
+         form.answers[1].mask == 0 && !form.answers[1].skipped &&
+         form.focus == form.voiceRow(items[1]) && form.submitFocus(items));
+  assert(form.navigate(items, true) == Effect::Blocked);
   key(Event::LongA);
   assert(form.page == Page::Prompt && form.index == 0);
   key(Event::LongA);  // has draft -> Exit dialog
+  assert(form.page == Page::Exit && form.focus == 0 && form.cyclesFocus());
+  assert(form.back(items) == Effect::Changed && form.page == Page::Choices &&
+         form.index == 0 && form.answers[1].custom == "draft");
+  key(Event::LongA);
   assert(form.page == Page::Exit);
+  key(Event::ClickA);
+  assert(form.focus == 1);
   assert(tap(dial::answerRow(1)) == Effect::Close);
 }
 

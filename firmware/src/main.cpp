@@ -22,6 +22,7 @@
 #include "retention.h"
 #include "motion.h"
 #include "dictation.h"
+#include "voice.h"
 #include "ota.h"
 #include "photo.h"
 #include "photo_render.h"
@@ -30,6 +31,7 @@
 #include "sound_events.h"
 #include "transport.h"
 #include "dial.h"
+#include "reply_text.h"
 #include "wifi_panel.h"
 #include "zenava_auth.h"
 
@@ -121,6 +123,9 @@ constexpr char homeKey[] = "home-v1";
 uint8_t cachedSlots = 0;
 #ifdef VIBERING_WS175C
 bool extendedHistory = false, historyStorage = false;
+// Only used to validate a reconnect; never render or act on the stale card.
+Task suspendedVoice;
+int suspendedQuestion = -1;
 #endif
 bool resuming = false;
 dial::Battery battery{-1, false};
@@ -194,8 +199,13 @@ bool ready() {
 }
 bool canSubmit() {
   if (!ready() || dictation::active()) return false;
-  return current().card.approval ? review.choosing && pick >= 0 && pick < 2 :
-         form.canSubmit(current().card.items);
+  if (current().card.approval) return review.choosing && pick >= 0 && pick < 2;
+  if (!form.canSubmit(current().card.items)) return false;
+#ifdef VIBERING_WS175C
+  return form.submitFocus(current().card.items);
+#else
+  return true;
+#endif
 }
 bool voiceAnswer() { return ready() && form.active() && form.page == questions::Page::Voice; }
 bool voiceAvailable() { return session.caps.prompt && session.caps.pcm && !form.voiceDenied; }
@@ -204,6 +214,10 @@ bool historyOpen() {
          (preview() || (available() && !current().id.empty()));
 }
 bool canDictate() { return historyOpen() && available() && current().voice(session.caps); }
+bool pairedQuestion() {
+  return ready() && !current().card.approval && form.page == questions::Page::Choices &&
+         current().card.items[form.index].rejectIndex() >= 0;
+}
 bool touchHoldTarget(int sx, int sy) {
   if (!ready()) return false;
   if (current().card.approval) {
@@ -213,7 +227,11 @@ bool touchHoldTarget(int sx, int sy) {
       !form.canSubmit(current().card.items)) return false;
   const auto& items = current().card.items;
   if (form.index < 0 || form.index >= int(items.size())) return false;
-  if (form.focus < 0 || form.focus >= form.rowCount(items, items[form.index])) return false;
+  if (pairedQuestion()) {
+    const int card = form.pickedCard(items[form.index]);
+    return card >= 0 && dial::approvalCards[card].contains(sx, sy);
+  }
+  if (!form.selectedRow(items[form.index], form.focus)) return false;
   const dial::Box b = dial::questionRow(form.focus * dial::questionPitch - form.wheel.pixel());
   return b.contains(sx, sy);
 }
@@ -222,7 +240,7 @@ bool marqueeActive() {
   const auto& items = current().card.items;
   if (form.index < 0 || form.index >= int(items.size())) return false;
   const auto& q = items[form.index];
-  if (form.focus < 0 || form.focus >= int(q.options.size())) return false;
+  if (q.rejectIndex() >= 0 || form.focus < 0 || form.focus >= int(q.options.size())) return false;
   const auto& o = q.options[form.focus];
   const int avail = dial::questionTextAvail(dial::questionRow(0).w);
   if (lcd.textWidth(o.label.c_str(), &lgfx::fonts::efontCN_24) > avail) return true;
@@ -253,7 +271,7 @@ void updateHistory(bool keepPlace = false) {
   if (saved && !saved->reply.empty()) {
     replyStart = history.size();
     history.emplace_back(saved->previous ? "此前回复" : "最新回复");
-    append(saved->reply);
+    reply_text::render(saved->reply, append);
   }
   reader.layout(history.size(), oldStart, replyStart, keepPlace);
 #ifdef VIBERING_WS175C
@@ -308,6 +326,30 @@ void invalidate() {
   const bool reading = historyOpen();
   const bool uncertain = receipt.pending() || dictation::directPending();
   photoSync.reset();
+#ifdef VIBERING_WS175C
+  const bool suspended = dictation::awaitingLink();
+  if (zenava::mayDisplay() && (suspended || !current().id.empty()) && dictation::suspendUpload()) {
+    if (!suspended) {
+      suspendedQuestion = form.active() ? form.index : -1;
+      if (suspendedQuestion >= 0) suspendedVoice = current();
+      else {
+        suspendedVoice.id = current().id;
+        suspendedVoice.turn = current().turn;
+      }
+    }
+    resuming |= session.synced && session.caps.preview;
+    session = {};
+    deck.disconnect();
+    page = focus = 0;
+    detail = true;
+    form = {};
+    review = {};
+    yesterday.reset();
+    resetTouchConfirm();
+    dirty = true;
+    return;
+  }
+#endif
   dictation::leaveSession();
   if (session.synced && session.caps.preview) resuming = true;
   session = {};
@@ -461,6 +503,9 @@ void expireHistory(uint32_t now) {
   checked = now;
   const auto selected = focusedKey();
   if (!deck.expireMs(wallMillis())) return;
+#ifdef VIBERING_WS175C
+  if (dictation::awaitingLink()) return;
+#endif
   saveHome();
   const int index = deck.position(selected);
   if (index < 0) {
@@ -541,6 +586,41 @@ bool snapshot(JsonObjectConst root) {
   // A pending prompt may already have advanced the turn. Keep only its
   // receipt view, never a recording or a draft, while the same task remains.
   const bool pendingPrompt = index >= 0 && dictation::directPending() && !next.tasks[index].waiting();
+#ifdef VIBERING_WS175C
+  if (dictation::awaitingLink()) {
+    // A reconnect may begin with an empty synchronization frame. No grant
+    // to transmit until the real destination is present and verified.
+    if (next.tasks.empty()) return true;
+    const int live = next.find(suspendedVoice.id);
+    const bool answer = suspendedQuestion >= 0;
+    const bool sameTarget = live >= 0 && suspendedVoice.sameTurn(next.tasks[live]) &&
+        (!answer || (suspendedVoice.sameAction(next.tasks[live]) &&
+          suspendedQuestion < int(next.tasks[live].card.items.size()) && selectable(next.tasks[live])));
+    updateDeck(session, next);
+    session = std::move(next);
+    const int pos = deck.positionOfLive(live);
+    if (sameTarget && pos >= 0 && dictation::resumeTarget(session)) {
+      page = pos / pageSize;
+      focus = pos % pageSize;
+      detail = true;
+      if (answer) {
+        form.open(current().card.items, dial::approvalAdvance, current().answerKey());
+        form.index = suspendedQuestion;
+        form.show(questions::Page::Voice);
+      }
+      updateHistory();
+      keys.drain();
+    } else {
+      notice = "目标已变，录音未发送";
+      noticeAt = millis();
+      moveTo(0, false);
+    }
+    suspendedVoice = {};
+    suspendedQuestion = -1;
+    dirty = true;
+    return true;
+  }
+#endif
   updateDeck(session, next);
   index = index >= 0 ? deck.positionOfLive(index) : deck.position(selected);
   if (first && !detail) {
@@ -584,7 +664,8 @@ void submit() {
            unsigned(esp_random()), unsigned(esp_random()), unsigned(esp_random()), unsigned(esp_random()));
   JsonDocument doc;
   String text;
-  if (!companion::decision(doc, t, session.caps, command, pick, t.card.approval ? nullptr : &form) ||
+  if (!companion::decision(doc, t, session.caps, command, t.card.approval ? approval::Review::wirePick(pick) : -1,
+                           t.card.approval ? nullptr : &form) ||
       serializeJson(doc, text) != measureJson(doc) || text.length() != measureJson(doc))
     return finish("请到工作台处理");
   if (!attempted.insert(t.card.request).second) return finish("请到工作台核对");
@@ -749,6 +830,9 @@ const char* unavailableReason(const Task& task) {
 }
 
 void details() {
+#ifdef VIBERING_WS175C
+  if (dictation::awaitingLink()) return dictation::draw(face, "语音录音");
+#endif
   const auto& task = current();
   const int index = indexOf(focus);
   const auto st = slotState(focus);
@@ -903,7 +987,7 @@ void drawSystem() {
 #ifdef VIBERING_WS175C
   else {
     String info = wsstore::available() ? "32 MiB  v" VIBERING_VERSION : "16 MiB  v" VIBERING_VERSION;
-    if (menu.onUpdate()) info += "  PWR 检查";
+    if (menu.onUpdate()) info += "  点按检查";
     face.text(info.c_str(), 0, -107, muted, 316, 17);
   }
 #else
@@ -954,7 +1038,7 @@ const char* dailyMessage() {
   if (yesterday.state == daily::State::Denied) return "统计不可用，请核对授权";
   if (yesterday.state == daily::State::NotReady) return "昨日数据尚未就绪";
   if (yesterday.state == daily::State::Failed)
-    return waveshare ? "获取失败，按 PWR 重试" : "获取失败，按 B 重试";
+    return waveshare ? "获取失败，点按重试" : "获取失败，按 B 重试";
   return "正在获取昨日统计";
 }
 
@@ -989,7 +1073,7 @@ void drawMenu() {
   else if (menu.section == settings::Voice && values[ToggleRecord])
     label("按 B 0.8 秒启动，短按结束", 0, -107, muted);
   else if (menu.onPreview()) label(waveshare ? "长按 PWR 切换消息范围" : "B 试听  长按 B 切换消息范围", 0, -107, muted);
-  else label(waveshare ? "点按修改" : "A 切换  B 修改", 0, -107, muted);
+  else label(waveshare ? "PWR 切换 · 点按修改" : "A 切换  B 修改", 0, -107, muted);
   face.beginMenuRows(menu.rows(), menu.list.pixel());
   for (int i = 0; i < menu.rows(); ++i) {
     const auto row = dial::menuRow(i, menu.list.pixel());
@@ -1049,9 +1133,12 @@ void render(uint32_t now) {
   }
   splashDrawn = false;
   // The centered option's marquee keeps repainting only on the choice page.
-  if (!dirty && detail && !menu.open && keys.idle() && values[Animation] &&
+  if (!dirty && detail && !menu.open && keys.idle() &&
       now-lastFrame >= 45 && marqueeActive())
     dirty = true;
+  static bool hadPowerPrompt = false;
+  if (hadPowerPrompt && !powerPrompt) dirty = true;  // Restore the page under a cancelled ring.
+  hadPowerPrompt = powerPrompt;
   if (powerPrompt && !shuttingDown && now-lastFrame >= 50) dirty = true;
   if (menu.open && menu.section == settings::Connection && now-lastFrame >= 1000) dirty = true;
   if (menu.open && menu.section == settings::Diagnostics && now-lastFrame >= 250) dirty = true;
@@ -1066,7 +1153,7 @@ void render(uint32_t now) {
   // Restore the narrow left strip from the unchanged sprite as the back
   // indicator follows the finger. Never commit navigation before release.
   static int previousDrag = 0;
-  const bool zoneDrag = buffered && ready() && current().card.approval && review.choosing &&
+  const bool zoneDrag = buffered && ready() && ((current().card.approval && review.choosing) || pairedQuestion()) &&
                         keys.touching() && dial::approvalZone.contains(keys.touchX, keys.touchY);
   const int drag = buffered && !powerPrompt && !zoneDrag && (menu.open || detail)
                        ? min(100, keys.backDrag()) : 0;
@@ -1200,7 +1287,8 @@ void tap(int x, int y) {
       const int pending = nextPending();
       if (pending >= 0) return moveTo(pending, true);
       for (int i = 0; i < int(session.tasks.size()); ++i)
-        if (session.tasks[i].waiting()) return moveTo(deck.positionOfLive(i), true);
+        if (session.tasks[i].waiting() && deck.positionOfLive(i) >= 0)
+          return moveTo(deck.positionOfLive(i), true);
     }
     int target = x*x+y*y < 116*116 ? focus : dial::sector(x, y);
     for (int i = 0; i < pageSize; ++i) {
@@ -1242,6 +1330,8 @@ void activateRow() {
     else if (menu.row == settings::sleepRow) {
       menu = {};
       sleepDial();
+    } else if (menu.onShutdown()) {
+      menuError = "请长按 PWR 关机";
     }
 #endif
   } else if (menu.onPreview()) {
@@ -1291,9 +1381,10 @@ void menuInput(settings::Event event, int x, int y) {
       if (!dailyFromHome) return menu.back();
       menu = {};
       moveTo(indexOf(focus), false);
-    } else if (event == Event::ClickB &&
-               (yesterday.state == daily::State::Failed || yesterday.state == daily::State::NotReady))
-      yesterday.reset();
+    } else if ((event == Event::ClickB && !waveshare) || (event == Event::Tap && waveshare)) {
+      if (yesterday.state == daily::State::Failed || yesterday.state == daily::State::NotReady)
+        yesterday.reset();
+    }
     return;
   }
   if (wifi_panel::active()) return wifi_panel::input(event, x, y, millis());
@@ -1323,7 +1414,9 @@ void menuInput(settings::Event event, int x, int y) {
 #endif
   if (menu.onUpdate() && event == Event::Confirm) updateFirmware(true);
   else if (event == Event::ClickB) {
-    if (menu.inside) activateRow();
+    // Waveshare short PWR only moves. Tap enters a section or runs the row.
+    if (waveshare) menu.navigate(Event::ClickA);
+    else if (menu.inside) activateRow();
     else enterSection();
   } else if (event == Event::Tap) {
     if (!menu.inside) {
@@ -1354,7 +1447,7 @@ void menuAction(settings::Event event, int x, int y) {
     sound::play(Cue::Back);
   else if ((!old.inside && menu.inside) || wifi_panel::active() || revokeConfirm)
     sound::play(Cue::Enter);
-  else if (event == Event::ClickA)
+  else if (event == Event::ClickA || (waveshare && event == Event::ClickB && !menu.onDaily()))
     sound::play((menu.inside ? menu.row : menu.section) == 0 ? Cue::Wrap : Cue::Step);
   else if (old.inside && (event == Event::ClickB || event == Event::Tap)) {
     if (menu.section == settings::Alerts && (waveshare || menu.row != 0)) return; // preview or mute
@@ -1428,15 +1521,20 @@ void input(uint32_t now) {
   // release-to-shutdown path below then stays blocked for this press.
   static bool pwrClaimed = false;
   if (!b) pwrClaimed = false;
-  else if (keys.confirming() || keys.recordingHold() || dictation::active()) pwrClaimed = true;
+  else if (keys.confirming() || keys.recordingHold() || dictation::active() ||
+           dictation::directPending()) pwrClaimed = true;
+  const bool pwrWasHolding = powerKey.holding();
   const bool pwrWasArmed = powerKey.armed();
+  const bool allowPowerHold = settings::powerHoldAllowed(menu.open, detail, wakeSplash.showing(now));
   if (powerKey.poll(now, ws::hasPower(), b,
-                    pwrClaimed || screen.asleep || touched || receipt.pending() ||
-                    ota::status().installing())) {
+                    pwrClaimed || !allowPowerHold || screen.asleep || touched ||
+                    receipt.pending() || ota::status().installing() ||
+                    dictation::protectedInput() || dictation::directPending())) {
     shuttingDown = true;
     sound::farewell(now);
   }
   if (!pwrWasArmed && powerKey.armed()) sound::play(Cue::Power);
+  dirty |= pwrWasHolding != powerKey.holding() || pwrWasArmed != powerKey.armed();
   if (shuttingDown) return;
   // BOOT short-click sleeps from any screen. The press that woke the
   // panel must not sleep it again on release; long BOOT holds do nothing.
@@ -1521,7 +1619,14 @@ void input(uint32_t now) {
   }
   const bool waitingPrompt = dictation::directPending();
   if (!waitingPrompt && dictation::active()) {
-    if (dictation::protectedInput() && !canDictate() && !(voiceAnswer() && voiceAvailable())) {
+#ifdef VIBERING_WS175C
+    // The transport task can drop the link between loop() and this sample.
+    if (session.synced && !transportOnline()) invalidate();
+    const bool localCapture = dictation::awaitingLink();
+#else
+    constexpr bool localCapture = false;
+#endif
+    if (!localCapture && dictation::protectedInput() && !canDictate() && !(voiceAnswer() && voiceAvailable())) {
       dictation::cancel();
       keys.drain();
       dirty = true;
@@ -1556,13 +1661,16 @@ void input(uint32_t now) {
   Event event = dictation::protectedInput()
       ? dictation::gesture(keys, now, a, b, touched, touch.x-cx, touch.y-cy)
       : keys.poll(now, a, b, touched, !menu.open && (receipt.pending() || waitingPrompt),
-                  canSubmit() || revokeConfirm || systemConfirm || wifi_panel::confirmingDelete() || menu.onPreview(),
+                  canSubmit() || revokeConfirm || systemConfirm ||
+                  wifi_panel::confirmingDelete() || menu.onPreview(),
                   touch.x-cx, touch.y-cy,
                   (canDictate() || (voiceAnswer() && voiceAvailable())) && !dictation::active(),
                   !menu.open && !detail, menu.onPreview(),
                   // The 1.75C PWR key is toggle-only: a long hold would
-                  // otherwise run into the PMU hardware power-off.
-                  canDictate() && (waveshare || values[ToggleRecord]), choiceTap);
+                  // otherwise run into the PMU hardware power-off. Voice
+                  // answers use the same 0.8 s hold the page asks for.
+                  (canDictate() || (waveshare && voiceAnswer() && voiceAvailable())) &&
+                  (waveshare || values[ToggleRecord]), choiceTap);
   if (keys.confirming() || keys.chording() || keys.centerHold()) {
     const auto beat = sound::beat(previous, keys.progress());
     sound::play(beat);
@@ -1673,6 +1781,10 @@ void input(uint32_t now) {
           dirty = true;
           event = Event::None;
         } else if (event == Event::Tap || event == Event::Older || event == Event::Newer) {
+          if (event == Event::Newer && !review.text.scrollable()) {
+            review.skipReading();
+            dirty = true;
+          }
           event = Event::None;
         }
         if (review.text.pixel() != before || review.text.moving() != wasMoving) dirty = true;
@@ -1681,6 +1793,15 @@ void input(uint32_t now) {
           dirty = true;
         }
       } else {
+        if (event == Event::Older) {
+          review.reread();
+          decisionDrag = false;
+          resetTouchConfirm();
+          keys.block();
+          sound::play(Cue::Page);
+          dirty = true;
+          return;
+        }
         const bool inZone = keys.touching() && dial::approvalZone.contains(keys.touchX, keys.touchY);
         if (keys.touching()) {
           if (inZone) decisionDrag = true;
@@ -1703,12 +1824,42 @@ void input(uint32_t now) {
           decisionDrag = false;
         }
       }
+    } else if (pairedQuestion()) {
+      const auto& q = card.items[form.index];
+      if (event == Event::Older || event == Event::Newer) {
+        form.navigate(card.items, event == Event::Older && !form.last(card.items));
+        sound::play(Cue::Page);
+        dirty = true;
+        event = Event::None;
+      } else if (keys.touching() && dial::approvalZone.contains(keys.touchX, keys.touchY)) {
+        const int dx = keys.horizontalDrag();
+        if (abs(dx) > 24 && form.pickedCard(q) != (dx > 0 ? 1 : 0)) {
+          form.pickCard(card.items, dx > 0 ? 1 : 0);
+          sound::play(Cue::Step);
+          dirty = true;
+        }
+      } else if (decisionDrag && event == Event::LongA) event = Event::None;
+      decisionDrag = keys.touching() && dial::approvalZone.contains(keys.touchX, keys.touchY);
     } else if (form.active() && (form.reading() || form.page == questions::Page::Choices)) {
       const auto beforePage = form.page;
       const int beforeFocus = form.focus;
       const uint32_t beforeSnaps = form.wheel.snaps;
-      if (form.tick(card.items, now, keys.touching(), keys.verticalDrag(), keys.touchY,
-                    touch.y-cy, values[Animation])) dirty = true;
+      if (keys.touching() && !keys.verticalDrag())
+        form.navigating = form.page == questions::Page::Choices &&
+            form.navigationZone(card.items[form.index], keys.touchX, keys.touchY);
+      const bool navigate = form.navigating;
+      if (!keys.touching()) form.navigating = false;
+      const bool swipe = event == Event::Newer || event == Event::Older;
+      if (navigate && swipe) {
+        const auto result = form.navigate(card.items, event == Event::Older);
+        if (result == questions::Effect::Blocked) sound::play(Cue::Blocked);
+        dirty = true;
+      } else if (form.page == questions::Page::Prompt &&
+                 form.reader.atEnd() && event == Event::Newer) {
+        form.choices(card.items);
+        dirty = true;
+      } else if (form.tick(card.items, now, keys.touching() && !navigate, keys.verticalDrag() && !navigate,
+                           keys.touchY, touch.y-cy, values[Animation])) dirty = true;
       if (form.page != beforePage) {
         sound::play(Cue::Page);
       } else if (form.focus != beforeFocus) {
@@ -1790,10 +1941,15 @@ void input(uint32_t now) {
       uiDoubleBuzz(now);
       return submit();
     }
-    if (event == Event::ClickB && form.page == questions::Page::Choices && waveshare) {
+    if (event == Event::ClickB && waveshare &&
+        (form.page == questions::Page::Choices || form.cyclesFocus())) {
       const int beforeFocus = form.focus;
-      form.stepSelection(current().card.items, now);
-      if (form.focus != beforeFocus) {
+      const bool beforeDiscard = form.discardSelected;
+      if (form.page == questions::Page::Choices)
+        form.stepSelection(current().card.items, now);
+      else
+        form.input(current().card.items, Event::ClickA, 0, 0, now);
+      if (form.focus != beforeFocus || form.discardSelected != beforeDiscard) {
         sound::play(Cue::Step);
         uiBuzz(now, 18);
       }
@@ -1975,6 +2131,8 @@ DisplayStatus displayStatus() {
 
 void onCompanionScopeReset() {
 #ifdef VIBERING_WS175C
+  suspendedVoice = {};
+  suspendedQuestion = -1;
   dictation::clearCache();
 #endif
   invalidate();
@@ -2098,8 +2256,17 @@ void loop() {
   transportLoop();
 #ifdef VIBERING_WS175C
   flashdiag::update(ota::status());
-  flashdiag::tick();
+  if (!voice::recording()) flashdiag::tick();
   dictation::tickCache();
+  if (!dictation::awaitingLink() && !suspendedVoice.id.empty()) {
+    suspendedVoice = {};
+    suspendedQuestion = -1;
+    if (const auto* status = dictation::resultMessage()) {
+      notice = status;
+      noticeAt = millis();
+    }
+    moveTo(0, false);
+  }
   if (!ota::status().installing() && !dictation::active() && !history_cache::busy())
     private_cache::tick();
 #else

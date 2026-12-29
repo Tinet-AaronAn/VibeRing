@@ -248,6 +248,11 @@ void tick() {
   } else eraseThrough = 0;
 }
 
+bool matchesTarget(const companion::Projection& session) {
+  return session.synced && state != Empty && state != Local && !scopeChanged() &&
+         private_cache::ready() && !expired() && matches(session);
+}
+
 bool reconcile(const companion::Projection& session) {
   if (scopeChanged()) discard();
   if (!session.synced || !private_cache::ready()) return false;

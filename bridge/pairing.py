@@ -119,11 +119,13 @@ def _flash_diagnostics(device):
     if type(reply.get("available")) is not bool or not isinstance(events, list) or len(events) > 16:
         raise ValueError("设备返回的持久化诊断日志无效")
     for item in events:
-        if not isinstance(item, dict) or item.get("type") not in ("boot", "wifi", "ota"):
+        if not isinstance(item, dict) or item.get("type") not in ("boot", "wifi", "ota", "audioWrite"):
             raise ValueError("设备返回的持久化诊断事件无效")
         limits = {k: (0, 2**32 - 1) for k in ("seq", "boot", "ms")}
         labels = {"type"}
-        if item["type"] == "ota":
+        if item["type"] == "audioWrite":
+            limits.update(writeMs=(0, 2**31 - 1), tlsError=(-2**31, 2**31 - 1), queued=(0, 255))
+        elif item["type"] == "ota":
             labels.update(("stage", "error"))
             if item.get("stage") not in ("check", "install") or item.get("error") not in OTA_ERRORS:
                 raise ValueError("未知 OTA 诊断事件")
