@@ -297,7 +297,11 @@ void Face::decisionCards(const std::string& reject, const std::string& allow, in
     }
   }
   if (!last && pick >= 0) {
+#ifdef VIBERING_WS175C
+    text("短按 PWR 下一题", 0, 130, cyan, 244, 17);
+#else
     text("下滑下一题 · 上滑重读", 0, 130, cyan, 244, 17);
+#endif
     return;
   }
   text(pick < 0 ? "点选或左右滑动选择" : "已选中，按住确认发送", 0, 130,

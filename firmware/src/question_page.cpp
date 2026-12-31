@@ -200,6 +200,12 @@ void Face::questionPage(int slot, const questions::Items& items, const questions
 #endif
   const char* hint;
   uint16_t hintInk = muted;
+#ifdef VIBERING_WS175C
+  if (answer.valid(q) && !f.last(items)) {
+    hint = "短按 PWR 下一题";
+    hintInk = cyan;
+  } else
+#endif
   if (f.focus == f.skipRow(q)) {
 #ifdef VIBERING_WS175C
     hint = "点按跳过";

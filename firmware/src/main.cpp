@@ -1944,12 +1944,15 @@ void input(uint32_t now) {
     if (event == Event::ClickB && waveshare &&
         (form.page == questions::Page::Choices || form.cyclesFocus())) {
       const int beforeFocus = form.focus;
+      const auto beforePage = form.page;
       const bool beforeDiscard = form.discardSelected;
       if (form.page == questions::Page::Choices)
-        form.stepSelection(current().card.items, now);
+        form.advanceOrStep(current().card.items, now);
       else
         form.input(current().card.items, Event::ClickA, 0, 0, now);
-      if (form.focus != beforeFocus || form.discardSelected != beforeDiscard) {
+      if (form.page != beforePage) {
+        sound::play(Cue::Page);
+      } else if (form.focus != beforeFocus || form.discardSelected != beforeDiscard) {
         sound::play(Cue::Step);
         uiBuzz(now, 18);
       }

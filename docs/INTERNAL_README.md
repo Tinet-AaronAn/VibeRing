@@ -1,4 +1,4 @@
-# VibeRing v2.5.0 · 运行架构与研发说明
+# VibeRing v2.6.6 · 运行架构与研发说明
 
 M5Stack StopWatch（16 MB）与 Waveshare ESP32-S3-Touch-AMOLED-1.75C（32 MB）均通过 Wi-Fi 直连 Zenava Harness。工作台负责设备授权、会话快照、语音转写与命令仲裁；设备负责网络选择、466 × 466 圆屏界面、音频采集和本地确认。电脑端通过 USB 管理网络、照片、诊断和刷写，不参与运行时转发。
 

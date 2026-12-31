@@ -281,6 +281,63 @@ int main() {
     ws.stepSelection(choices, w);
     assert(ws.focus == 0 && ws.answers[0].mask == 1 && ws.submitFocus(choices));
   }
+  // Waveshare PWR short on a multi-question batch: before a valid answer it
+  // moves focus; once the current question is valid and another follows, the
+  // same short press advances to the next question and keeps the answer.
+  {
+    Form ws;
+    ws.open(items, advance, task.answerKey());
+    uint32_t w = 7000;
+    finishRead(ws, items, w);
+    assert(ws.page == Page::Choices && ws.index == 0 && ws.focus == 0 &&
+           !ws.answers[0].filled());
+    assert(ws.advanceOrStep(items, w) == Effect::Changed);
+    assert(ws.index == 0 && ws.page == Page::Choices && ws.focus == 1 &&
+           ws.answers[0].mask == 2);
+    // The navigation zone follows the focused card's settled centre while
+    // the wheel animates, so a swipe started at the screen centre does not
+    // fall through to the wheel and overwrite the chosen row.
+    assert(ws.navigationZone(items[0], 0, 0));
+    assert(!ws.navigationZone(items[0], 0, 96));
+    // A second short press advances instead of selecting option 3.
+    assert(ws.advanceOrStep(items, w) == Effect::Changed);
+    assert(ws.index == 1 && ws.page == Page::Prompt && ws.answers[0].mask == 2);
+    // Question 2 is multi-select. Before anything is checked, PWR only moves
+    // focus and never toggles a box.
+    finishRead(ws, items, w);
+    assert(ws.page == Page::Choices && ws.index == 1 && ws.focus == 0 &&
+           ws.answers[1].mask == 0);
+    assert(ws.advanceOrStep(items, w) == Effect::Changed);
+    assert(ws.index == 1 && ws.page == Page::Choices && ws.focus == 1 &&
+           ws.answers[1].mask == 0);
+    settle(ws, items, w);
+    assert(ws.input(items, Event::Tap, dial::questionRow(0).x, dial::questionRow(0).y, w) ==
+           Effect::Changed && ws.answers[1].mask == 2 && ws.focus == 1);
+    // Once at least one field is checked, PWR advances to question 3 without
+    // scrolling the wheel onto another row or changing the mask.
+    assert(ws.advanceOrStep(items, w) == Effect::Changed);
+    assert(ws.index == 2 && ws.page == Page::Prompt && ws.answers[1].mask == 2);
+    // On the last question the same key keeps cycling focus for selection.
+    finishRead(ws, items, w);
+    assert(ws.page == Page::Choices && ws.index == 2 && ws.focus == ws.voiceRow(items[2]));
+    assert(ws.advanceOrStep(items, w) == Effect::Changed);
+    assert(ws.index == 2 && ws.page == Page::Choices && ws.focus == ws.skipRow(items[2]));
+    // A two-card consent question in a batch selects on the first press and
+    // advances on the next one, keeping the chosen card.
+    Form two;
+    Items pairItems{items[0], items[1]};
+    pairItems[0].options.resize(2);
+    pairItems[0].options[0].label = "拒绝";
+    pairItems[0].options[1].label = "允许";
+    two.open(pairItems, advance, "pair-batch");
+    uint32_t t2 = 9000;
+    finishRead(two, pairItems, t2);
+    assert(two.page == Page::Choices && two.pickedCard(pairItems[0]) == -1);
+    assert(two.advanceOrStep(pairItems, t2) == Effect::Changed);
+    assert(two.index == 0 && two.answers[0].mask == 1);
+    assert(two.advanceOrStep(pairItems, t2) == Effect::Changed);
+    assert(two.index == 1 && two.page == Page::Prompt && two.answers[0].mask == 1);
+  }
   {
     Items multi{items[1]};
     Form pick;

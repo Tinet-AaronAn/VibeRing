@@ -139,7 +139,10 @@ struct Form {
   bool navigating = false;
   bool navigationZone(const Item& q, int x, int y) const {
     if (y <= -142 || y >= 142) return true;
-    return selectedRow(q, focus) && dial::questionRow(focus * dial::questionPitch - wheel.pixel()).contains(x, y);
+    // The focused card always settles at the screen centre; using that slot
+    // (instead of the animating wheel offset) keeps a swipe started right
+    // after a PWR/tap transition from falling through to the option wheel.
+    return selectedRow(q, focus) && dial::questionRow(0).contains(x, y);
   }
 
   void choices(const Items& items) {
@@ -331,6 +334,16 @@ struct Form {
     focusAt = now;
     if (focus < int(q.options.size())) autoSelect(q, focus);
     return Effect::Changed;
+  }
+
+  // Waveshare PWR short. A valid answer on a non-final question moves on to
+  // the next question instead of stepping the focus, which would overwrite
+  // a single-select answer with the next option. Otherwise it steps focus.
+  Effect advanceOrStep(const Items& items, uint32_t now) {
+    if (page != Page::Choices) return Effect::Blocked;
+    if (!active() || index < 0 || index >= int(items.size())) return Effect::Blocked;
+    if (!last(items) && answers[index].valid(items[index])) return navigate(items, true);
+    return stepSelection(items, now);
   }
 
   Effect readerInput(const Items& items, settings::Event event, int x, int y) {
