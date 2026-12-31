@@ -278,6 +278,7 @@ inline void parseCard(JsonObjectConst obj, const Caps& caps, Fits fits,
 struct Projection {
   Caps caps;
   std::vector<Task> tasks;
+  std::vector<std::string> archived;
   uint64_t rev = 0;
   bool synced = false;
   uint32_t photoRev = 0;  // CRC32 of the owner photo, when the workbench has one.
@@ -306,6 +307,18 @@ struct Projection {
     rev = root["rev"].as<uint64_t>();
     tasks.clear();
     tasks.reserve(list.size());
+    archived.clear();
+    if (!root["archived"].isNull()) {
+      const auto list = root["archived"].as<JsonArrayConst>();
+      if (!list || list.size() > size_t(maxArchived)) return false;
+      archived.reserve(list.size());
+      for (JsonVariantConst value : list) {
+        const auto id = field(value);
+        if (!identifier(id)) return false;
+        for (const auto& other : archived) if (other == id) return false;
+        archived.push_back(id);
+      }
+    }
     for (JsonObjectConst obj : list) {
       const auto id = field(obj["id"]);
       if (!identifier(id) || find(id) != -1) return false;

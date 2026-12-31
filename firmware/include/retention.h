@@ -109,8 +109,21 @@ struct Row {
 class Deck {
   std::vector<Row> rows;
   std::vector<size_t> visible;
+  std::vector<uint64_t> archivedKeys;
   uint64_t clock = 0;
   bool extended = false;
+
+  bool archivedKey(uint64_t id) const {
+    return std::find(archivedKeys.begin(), archivedKeys.end(), id) != archivedKeys.end();
+  }
+  void rememberArchived(uint64_t id) {
+    if (archivedKey(id)) return;
+    if (archivedKeys.size() >= 128) archivedKeys.erase(archivedKeys.begin());
+    archivedKeys.push_back(id);
+  }
+  void forgetArchived(uint64_t id) {
+    archivedKeys.erase(std::remove(archivedKeys.begin(), archivedKeys.end(), id), archivedKeys.end());
+  }
 
   void rankRows() {
     unsigned rank = 0;
@@ -187,6 +200,7 @@ class Deck {
         }
         continue;
       }
+      if (archivedKey(item.stamp.id)) continue;
       item.live = -1;
       item.observed = {};
       rows.push_back(std::move(item));
@@ -257,6 +271,7 @@ class Deck {
   void liveOnly(const companion::Projection& current) {
     rows.clear();
     visible.clear();
+    archivedKeys.clear();
     for (size_t i = 0; i < current.tasks.size(); ++i) {
       rows.emplace_back();
       rows.back().live = int(i);
@@ -300,6 +315,7 @@ class Deck {
     for (int i = int(next.tasks.size()) - 1; i >= 0; --i) {
       const auto& task = next.tasks[i];
       const auto id = key(task.id), turn = key(task.turn);
+      forgetArchived(id);
       auto* row = find(id);
       if (!row) {
         rows.emplace_back();
@@ -348,6 +364,24 @@ class Deck {
         std::swap(row, *wanted);
       }
     }
+    // Archived ids come from the workbench and are authoritative: hide any
+    // locally retained row immediately instead of waiting for its preview to
+    // age out. A row still present in the live feed wins over a stale id.
+    for (const auto& archived : next.archived) {
+      const auto id = key(archived);
+      rememberArchived(id);
+      auto* row = find(id);
+      if (!row || row->live >= 0 || row->hidden) continue;
+      row->hidden = true;
+      row->stamp.rank = 0;
+      row->waiting = false;
+      row->preview = {};
+      row->observed = {};
+      if (!row->stamp.ended && now >= uint64_t(firstClock) * 1000) {
+        row->endedMs = now;
+        row->stamp.ended = uint32_t((now + 999) / 1000);
+      }
+    }
     rankRows();
     trim();
     rebuild(false);
@@ -372,7 +406,7 @@ class Deck {
     Cache result;
     result.reserve(capacity - remaining);
     for (const auto& row : rows) {
-      if (!row.stamp.id) continue;
+      if (!row.stamp.id || (row.hidden && !row.stamp.ended)) continue;
       auto& slots = counts[priority(row)];
       if (!slots) continue;
       --slots;

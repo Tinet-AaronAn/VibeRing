@@ -2,7 +2,7 @@
 
 以[部署方的伴随设备接入协议 v1](https://zenava-harness-dev.hs-sh.tinetcloud.com/doc/contributing/companion-protocol.html)为准。设备类型是 `vibering`。账号授权覆盖本部署个人云端近期主会话，不按项目隔离。本文说明设备实现范围，不替代网关契约。
 
-**目标固件：v2.6.7。** M5Stack StopWatch（`boardId=m5stack-stopwatch`）与 Waveshare ESP32-S3-Touch-AMOLED-1.75C（`boardId=waveshare-175c`）共用 Companion v1，OTA 按板型独立分发。微雪没有 A 键：触摸负责选择和执行，PWR 短按移动焦点或滚动，已答完且还有下一题时进入下一题，长按约 0.8 秒才提交；BOOT 短按息屏或唤醒。界面行为见[交互设计](interaction-design.md)，USB 状态字段见[诊断顺序](INTERNAL_README.md#usb-诊断顺序)。截图沿用 StopWatch v2.0.4 的测试样例。
+**目标固件：v2.6.8。** M5Stack StopWatch（`boardId=m5stack-stopwatch`）与 Waveshare ESP32-S3-Touch-AMOLED-1.75C（`boardId=waveshare-175c`）共用 Companion v1，OTA 按板型独立分发。微雪没有 A 键：触摸负责选择和执行，PWR 短按移动焦点或滚动，已答完且还有下一题时进入下一题，长按约 0.8 秒才提交；BOOT 短按息屏或唤醒。界面行为见[交互设计](interaction-design.md)，USB 状态字段见[诊断顺序](INTERNAL_README.md#usb-诊断顺序)。截图沿用 StopWatch v2.0.4 的测试样例。
 
 ## 授权与连接
 
@@ -33,6 +33,7 @@
 ## 消息与权限
 
 - 每份 `snapshot` 完整替换实时列表。`hello.taskLimit` 和 `welcome.taskLimit` 同为数字 32 时上限为 32 个主会话，否则为 10 个。`rev` 仅在本次连接内比较。没有 `preview` 时不展示标题、回复或活动摘要。未知状态只读。
+- 协商 `taskLimit: 32` 时，`snapshot` 顶层可带 `archived` 数组（最多 64 个已归档会话 ID）。设备收到后立即隐藏本地保留的对应行，不再计入可见列表或翻页；同一 ID 重新出现在 `tasks` 中表示取消归档，可恢复显示。缺少该字段或旧固件忽略时保持原有行为。
 - [表盘保留规则](interaction-design.md#会话保留与重启)与实时列表分开。会话缺席立即撤销对应操作，不推断为完成。最近活跃 10 个始终保留，其他 `done`、`error`、`idle` 或 `stopped` 会话按 `endedAt`（Unix 毫秒）计时，缺少时按首次观察时间计时，满 30 分钟才清理。只有在线快照中的 `id` 和 `turn` 可以用于续问；已释放的主会话由新版 Harness 恢复，过期轮次不可复用。
 - `watch-net/home-v1` 最多 32 条、每条 64 字节，按最近活动顺序保存简称、会话与轮次指纹、保护顺位和结束时间；旧缓存按保护顺位升级排序。容量不足时依次保留最近 10 个、未结束任务、未过期结果、仅用于防止已过期会话重新出现的计时记录。兼容旧的 560 字节缓存。指纹只用于显示合并，不能作为命令参数。不保存原始 ID、回复、活动、请求或语音草稿。解除或更换绑定、收到 4410 或失去 `preview` 权限时清空。USB `cachedSlots` 不含过期计时记录，`previewSlots` 和 `voiceSlots` 仅统计实时能力。
 - 微雪扩展布局不用 `home-v1`，保护范围由 10 个扩大到 64 个，实时协议上限不变。以绑定为单位加密保存 ID、轮次指纹、标题、回复预览和阅读位置，最多 7 天，恢复后仍只读。失败录音可单独加密暂存最多 15 分钟；恢复需最新快照确认同一任务、轮次和答题对象，并经用户明确确认后重新上传，不自动重发命令。
