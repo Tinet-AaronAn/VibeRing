@@ -20,11 +20,17 @@ static companion::Task parse(const JsonDocument& doc) {
   assert(p.tasks.size() == 1);
   return p.tasks.front();
 }
-// Advance a freshly opened reading page past its dwell time.
+// Wait on a reading page: it must never enter choices on its own. A fresh
+// formed swipe at the end is ready, and B/PWR short completes the transition.
 static void finishRead(Form& f, const Items& items, uint32_t& now) {
   f.tick(items, now, false, false, 0, 0, true);
-  now += approval::readDwellMs;
+  now += 5000;
   f.tick(items, now, false, false, 0, 0, true);
+  assert(f.page == Page::Prompt);
+  f.tick(items, now += 16, true, false, 0, 0, true);
+  assert(f.readerSwipeReady());
+  f.tick(items, now += 16, false, false, 0, 0, true);
+  if (!f.rereading) f.input(items, Event::ClickB, 0, 0, now);
 }
 // Finish a wheel snap animation and its release settle ticks.
 static void settle(Form& f, const Items& items, uint32_t& now) {
@@ -215,7 +221,8 @@ int main() {
   one.open(choices, advance, singleTask.answerKey());
   uint32_t t = 3000;
   assert(one.page == Page::Prompt);
-  // Scrollable long prompt: dwell alone never advances; scrolling to the end does.
+  // Scrollable long prompt: waiting and scrolling to the end never leave the
+  // reading page by itself; a fresh upward swipe or B/PWR does.
   Items longItems = choices;
   longItems[0].prompt.assign(400, 'a');
   Form longForm;
@@ -224,11 +231,19 @@ int main() {
   longForm.tick(longItems, t, false, false, 0, 0, true);
   assert(!longForm.tick(longItems, t + 5000, false, false, 0, 0, true));
   assert(longForm.page == Page::Prompt);
+  // A drag that begins at the top and reaches the bottom must not advance.
+  longForm.tick(longItems, t + 5020, true, false, 10, 10, true);
   longForm.reader.scroll.step(100000);
   assert(longForm.reader.atEnd());
-  assert(!longForm.tick(longItems, t + 5020, true, true, 10, 10, true));  // finger still down
+  assert(!longForm.tick(longItems, t + 5040, true, true, 10, 10, true));
+  assert(!longForm.tick(longItems, t + 5060, false, false, 0, 0, true));
+  assert(longForm.page == Page::Prompt && !longForm.readerSwipeReady());
+  // A fresh swipe started at the bottom is deliberate and unlocks choices.
+  longForm.tick(longItems, t + 5080, true, false, 200, 200, true);
+  assert(longForm.readerSwipeReady());
+  longForm.tick(longItems, t + 5100, false, false, 0, 0, true);
   assert(longForm.page == Page::Prompt);
-  assert(longForm.tick(longItems, t + 5040, false, false, 0, 0, true) &&
+  assert(longForm.input(longItems, Event::ClickB, 0, 0, t + 5100) == Effect::Changed &&
          longForm.page == Page::Choices);
   longForm = {};
 

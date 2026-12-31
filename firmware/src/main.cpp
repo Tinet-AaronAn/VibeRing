@@ -1767,28 +1767,27 @@ void input(uint32_t now) {
       if (!review.choosing) {
         const int before = review.text.pixel();
         const bool wasMoving = review.text.moving();
-        review.text.update(now, keys.touching(), keys.verticalDrag(), keys.touchY,
-                           touch.y-cy, values[Animation]);
+        review.update(now, keys.touching(), keys.verticalDrag(), keys.touchY,
+                      touch.y-cy, values[Animation]);
         if (event == Event::Tap) review.text.stop();
         if (event == Event::ClickB) {
-          if (review.text.scrollable()) {
+          if (review.text.scrollable() && !review.text.atEnd()) {
             review.text.step();
             sound::play(Cue::Scroll);
           } else {
             review.skipReading();
-            sound::play(Cue::Page);
           }
           dirty = true;
           event = Event::None;
         } else if (event == Event::Tap || event == Event::Older || event == Event::Newer) {
-          if (event == Event::Newer && !review.text.scrollable()) {
+          if (event == Event::Newer && review.swipeAdvances()) {
             review.skipReading();
             dirty = true;
           }
           event = Event::None;
         }
         if (review.text.pixel() != before || review.text.moving() != wasMoving) dirty = true;
-        if (review.tick(now, keys.touching())) {
+        if (review.choosing) {
           sound::play(Cue::Page);
           dirty = true;
         }
@@ -1854,8 +1853,7 @@ void input(uint32_t now) {
         const auto result = form.navigate(card.items, event == Event::Older);
         if (result == questions::Effect::Blocked) sound::play(Cue::Blocked);
         dirty = true;
-      } else if (form.page == questions::Page::Prompt &&
-                 form.reader.atEnd() && event == Event::Newer) {
+      } else if (form.readerSwipeReady() && event == Event::Newer) {
         form.choices(card.items);
         dirty = true;
       } else if (form.tick(card.items, now, keys.touching() && !navigate, keys.verticalDrag() && !navigate,

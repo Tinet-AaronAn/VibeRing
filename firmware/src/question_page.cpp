@@ -63,11 +63,11 @@ void Face::questionPage(int slot, const questions::Items& items, const questions
       return;
     }
     text(end ? "上滑看选项" : r.scrollable() ? "上下滑动 · 右滑返回" : "右滑返回", 0, 146, muted, 240, 17);
-    if (r.scrollable()) {
+    if (r.scrollable() || end) {
 #ifdef VIBERING_WS175C
-      text("PWR 滚动 · 右滑返回", 0, 169, muted, 148, 17);
+      text(end ? "短按 PWR 看选项" : "PWR 滚动 · 右滑返回", 0, 169, muted, 148, 17);
 #else
-      text("B 滚动 · 右滑返回", 0, 169, muted, 148, 17);
+      text(end ? "短按 B 看选项" : "B 滚动 · 右滑返回", 0, 169, muted, 148, 17);
 #endif
     }
     return;

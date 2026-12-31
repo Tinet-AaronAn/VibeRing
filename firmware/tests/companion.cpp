@@ -234,7 +234,10 @@ int main() {
   assert(!decision(doc, question, model.caps, "cmd3", -1, &form));
   assert(form.page == questions::Page::Prompt && !form.canSubmit(question.card.items));
   form.tick(question.card.items, 0, false, false, 0, 0, true);
-  form.tick(question.card.items, ::approval::readDwellMs + 1, false, false, 0, 0, true);
+  form.tick(question.card.items, 5000, false, false, 0, 0, true);
+  assert(form.page == questions::Page::Prompt);
+  assert(form.input(question.card.items, settings::Event::ClickB, 0, 0, 0) ==
+         questions::Effect::Changed && form.page == questions::Page::Choices);
   form.input(question.card.items, settings::Event::ClickA);
   assert(form.page == questions::Page::Choices && form.answers[0].mask == 2);
   assert(!decision(doc, question, Caps{}, "cmd3", -1, &form));
@@ -266,22 +269,32 @@ int main() {
   std::string all;
   for (const auto& row : review.text.lines) all += row;
   assert(all == "工具：bash理由：" + reason + "参数：第一行  " + std::string(2042, 'a'));
-  assert(!review.tick(0, false));
+  // Reading never enters choices on its own; a drag starting at the top that
+  // reaches the bottom does not unlock choices either.
+  review.update(0, true, false, 0, 0, true);
+  assert(!review.swipeAdvances());
   review.text.scroll.step(100000);
-  assert(review.text.atEnd());
-  assert(!review.tick(10, true));  // A finger still down cannot auto-advance.
+  assert(review.text.atEnd() && !review.swipeAdvances());
+  review.update(16, true, true, 0, -200, true);
+  assert(!review.swipeAdvances());
+  review.update(32, false, false, 0, 0, true);
+  assert(!review.choosing && !review.swipeAdvances());
+  // A fresh swipe that starts at the end is deliberate; the main loop maps
+  // it to skipReading only then.
+  review.update(48, true, false, 200, 200, true);
+  assert(review.text.atEnd() && review.swipeAdvances());
+  review.update(64, false, false, 0, 0, true);
   assert(!review.choosing);
-  assert(review.tick(20, false) && review.choosing);
-  review.reread();
-  assert(!review.choosing && !review.text.pixel() && !review.tick(5000, false));
-  review.open("bash", "", "pwd", advance, 0);
-  assert(!review.choosing && !review.text.scrollable());
-  assert(!review.tick(100, false));
-  assert(review.tick(100 + ::approval::readDwellMs, false) && review.choosing);
-  review.reread();
-  assert(!review.tick(9000, false) && !review.choosing);
   review.skipReading();
   assert(review.choosing);
+  review.reread();
+  assert(!review.choosing && !review.text.pixel());
+  review.open("bash", "", "pwd", advance, 0);
+  assert(!review.choosing && !review.text.scrollable() && review.swipeAdvances());
+  review.skipReading();
+  assert(review.choosing);
+  review.reread();
+  assert(!review.choosing && review.text.atEnd());
   // A preselected choice cannot convert the reading page into a confirmation.
   review.open("bash", "", "one\ntwo\nthree\nfour\nfive", advance, 0);
   assert(!review.choosing);
@@ -294,8 +307,10 @@ int main() {
   for (int i = 1; i <= 10; ++i) assert(press(i*100, true) == Event::None);
   assert(press(1100, false) == Event::None && !review.choosing);
   assert(press(1200, true) == Event::None && press(1300, false) == Event::ClickB);
-  assert(!review.tick(1400, false));
-  assert(review.tick(1400 + ::approval::readDwellMs, false) && review.choosing);
+  // No dwell transition; only the explicit ClickB handling enters choices.
+  assert(!review.choosing);
+  review.skipReading();
+  assert(review.choosing);
   for (int i = 25; i < 33; ++i) assert(press(i*100, true) == Event::None);
   assert(press(3300, true) == Event::Confirm);
   for (const auto& bad : {args + "x", std::string("a\u202eb"), std::string("\xc0\x80"),

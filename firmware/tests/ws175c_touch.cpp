@@ -131,12 +131,22 @@ static void answerInput() {
   auto tap = [&](dial::Box b) { return form.input(items, Event::Tap, b.x, b.y, now); };
   auto key = [&](Event e) { return form.input(items, e, 0, 0, now); };
   assert(form.page == Page::Prompt && form.reader.scrollable());
-  // Dwell alone never advances a scrollable prompt; reaching its bottom does.
+  // Waiting never advances. A drag that starts at the top and reaches the
+  // bottom also stays on the reading page; a fresh swipe from the bottom or
+  // a short PWR press at the end enters choices.
   form.tick(items, now, false, false, 0, 0, true);
+  form.tick(items, now += 5000, false, false, 0, 0, true);
+  assert(form.page == Page::Prompt);
+  form.tick(items, now += 16, true, false, 10, 10, true);
   form.reader.scroll.step(100000);
   assert(form.reader.atEnd());
   assert(!form.tick(items, now += 20, true, true, 10, 10, true));
-  assert(form.tick(items, now += 20, false, false, 0, 0, true));
+  assert(!form.tick(items, now += 20, false, false, 0, 0, true));
+  assert(form.page == Page::Prompt && !form.readerSwipeReady());
+  form.tick(items, now += 16, true, false, 100, 100, true);
+  assert(form.readerSwipeReady());
+  form.tick(items, now += 16, false, false, 0, 0, true);
+  assert(form.input(items, Event::ClickB, 0, 0, now) == Effect::Changed);
   assert(form.page == Page::Choices && form.focus == 0 && form.answers[0].mask == 0);
   // Tap the centered card toggles a multi-select checkbox in place.
   assert(tap(dial::questionRow(0)) == Effect::Changed);
@@ -157,7 +167,9 @@ static void answerInput() {
   assert(form.navigate(items, true) == Effect::Changed);
   assert(form.index == 1 && form.page == Page::Prompt);
   form.tick(items, now, false, false, 0, 0, true);
-  form.tick(items, now += approval::readDwellMs, false, false, 0, 0, true);
+  form.tick(items, now += 5000, false, false, 0, 0, true);
+  assert(form.page == Page::Prompt);
+  assert(form.input(items, Event::ClickB, 0, 0, now) == Effect::Changed);
   assert(form.page == Page::Choices && form.focus == 0 &&
          form.voiceRow(items[1]) == 0 && form.skipRow(items[1]) == 1 &&
          form.rowCount(items, items[1]) == 2);

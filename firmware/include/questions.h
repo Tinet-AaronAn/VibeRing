@@ -64,9 +64,10 @@ struct Form {
   const char* warning = nullptr;
   bool voiceDenied = false;
   bool rereading = false;
+  bool readerAtTouchEnd = false;
   bool discardDraft = false, discardSelected = false;
   approval::Advance advance = nullptr;
-  uint32_t pageAt = 0, focusAt = 0, serial = 0, seen = 0;
+  uint32_t focusAt = 0, serial = 0, seen = 0;
 
   bool active() const { return !answers.empty(); }
   bool reading() const {
@@ -167,6 +168,7 @@ struct Form {
 
   void read(const Items& items, Page next) {
     rereading = false;
+    readerAtTouchEnd = false;
     show(next);
     reader.configure(approval::readPitch, approval::readViewport, approval::readShortPull);
     const auto& q = items[index];
@@ -283,22 +285,16 @@ struct Form {
     if (!active() || index >= int(items.size())) return false;
     if (seen != serial) {
       seen = serial;
-      pageAt = focusAt = now;
+      focusAt = now;
     }
     const auto& q = items[index];
     if (reading()) {
+      // A drag that itself scrolls to the bottom must not also unlock the
+      // choices on release; only a fresh swipe started at the end may.
+      if (down && !vertical) readerAtTouchEnd = reader.atEnd();
       const int before = reader.pixel();
       const bool wasMoving = reader.moving();
       reader.update(now, down, vertical, startY, y, animate);
-      if (page == Page::Prompt && !rereading) {
-        const bool ready = reader.scrollable()
-            ? (!down && reader.atEnd() && !reader.moving())
-            : (!down && now - pageAt >= approval::readDwellMs);
-        if (ready) {
-          choices(items);
-          return true;
-        }
-      }
       return reader.pixel() != before || reader.moving() != wasMoving;
     }
     if (page == Page::Choices) {
@@ -344,6 +340,12 @@ struct Form {
     if (!active() || index < 0 || index >= int(items.size())) return Effect::Blocked;
     if (!last(items) && answers[index].valid(items[index])) return navigate(items, true);
     return stepSelection(items, now);
+  }
+
+  // Explicit upward swipe on the prompt: short prompts are ready at once,
+  // longer prompts only once this touch began at the settled bottom.
+  bool readerSwipeReady() const {
+    return page == Page::Prompt && reader.atEnd() && readerAtTouchEnd;
   }
 
   Effect readerInput(const Items& items, settings::Event event, int x, int y) {

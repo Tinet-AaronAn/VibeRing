@@ -253,15 +253,17 @@ void Face::approvalPage(int index, const approval::Review& review, const std::st
   char heading[48];
   if (!review.choosing) {
     // Identical renderer, geometry, typography and hints as a task result page.
+    const bool scrollable = review.text.scrollable();
+    const bool atEnd = review.text.atEnd();
     snprintf(heading, sizeof(heading), "%02d 工具审批", index+1);
     history(heading, "待审批", orange, review.text.lines, review.text.pixel(),
-            review.text.scrollable() ? "上下滑动 · 右滑返回" : "上滑看选项 · 右滑返回",
+            scrollable && !atEnd ? "上下滑动 · 右滑返回" : "上滑看选项 · 右滑返回",
             "审批内容无法完整显示");
-    if (review.text.scrollable()) {
+    if (scrollable) {
 #ifdef VIBERING_WS175C
-      text("PWR 滚动 · 右滑返回", 0, 169, muted, 148, 17);
+      text(atEnd ? "短按 PWR 看选项" : "PWR 滚动 · 右滑返回", 0, 169, muted, 148, 17);
 #else
-      text("B 滚动 · 右滑返回", 0, 169, muted, 148, 17);
+      text(atEnd ? "短按 B 看选项" : "B 滚动 · 右滑返回", 0, 169, muted, 148, 17);
 #endif
     }
     return;

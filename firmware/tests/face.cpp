@@ -85,9 +85,10 @@ int main(int argc, char** argv) {
       assert(out.good());
     };
     renderAndCheck("read", [&] { face.questionPage(0, items, form, false, true, 0, 0.f); });
-    // Complete the short prompt and select the long second option for preview.
+    // Complete the short prompt explicitly, then select the long second option.
     form.tick(items, 0, false, false, 0, 0, true);
-    form.tick(items, approval::readDwellMs + 1, false, false, 0, 0, true);
+    assert(form.page == questions::Page::Prompt);
+    form.input(items, settings::Event::ClickB, 0, 0, 0);
     assert(form.page == questions::Page::Choices);
     form.input(items, settings::Event::ClickA, 0, 0, 0);
     assert(form.focus == 1 && form.answers[0].mask == 2);
@@ -106,7 +107,8 @@ int main(int argc, char** argv) {
     questions::Form noteForm;
     noteForm.open(noteItems, approvalAdvance, "note");
     noteForm.tick(noteItems, 0, false, false, 0, 0, true);
-    noteForm.tick(noteItems, approval::readDwellMs + 1, false, false, 0, 0, true);
+    assert(noteForm.page == questions::Page::Prompt);
+    noteForm.input(noteItems, settings::Event::ClickB, 0, 0, 0);
     assert(noteForm.page == questions::Page::Choices &&
            noteForm.voiceRow(noteItems[0]) == 0 && noteForm.rowCount(noteItems, noteItems[0]) == 2);
     noteForm.input(noteItems, settings::Event::ClickB, 0, 0, 0);
@@ -318,7 +320,8 @@ int main(int argc, char** argv) {
     face.approvalPage(9, review, actions, -1, 0, 0.f);
     dialOnly();
     review.text.scroll.step(100000);
-    assert(review.tick(10, false) && review.choosing);
+    review.skipReading();
+    assert(review.choosing);
     for (int pick = 0; pick < 2; ++pick) {
       frame.fillScreen(0);
       face.approvalPage(9, review, actions, pick, 0, 0.5f);
