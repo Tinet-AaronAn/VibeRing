@@ -362,12 +362,27 @@ int main() {
     home.sample(90, Released, Event::Tap);
     home.sample(1, Touch);
     home.hold(Touch, 799);
-    home.sample(1, Touch, Event::Toggle);
+    home.sample(1, Touch, Event::Voice); // centre hold opens voice input
     home.hold(Touch, 900);
     home.sample(1, Released);
     home.sample(1, Touch);
     home.sample(70, Touch, Event::None, 85, 0);
     home.sample(1, Released, Event::PrevPage);
+    // Down-swipe opens settings with a 72 px threshold; short or upward drags do nothing.
+    home.sample(1, Touch);
+    home.sample(30, Touch, Event::None, 0, 40);
+    home.sample(40, Touch, Event::None, 0, 71);
+    home.sample(1, Released, Event::None);
+    home.sample(1, Touch);
+    home.sample(30, Touch, Event::None, 0, 40);
+    home.sample(40, Touch, Event::None, 0, 72);
+    home.sample(1, Released, Event::Toggle);
+    home.sample(1, Touch);
+    home.sample(30, Touch, Event::None, 0, -80);
+    home.sample(1, Released, Event::None);
+    home.sample(1, Touch, Event::None, 100, 0);
+    for (int i = 0; i < 9; ++i) home.sample(100, Touch, Event::None, 100, 0); // outside r=64
+    home.sample(1, Released, Event::Tap);
     home.overview = false;
     home.sample(1, Touch);
     home.hold(Touch, 1000);

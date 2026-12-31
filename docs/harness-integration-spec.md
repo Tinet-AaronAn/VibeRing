@@ -2,7 +2,7 @@
 
 以[部署方的伴随设备接入协议 v1](https://zenava-harness-dev.hs-sh.tinetcloud.com/doc/contributing/companion-protocol.html)为准。设备类型是 `vibering`。账号授权覆盖本部署个人云端近期主会话，不按项目隔离。本文说明设备实现范围，不替代网关契约。
 
-**目标固件：v2.6.8。** M5Stack StopWatch（`boardId=m5stack-stopwatch`）与 Waveshare ESP32-S3-Touch-AMOLED-1.75C（`boardId=waveshare-175c`）共用 Companion v1，OTA 按板型独立分发。微雪没有 A 键：触摸负责选择和执行，PWR 短按移动焦点或滚动，已答完且还有下一题时进入下一题，长按约 0.8 秒才提交；BOOT 短按息屏或唤醒。界面行为见[交互设计](interaction-design.md)，USB 状态字段见[诊断顺序](INTERNAL_README.md#usb-诊断顺序)。截图沿用 StopWatch v2.0.4 的测试样例。
+**目标固件：v2.7.0。** M5Stack StopWatch（`boardId=m5stack-stopwatch`）与 Waveshare ESP32-S3-Touch-AMOLED-1.75C（`boardId=waveshare-175c`）共用 Companion v1，OTA 按板型独立分发。微雪没有 A 键：触摸负责选择和执行，PWR 短按移动焦点或滚动，已答完且还有下一题时进入下一题，长按约 0.8 秒才提交；BOOT 短按息屏或唤醒。界面行为见[交互设计](interaction-design.md)，USB 状态字段见[诊断顺序](INTERNAL_README.md#usb-诊断顺序)。截图沿用 StopWatch v2.0.4 的测试样例。
 
 ## 授权与连接
 
@@ -41,6 +41,7 @@
 - 仅在已同步、能力允许、会话和请求可唯一确定时启用交互。工具审批使用 `approval`，只允许 `allowed-once` 或 `rejected`。`tool`、`reason`、`args` 分别最多 128、512、2048 个 UTF-16 代码单元，后两项允许一项为空串。表端按实际字宽连续滚动展示，读到底后上滑或短按翻页键进入选择页，不会自动跳转；确认需按住约 0.8 秒，选中卡片后也可按住约 0.8 秒确认。超出协议上限、缺字、内容不完整或未下发请求时不允许提交。
 - 普通问题使用 `answer`，提交题目 ID 与原始选项标签。支持多选、多题、无选项题的语音自填和明确跳过；有选项的题目不提供语音自填。全部作答后在最后一题的选择页直接长按提交（无单独复核页），详见[扩展约定](#普通提问扩展)。专用授权卡仍在工作台处理。返回或断线不代表跳过或同意。
 - 语音通过 `audio.start` 开启，收到 `ready` 才能发音频。二进制帧为 640 字节、16 kHz、16 位小端单声道 PCM，现有网关最多 1500 帧。120/300 秒档分别需放行 6000/15000 帧，见[网关计划](voice-gateway-plan.md)。`audio.end` 返回的 `draft` 不是指令。用户核对后（自动发送时由设备校验后）用新命令 ID 向原 `task`、`turn` 发送 `prompt`。
+- **语音输入扩展（`dictation`）。** 设备在 `hello.caps` 请求 `dictation`，网关在 `welcome.caps` 确认后才启用；该能力依赖 `pcm` 与 `status`。快照顶层可带 `active: {task, turn, writable}`：`task` 必须出现在本份 `tasks` 中，否则设备忽略整个字段；`writable=false` 表示输入框当前不可写。设备进入语音输入页时把表盘焦点对齐到 `active.task`，页内显示当前对焦会话名；未对齐、无 `active`、离线或不可写时只显示提示与「点按重试」（重新 `sync`），对齐且可写时才显示开始语音入口。`audio.start` 携带 `purpose:"dictation"` 与 `active.task/turn`；录音、取消、上传、转写沿用现有链路。收到有效 `draft` 后设备**不进入核对页**，直接以新命令 ID 发送 `input.insert {id, task, text}`（`text` 去首尾空白后 1–4096 个 UTF-16 代码单元，整帧不超过 32 KiB）；网关仅在 `task` 仍为当前 `active.task` 且可写时写入输入框草稿并回 `accepted`，不生成 `prompt`，否则回 `stale`/`forbidden`。回执缺失 4 秒后以原 ID 发 `result` 查询，不重发插入。旧网关不下发 `dictation` 时设备显示「工作台暂不支持语音输入」，不影响既有续问与语音答题。
 - 写入没有明确回执时，4 秒后用原命令 ID 发送 `result` 查询；不修改 ID 重发指令。`accepted` 和 `queued` 不代表任务执行成功。发生 `stale` 时请求新快照，未知结果在工作台核实。
 
 ### 主人唤醒照片

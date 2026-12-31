@@ -15,7 +15,7 @@ constexpr int legacyTasks = 10, maxTasks = 32, maxArchived = 64;
 template<size_t N>
 bool hello(char (&out)[N], const char* token, const char* board, const char* version) {
     const int size = snprintf(out, N,
-        R"({"type":"hello","v":1,"token":"%s","caps":["status","preview","prompt","pcm","approval","answer"],)"
+        R"({"type":"hello","v":1,"token":"%s","caps":["status","preview","prompt","pcm","approval","answer","dictation"],)"
         R"("taskLimit":%d,"boardId":"%s","firmwareVersion":"%s","ota":true})",
         token, maxTasks, board, version);
     return size > 0 && size_t(size) < N;

@@ -73,7 +73,7 @@ jobs:
           - **M5Stack StopWatch**：新表下载 **VibeRing-$GITHUB_REF_NAME-factory.zip**，已有设备使用 Harness OTA。[首刷说明]($docs/docs/first-flash.md)
           - **微雪 ESP32-S3-Touch-AMOLED-1.75C**：首次安装或启用 32 MiB 布局，下载 **VibeRing-$GITHUB_REF_NAME-waveshare-175c-usb.zip**。旧布局 OTA 不会自动扩容。保留配置迁移须先备份全片，按包内指南用 migrate_waveshare.py 核对高区、分区和实际启动槽，不能直接刷 factory.bin。[USB 操作说明]($docs/firmware/waveshare-175c.md)
 
-          两款设备在配对及连接时上报型号和版本。设置列表支持跟手滚动，中心圆进入昨日统计。微雪用 PWR 代替 B 键（BOOT 短按息屏/亮屏），不支持震动。
+          两款设备在配对及连接时上报型号和版本。表盘下滑进入设置首页，长按中心约 0.8 秒进入语音输入（需工作台协商 dictation 能力），转写后直接写入当前会话输入框。微雪用 PWR 代替 B 键（BOOT 短按息屏/亮屏），不支持震动。
 
           ota-boards.json 和各板型的 OTA 镜像供 Harness 分发；旧 ota.json 和无板型镜像仅限 StopWatch。GitHub 发布不代表 Harness 已上架。
           EOF

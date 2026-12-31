@@ -30,12 +30,13 @@ inline bool identifier(const std::string& s) {
 
 struct Caps {
   bool status = false, preview = false, prompt = false, pcm = false;
-  bool approval = false, answer = false, dailyStats = false;
+  bool approval = false, answer = false, dictation = false, dailyStats = false;
   int taskLimit = legacyTasks;
 
   bool sameGrant(const Caps& other) const {
     return status == other.status && preview == other.preview && prompt == other.prompt &&
-           pcm == other.pcm && approval == other.approval && answer == other.answer;
+           pcm == other.pcm && approval == other.approval && answer == other.answer &&
+           dictation == other.dictation;
   }
 
   bool negotiate(JsonObjectConst root) {
@@ -51,11 +52,13 @@ struct Caps {
       else if (cap == "pcm") pcm = true;
       else if (cap == "approval") approval = true;
       else if (cap == "answer") answer = true;
+      else if (cap == "dictation") dictation = true;
     }
     // Only an explicit integer echo opts this connection into the larger feed.
     if (root["taskLimit"].is<int>() && root["taskLimit"].as<int>() == maxTasks)
       taskLimit = maxTasks;
     dailyStats = root["dailyStats"].is<bool>() && root["dailyStats"].as<bool>();
+    if (dictation && !pcm) dictation = false;
     return status && (!pcm || prompt);
   }
 };
@@ -282,6 +285,8 @@ struct Projection {
   uint64_t rev = 0;
   bool synced = false;
   uint32_t photoRev = 0;  // CRC32 of the owner photo, when the workbench has one.
+  std::string activeTask, activeTurn;
+  bool activePresent = false, activeWritable = false;
 
   int pages() const { return (int(tasks.size()) + pageSize - 1) / pageSize; }
   int find(const std::string& id) const {
@@ -308,6 +313,9 @@ struct Projection {
     tasks.clear();
     tasks.reserve(list.size());
     archived.clear();
+    activeTask.clear();
+    activeTurn.clear();
+    activePresent = activeWritable = false;
     if (!root["archived"].isNull()) {
       const auto list = root["archived"].as<JsonArrayConst>();
       if (!list || list.size() > size_t(maxArchived)) return false;
@@ -355,6 +363,19 @@ struct Projection {
         if (&other != &t && t.card.request == other.card.request) {
           other.card.block = t.card.block = Card::Block::Ambiguous;
         }
+      }
+    }
+    if (caps.dictation && !root["active"].isNull()) {
+      const auto active = root["active"].as<JsonObjectConst>();
+      const auto task = field(active["task"]);
+      const auto turn = field(active["turn"]);
+      const auto writable = active["writable"];
+      if (active && identifier(task) && identifier(turn) && writable.is<bool>() &&
+          find(task) != -1) {
+        activeTask = task;
+        activeTurn = turn;
+        activeWritable = writable.as<bool>();
+        activePresent = true;
       }
     }
     synced = true;

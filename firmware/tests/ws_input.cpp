@@ -46,7 +46,7 @@ int main() {
   keys.poll(0, false, false, false, false, false);
   for (int ms = 10; ms <= 810; ms += 10) {
     const auto event = keys.poll(ms, false, false, true, false, false, 0, 0, false, true);
-    assert(event == (ms == 810 ? Event::Toggle : Event::None));
+    assert(event == (ms == 810 ? Event::Voice : Event::None));
   }
   settings::Menu menu;
   menu.open = menu.inside = true;

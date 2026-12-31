@@ -138,7 +138,7 @@ std::set<std::string> attempted;
 companion::Receipt receipt;
 String notice;
 uint32_t noticeAt;
-bool detail = false, revokeConfirm = false;
+bool detail = false, revokeConfirm = false, voiceOpen = false;
 int historyOffset = 0, replyStart = -1;
 dial::TaskReader reader;
 bool dailyFromHome = false;
@@ -290,6 +290,7 @@ void moveTo(int index, bool open) {
   page = index / pageSize;
   focus = index % pageSize;
   detail = open && (preview() || (available() && !current().id.empty()));
+  if (open) voiceOpen = false;
   pick = -1;
   decisionDrag = false;
   resetTouchConfirm();
@@ -1108,6 +1109,115 @@ void drawWake(Canvas& canvas, const uint16_t* image) {
 #endif
 }
 
+constexpr dial::Box voiceButton = {0, 70, 276, 76, 38};
+
+bool voiceSupported() { return session.caps.dictation && session.caps.pcm; }
+bool voiceTargetAligned() {
+  return voiceOpen && session.activePresent && !current().id.empty() &&
+         current().id == session.activeTask;
+}
+bool voiceTargetReady() {
+  return voiceTargetAligned() && session.activeWritable && available() && voiceSupported();
+}
+
+bool alignVoiceTarget() {
+  if (!voiceOpen || !session.activePresent) return false;
+  const int live = session.find(session.activeTask);
+  const int pos = live >= 0 ? deck.positionOfLive(live) : -1;
+  if (pos < 0) return false;
+  if (indexOf(focus) == pos) return false;
+  page = pos / pageSize;
+  focus = pos % pageSize;
+  keys.changeView();
+  dirty = true;
+  return true;
+}
+
+void voiceHeading(char (&name)[40]) {
+  const auto* row = deck.at(indexOf(focus));
+  const auto& task = current();
+  if (row && row->readable() && fits(row->preview.title, 2048)) {
+    face.slotName(name, row->preview.title.c_str(), 320);
+    return;
+  }
+  if (row && row->live < 0 && fits(row->name, 2048)) {
+    face.slotName(name, row->name, 320);
+    return;
+  }
+  face.slotName(name, task.label().empty() ? nullptr : task.label().c_str(), 320);
+}
+
+void drawVoicePage() {
+  face.text("语音输入", 0, -146, dial::cyan, 206);
+  char name[40];
+  voiceHeading(name);
+  const String caption = "当前对焦 · " + number(indexOf(focus));
+  face.text(caption.c_str(), 0, -86, dial::muted, 220, 17);
+  face.text(*name ? name : "无会话", 0, -42, *name ? dial::white : dial::muted, 320, 38);
+  if (!voiceTargetAligned()) {
+    const char* reason = !available() ? "等待连接工作台" :
+        !session.activePresent ? "电脑上没有打开的会话" : "未对齐到当前会话";
+    face.text(reason, 0, 8, dial::orange, 312);
+    face.box(voiceButton, dial::panel, dial::cyan);
+    face.text("点按重试", 0, voiceButton.y, dial::cyan, 240);
+    face.text("右滑返回", 0, 166, dial::muted, 150, 17);
+    return;
+  }
+  if (!available() || !voiceSupported()) {
+    face.text(!available() ? "等待连接工作台" : "工作台暂不支持语音输入", 0, 8, dial::orange, 312);
+    if (!available()) {
+      face.box(voiceButton, dial::panel, dial::cyan);
+      face.text("点按重试", 0, voiceButton.y, dial::cyan, 240);
+    }
+    face.text("右滑返回", 0, 166, dial::muted, 150, 17);
+    return;
+  }
+  if (!session.activeWritable) {
+    face.text("当前会话不可写入", 0, 8, dial::orange, 312);
+    face.box(voiceButton, dial::panel, dial::cyan);
+    face.text("点按重试", 0, voiceButton.y, dial::cyan, 240);
+    face.text("右滑返回", 0, 166, dial::muted, 150, 17);
+    return;
+  }
+  face.box(voiceButton, dial::panel, dial::cyan);
+  face.text("开始语音", 0, voiceButton.y, dial::white, 240, 38);
+  face.text(waveshare ? "点按开始 · 长按 PWR 说话" : "点按开始 · 长按 B 说话",
+            0, 130, dial::muted, 304, 17);
+  face.text("右滑返回", 0, 166, dial::muted, 150, 17);
+}
+
+void openVoicePage() {
+  if (voiceOpen || detail || menu.open) return;
+  voiceOpen = true;
+  alignVoiceTarget();
+  keys.changeView();
+  dirty = true;
+}
+
+void closeVoicePage() {
+  if (!voiceOpen) return;
+  voiceOpen = false;
+  keys.changeView();
+  dirty = true;
+  sound::play(Cue::Back);
+}
+
+void retryVoiceTarget() {
+  transportSend("{\"type\":\"sync\"}");
+  sound::play(Cue::Step);
+  dirty = true;
+}
+
+void startVoiceDictation(bool tapped = false) {
+  if (!voiceTargetReady() || dictation::active()) return;
+  // A tapped button latches so the finger/button release cannot cut the clip;
+  // a long-press start follows the same hold/toggle rule as reply recording.
+  dictation::start(session.activeTask.c_str(), session.activeTurn.c_str(), false,
+                   settings::voiceSeconds[values[VoiceDuration]], false,
+                   tapped || waveshare || values[ToggleRecord], nullptr, nullptr, true);
+  dirty = true;
+}
+
 void render(uint32_t now) {
   static bool wasMoving = false;
   static uint32_t lastFrame = 0, lastWave = 0;
@@ -1142,7 +1252,7 @@ void render(uint32_t now) {
   if (powerPrompt && !shuttingDown && now-lastFrame >= 50) dirty = true;
   if (menu.open && menu.section == settings::Connection && now-lastFrame >= 1000) dirty = true;
   if (menu.open && menu.section == settings::Diagnostics && now-lastFrame >= 250) dirty = true;
-  if (detail || menu.open || now-launchAt >= motion::launchMs || !buffered || !values[Animation])
+  if (detail || menu.open || voiceOpen || now-launchAt >= motion::launchMs || !buffered || !values[Animation])
     launching = false;
   arcFocus.select(focus, now);
   const bool holding = keys.confirming() || keys.chording() || keys.recordingHold() ||
@@ -1208,7 +1318,7 @@ void render(uint32_t now) {
   } else ambient = false;
   const bool dailyPage = menu.onDaily();
   const bool hasReport = dailyPage && yesterday.state == daily::State::Ready && available();
-  const bool moving = buffered && values[Animation] && !dictation::active() &&
+  const bool moving = buffered && values[Animation] && !dictation::active() && !voiceOpen &&
                       (dailyPage ? hasReport && now-screen.activeAt < idleMs() :
                        !menu.open && (fast || ambient || receipt.pending()));
   const uint32_t interval = fast || (!detail && ambient) ? 40 : 66;
@@ -1247,17 +1357,21 @@ void render(uint32_t now) {
     face.y = cy;
     surface->fillScreen(0);
     if (menu.open) drawMenu();
+    else if (voiceOpen) {
+      if (dictation::active()) dictation::draw(face, "语音输入");
+      else drawVoicePage();
+    }
     else if (detail) details();
     else overview();
-  } else if (buffered && !menu.open) {
+  } else if (buffered && !menu.open && !voiceOpen) {
     // The text stays cached inside r=199. Only repaint the outer tracks.
     surface->fillArc(cx, cy, 231, 200, 0, 360, 0);
   }
-  if (!menu.open && !detail && (dirty || (moving && !holding && now-lastWave >= 100))) {
+  if (!menu.open && !detail && !voiceOpen && (dirty || (moving && !holding && now-lastWave >= 100))) {
     face.wave(focusColor(), moving ? now : 1200);
     lastWave = now;
   }
-  if (!menu.open && (dirty || buffered)) orbit(now, moving);
+  if (!menu.open && !voiceOpen && (dirty || buffered)) orbit(now, moving);
   if (holding) {
     const bool confirmingCard = keys.confirming() || touchConfirmActive;
     const float progress = touchConfirmActive
@@ -1557,8 +1671,8 @@ void input(uint32_t now) {
   if (shuttingDown) return;
   const bool interaction = a || b || touched || powerPressed || M5.BtnPWR.wasClicked();
 #endif
-  const bool idle = screen.asleep || (!menu.open && !detail && keys.idle());
-  const bool showDaily = yesterday.shouldShow(idle && !interaction && !wakeForMessage &&
+  const bool idle = screen.asleep || (!menu.open && !detail && !voiceOpen && keys.idle());
+  const bool showDaily = yesterday.shouldShow(idle && !voiceOpen && !interaction && !wakeForMessage &&
       !receipt.pending() && !dictation::active() && !form.hasDraft() && notice.isEmpty() &&
       available() && !ota::pending());
   if (showDaily) {
@@ -1586,6 +1700,7 @@ void input(uint32_t now) {
     pick = -1;
     revokeConfirm = false;
     menu.list.stop();
+    voiceOpen = false;
     if (waveshare && menu.onSystem()) menu.enter();
     // Blank the old frame before sleep so waking cannot flash stale task text.
     lcd.fillScreen(0);
@@ -1650,6 +1765,7 @@ void input(uint32_t now) {
       return;
     }
   }
+  if (voiceOpen && !dictation::active()) alignVoiceTarget();
   const bool confirming = keys.confirming(), recordingHold = keys.recordingHold(), center = keys.centerHold();
   const bool charging = confirming || keys.chording() || center;
   const float previous = charging ? keys.progress() : 0.f;
@@ -1664,8 +1780,9 @@ void input(uint32_t now) {
                   canSubmit() || revokeConfirm || systemConfirm ||
                   wifi_panel::confirmingDelete() || menu.onPreview(),
                   touch.x-cx, touch.y-cy,
-                  (canDictate() || (voiceAnswer() && voiceAvailable())) && !dictation::active(),
-                  !menu.open && !detail, menu.onPreview(),
+                  ((canDictate() || (voiceAnswer() && voiceAvailable())) && !dictation::active()) ||
+                      (voiceOpen && voiceTargetReady()),
+                  !menu.open && !detail && !voiceOpen, menu.onPreview(),
                   // The 1.75C PWR key is toggle-only: a long hold would
                   // otherwise run into the PMU hardware power-off. Voice
                   // answers use the same 0.8 s hold the page asks for.
@@ -1676,7 +1793,7 @@ void input(uint32_t now) {
     sound::play(beat);
     if (beat != Cue::Silent) uiBuzz(now, 35, 200);
   } else if (charging && previous >= .2f && event != Event::Confirm && event != Event::Toggle &&
-             event != Event::ClickB) {
+             event != Event::Voice && event != Event::ClickB) {
     sound::play(Cue::Cancel);
     uiBuzz(now, 25, 170);
   }
@@ -1899,6 +2016,22 @@ void input(uint32_t now) {
     dirty = true;
     return;
   }
+  if (event == Event::Voice) {
+    if (wifi_panel::editingPassword()) {
+      keys.changeView();
+      return;
+    }
+    if (receipt.pending() || dictation::directPending()) {
+      notice = "请等待回执";
+      noticeAt = millis();
+      keys.changeView();
+      dirty = true;
+      return;
+    }
+    openVoicePage();
+    if (voiceOpen) sound::play(Cue::Lock);
+    return;
+  }
   if (event == Event::Toggle) {
     if (wifi_panel::editingPassword()) return menuAction(Event::LongA, 0, 0);
     if (ready() && form.hasDraft()) {
@@ -1912,6 +2045,7 @@ void input(uint32_t now) {
     wifi_panel::close();
     menu = {};
     menu.open = entering;
+    if (entering) voiceOpen = false;
     menuError = nullptr;
     revokeConfirm = false;
     notice = "";
@@ -1920,6 +2054,22 @@ void input(uint32_t now) {
     return;
   }
   if (menu.open) return menuAction(event, keys.touchX, keys.touchY);
+  if (voiceOpen) {
+    if (event == Event::LongA) return closeVoicePage();
+    if (dictation::active()) return;
+    if (event == Event::Record) {
+      if (voiceTargetReady()) startVoiceDictation();
+      else sound::play(Cue::Blocked);
+      return;
+    }
+    if (event == Event::Tap || event == Event::ClickB) {
+      if (voiceTargetReady()) startVoiceDictation(true);
+      else if (!voiceTargetAligned() || !available() || !session.activeWritable) retryVoiceTarget();
+      else sound::play(Cue::Blocked);
+      return;
+    }
+    return;
+  }
   if (receipt.pending()) return;
   // Works offline and with no session: the dial is the only view where
   // long A has no other meaning. A detail page uses it to go back.

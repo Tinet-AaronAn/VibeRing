@@ -34,7 +34,7 @@ bool stopped;
 size_t sent;
 int offset;
 std::vector<std::string> lines;
-bool answering, cancelled;
+bool answering, cancelled, insertion;
 #ifdef VIBERING_VOICE_CACHE
 bool attached, offline, replay, preparing, recovering, confirmed, wasSaving;
 uint32_t checkedAt;
@@ -109,7 +109,9 @@ bool send(const char* type) {
     doc["task"] = task.c_str();
     doc["turn"] = turn.c_str();
   }
-  if (!strcmp(type, "prompt")) doc["text"] = draft.c_str();
+  if (!strcmp(type, "audio.start") && insertion) doc["purpose"] = "dictation";
+  if (!strcmp(type, "input.insert")) doc["task"] = task.c_str();
+  if (!strcmp(type, "prompt") || !strcmp(type, "input.insert")) doc["text"] = draft.c_str();
   if (!strcmp(type, "audio.end")) doc["frames"] = sent;
   String text;
   if (doc.overflowed()) return false;
@@ -124,6 +126,7 @@ void reset() {
   voice::clear();
   answering = false;
   cancelled = false;
+  insertion = false;
   task = turn = id = draft = "";
   lines.clear();
   message = "";
@@ -299,6 +302,18 @@ void submitPrompt() {
   enter(Sending);
 }
 
+void submitInput() {
+  if (!newId('i') || !send("input.insert")) {
+    WS_TRACE("input.failed");
+    return finish("未写入");
+  }
+  WS_TRACE("input.queued");
+  sound::play(Cue::Lock);
+  draft = "";
+  lines.clear();
+  enter(Sending);
+}
+
 void review(const String& text) {
   if (!text.length()) return finish("未识别到文字");
   // A question owns its own reader, length check and explicit adoption step.
@@ -318,6 +333,7 @@ void review(const String& text) {
   if (!valid) return finish("草稿无效，未发送");
   draft = text;
   if (draft.length() != text.length()) return finish("内存不足，未发送");
+  if (insertion) return submitInput();
   if (automatic) return submitPrompt();
   offset = 0;
   enter(Review);
@@ -491,11 +507,13 @@ void retry() {
 }
 
 void start(const String& selectedTask, const String& selectedTurn, bool forAnswer,
-           uint16_t seconds, bool autoSend, bool toggle, const char* request, const char* question) {
+           uint16_t seconds, bool autoSend, bool toggle, const char* request, const char* question,
+           bool forInput) {
   if (active() || !validKey(selectedTask) || !validKey(selectedTurn)) return;
-  answering = forAnswer;
+  answering = forAnswer && !forInput;
+  insertion = forInput;
   maxSeconds = answering ? 30 : seconds;
-  automatic = !answering && autoSend;
+  automatic = !answering && !insertion && autoSend;
 #ifdef VIBERING_WS175C
   latched = toggle;  // Answer recordings latch too: PWR is toggle-only.
 #else
@@ -755,8 +773,10 @@ bool receive(const String& key, const String& code, const String& text) {
 #endif
     review(text);
   } else if (directPending() && (code == "accepted" || code == "queued")) {
-    WS_TRACE("prompt.accepted", code == "queued");
-    finish(code == "queued" ? "已排队" : "已受理", Cue::Accepted);
+    if (insertion) WS_TRACE("input.accepted", code == "queued");
+    else WS_TRACE("prompt.accepted", code == "queued");
+    if (insertion) finish(code == "queued" ? "已排队" : "已写入", Cue::Accepted);
+    else finish(code == "queued" ? "已排队" : "已受理", Cue::Accepted);
   } else if (code == "stale") {
     WS_TRACE("voice.stale", phase);
     transportSend("{\"type\":\"sync\"}");
@@ -820,7 +840,7 @@ void draw(dial::Face& face, const char* title) {
           preparing ? "正在校验录音" : recovering && !confirmed ? "长按 PWR 恢复" :
           "长按 PWR 确认重传";
       face.text(action, 0, 37, cyan, 280);
-      face.text(voice_cache::stored() ? "重传后仍需核对" :
+      face.text(voice_cache::stored() ? (insertion ? "重传后直接写入" : "重传后仍需核对") :
                 voice_cache::saving() ? "取消将删除录音" : "未保存，仅本次可重试",
                 0, 80, muted, 252, 17);
       drawCancel(face);
@@ -854,15 +874,18 @@ void draw(dial::Face& face, const char* title) {
     else if (weakLink) face.text("网络较慢，继续录音", 0, 96, orange, 260, 17);
     else
 #endif
-    face.text(answering ? "松开后查看草稿" : automatic ? "转写后自动发送" : "转写后确认发送",
+    face.text(insertion ? "转写后自动写入" :
+              answering ? "松开后查看草稿" : automatic ? "转写后自动发送" : "转写后确认发送",
               0, 96, muted, 252, 17);
 #else
     face.text(latched ? "短按 B 结束" : "松开 B 结束", 0, 58, white, 252);
-    face.text(automatic ? "转写后自动发送" : "转写后确认发送", 0, 96, muted, 252, 17);
+    face.text(insertion ? "转写后自动写入" : automatic ? "转写后自动发送" : "转写后确认发送",
+              0, 96, muted, 252, 17);
 #endif
   } else {
     const char* label = phase == Starting ? "等待上传" : phase == Streaming ? "上传录音中" :
-                        phase == Recognizing ? (automatic ? "转写后自动发送" : "转写中") : phase == Sending ? "等待回执" :
+                        phase == Recognizing ? (insertion ? "转写后自动写入" :
+                                                automatic ? "转写后自动发送" : "转写中") : phase == Sending ? "等待回执" :
                         phase == Checking ? "查询回执" : message;
     face.text(label, 0, -10, white, 310);
   }

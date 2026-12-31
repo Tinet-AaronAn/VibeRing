@@ -2,7 +2,7 @@
 
 仅适用于 **Waveshare ESP32-S3-Touch-AMOLED-1.75C**（32 MB Flash、8 MB OPI PSRAM、466 × 466 圆屏）。先核对机身、板上丝印和购买型号。不要用于微雪 1.75、1.8 或 M5Stack StopWatch。USB 端口名、VID/PID 和圆屏外观都不能证明板型。
 
-**本指南面向 v2.6.8。** 新版引导程序和应用均使用 32 MB 镜像头。原 16 MiB 内的所有分区保持原位，后 16 MiB 分给 OTA 缓存、语音缓存、历史、资源和诊断。**只想升级应用的 2.4.x 用户可直接走[表端 OTA](#4-表端-ota)**，原分区表不会改变，新应用在旧布局上停用依赖新分区的能力。要启用完整布局，或从 USB 专用的 2.3.x 迁移，请按下文操作。
+**本指南面向 v2.7.0。** 新版引导程序和应用均使用 32 MB 镜像头。原 16 MiB 内的所有分区保持原位，后 16 MiB 分给 OTA 缓存、语音缓存、历史、资源和诊断。**只想升级应用的 2.4.x 用户可直接走[表端 OTA](#4-表端-ota)**，原分区表不会改变，新应用在旧布局上停用依赖新分区的能力。要启用完整布局，或从 USB 专用的 2.3.x 迁移，请按下文操作。
 
 首刷或迁移请从 [GitHub Releases](https://github.com/Tinet-AaronAn/VibeRing/releases) 下载 `VibeRing-vX.Y.Z-waveshare-175c-usb.zip`，单独解压到新目录。不要使用 StopWatch 的 `*-factory.zip`，也不要用 `*-ota.bin` 首刷。
 

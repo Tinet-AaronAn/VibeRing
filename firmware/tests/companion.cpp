@@ -54,7 +54,7 @@ static void taskLimits() {
     assert(hello(out, std::string(43, 'x').c_str(), board, "1.2.3"));
     const auto message = parse(out);
     assert(message["type"] == "hello" && message["v"] == 1 && message["taskLimit"] == 32);
-    assert(message["caps"].size() == 6 && message["ota"] == true && message["boardId"] == board);
+    assert(message["caps"].size() == 7 && message["ota"] == true && message["boardId"] == board);
     assert(!hello(tiny, std::string(43, 'x').c_str(), board, "1.2.3"));
   }
   Projection model;
@@ -222,6 +222,29 @@ int main() {
   assert(model.obsolete(frame.as<JsonObjectConst>()) && model.obsolete(empty.as<JsonObjectConst>()));
   const auto full = parse(R"({"v":1,"caps":["status","preview","prompt","pcm","approval","answer"]})");
   assert(model.welcome(full.as<JsonObjectConst>()));
+  {
+    Caps dictation;
+    const auto caps = parse(R"({"v":1,"caps":["status","prompt","pcm","dictation"]})");
+    assert(dictation.negotiate(caps.as<JsonObjectConst>()) && dictation.dictation);
+    const auto withoutPcm = parse(R"({"v":1,"caps":["status","dictation"]})");
+    Caps rejected;
+    assert(rejected.negotiate(withoutPcm.as<JsonObjectConst>()) && !rejected.dictation);
+  }
+  {
+    Projection active;
+    const auto caps = parse(R"({"v":1,"caps":["status","preview","prompt","pcm","dictation"]})");
+    assert(active.welcome(caps.as<JsonObjectConst>()));
+    const auto snap = parse(R"({"rev":1,"tasks":[{"id":"s1","turn":"2","state":"running","title":"导出"}],"active":{"task":"s1","turn":"2","writable":true}})");
+    assert(active.snapshot(snap.as<JsonObjectConst>(), fits, advance));
+    assert(active.activePresent && active.activeWritable && active.activeTask == "s1" &&
+           active.activeTurn == "2");
+    const auto missing = parse(R"({"rev":2,"tasks":[{"id":"s1","turn":"2","state":"running"}],"active":{"task":"gone","turn":"1","writable":true}})");
+    assert(active.snapshot(missing.as<JsonObjectConst>(), fits, advance));
+    assert(!active.activePresent);
+    const auto readonly = parse(R"({"rev":3,"tasks":[{"id":"s1","turn":"2","state":"running"}],"active":{"task":"s1","turn":"2","writable":false}})");
+    assert(active.snapshot(readonly.as<JsonObjectConst>(), fits, advance));
+    assert(active.activePresent && !active.activeWritable);
+  }
   assert(model.photoRev == 0);
   assert(model.tasks.empty() && !model.synced && !model.obsolete(empty.as<JsonObjectConst>()));
   assert(model.snapshot(frame.as<JsonObjectConst>(), fits, advance));

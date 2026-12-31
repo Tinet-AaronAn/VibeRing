@@ -1,4 +1,4 @@
-# VibeRing v2.6.8 · 运行架构与研发说明
+# VibeRing v2.7.0 · 运行架构与研发说明
 
 M5Stack StopWatch（16 MB）与 Waveshare ESP32-S3-Touch-AMOLED-1.75C（32 MB）均通过 Wi-Fi 直连 Zenava Harness。工作台负责设备授权、会话快照、语音转写与命令仲裁；设备负责网络选择、466 × 466 圆屏界面、音频采集和本地确认。电脑端通过 USB 管理网络、照片、诊断和刷写，不参与运行时转发。
 
@@ -34,6 +34,7 @@ M5Stack StopWatch（16 MB）与 Waveshare ESP32-S3-Touch-AMOLED-1.75C（32 MB）
 - `connection.h`、`settings.h`：将网络阶段映射为可见提示，区分无线强度、访问受限和云端状态；将触屏、单键和组合键归一为界面事件。
 - `dial.cpp`、`dial.h`、`motion.h`：绘制 RGB565 表盘，按状态选取圆弧颜色和流光周期。动效只读取状态，不推进任务、不触发网络请求。动画路径复用中心文字和半行像素缓冲，不逐帧分配整屏遮罩。
 - `voice.cpp`、`dictation.cpp`：麦克风采集和草稿确认状态机。录音的流 ID 与最终续问的命令 ID 独立。30 秒档上传超时可重试，120/300 秒档共用 12 秒环形缓冲（600 帧），网络队列复制成功后释放槽位；积压时加速追赶。续问默认先核对，可选自动提交；答题始终单独核对。
+- 语音输入：`main.cpp` 中长按表盘中心进入语音输入页，按快照 `active` 对齐焦点并显示当前对焦会话名；对齐且可写才允许开始。录音复用 `dictation.cpp`，新增输入模式（`forInput`）：界面与取消同续问，收到 `draft` 后跳过核对，直接发送 `input.insert`，回执后显示「已写入 / 已排队」。首页下滑进入设置首页。
 - `photo.h`、`photo.cpp`：主人唤醒照片的双槽 Flash 存储（复用未使用的 `spiffs` 分区）、CRC32 校验、USB/WebSocket 上传暂存和 2 秒唤醒首屏状态。解绑时清除；照片不进入 NVS 任务缓存。
 - `wifi_storage.h`、`wifi_radio.h`、`wifi_panel.cpp`：网络资料迁移、离线重连、异步扫描、试连和表端键盘。`bridge/` 是历史保留的 Python 模块名，仅提供 USB 命令和窗口。
 

@@ -10,7 +10,7 @@
 
 ## 1. 下载并校验首刷包
 
-本指南适用于 v2.6.8。打开 [GitHub Releases](https://github.com/Tinet-AaronAn/VibeRing/releases)，在已发布版本的 **Assets** 里下载 `VibeRing-vX.Y.Z-factory.zip`。如果没有正式版或缺少首刷包，先停止，向维护者确认。不要把 `Source code`、`*-ota.bin` 或 ZIP 本身写进手表。
+本指南适用于 v2.7.0。打开 [GitHub Releases](https://github.com/Tinet-AaronAn/VibeRing/releases)，在已发布版本的 **Assets** 里下载 `VibeRing-vX.Y.Z-factory.zip`。如果没有正式版或缺少首刷包，先停止，向维护者确认。不要把 `Source code`、`*-ota.bin` 或 ZIP 本身写进手表。
 
 解压到一个新目录，在该目录打开终端或 PowerShell。应能看到 `factory.bin`、`SHA256SUMS` 和 `README.md`。以下命令均在这个目录执行，直到第 4 步。
 

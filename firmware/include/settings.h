@@ -123,7 +123,7 @@ inline bool powerHoldAllowed(bool menuOpen, bool detail, bool splash) {
 }
 
 enum class Event { None, Tap, NextPage, PrevPage, Older, Newer, ClickA, LongA, ClickB,
-                   Record, Confirm, Cancel, Toggle };
+                   Record, Confirm, Cancel, Toggle, Voice };
 
 // Dictation review is still line-based; ordinary task text uses TaskReader.
 constexpr int historyRows = 5;
@@ -255,7 +255,7 @@ public:
             moved |= axis != Undecided || dx*dx + dy*dy >= (overview ? 28*28 : 14*14);
             if (centerHold() && overview && held >= holdMs) {
                 block();
-                return Event::Toggle;
+                return Event::Voice;
             }
             return Event::None;
         }
@@ -271,8 +271,8 @@ public:
                     return dx > 0 ? Event::LongA : Event::NextPage;
                 return Event::None;
             }
-            if (vertical >= 36 && vertical > 2 * distance)
-                return dy < 0 ? Event::Newer : Event::Older;
+            if (vertical >= 72 && vertical > 2 * distance)
+                return dy > 0 ? Event::Toggle : Event::None;
             if (distance >= 64 && distance > 2 * vertical)
                 return dx < 0 ? Event::NextPage : Event::PrevPage;
             return Event::None;

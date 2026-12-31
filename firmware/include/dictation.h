@@ -22,7 +22,7 @@ settings::Event gesture(settings::Keys& keys, uint32_t now, bool a, bool b, bool
 bool canSend();
 void start(const String& task, const String& turn, bool forAnswer = false,
            uint16_t seconds = 30, bool automatic = false, bool toggle = false,
-           const char* request = "", const char* question = "");
+           const char* request = "", const char* question = "", bool forInput = false);
 #ifdef VIBERING_WS175C
 // Call on every loop (including while disconnected), after accepting a full
 // snapshot, and BEFORE invalidating a revoked identity/grant, respectively.
