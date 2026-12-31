@@ -179,9 +179,35 @@ static void readerAndSchedule() {
   assert(!schedule.due(2000, true) && schedule.due(30999, true));
 }
 
+static void archivedPreview() {
+  Deck deck;
+  deck.enableHistory();
+  auto p = feed(0, 6);
+  deck.merge({}, p, start, label);
+  assert(deck.size() == 6);
+  Snapshot before{}, after{}, empty{};
+  const auto scope = grant(p.caps);
+  assert(before.capture(deck, 0, scope, empty));
+  assert(before.count == 6);
+  const auto archived = p.tasks.front().id;
+  Projection next = p;
+  next.tasks.erase(next.tasks.begin());
+  next.archived = {archived};
+  deck.merge(p, next, start + 1, label);
+  assert(deck.size() == 5 && deck.position(retention::key(archived)) < 0);
+  assert(after.capture(deck, 0, scope, empty));
+  assert(after.count == 5);
+  Deck reboot;
+  reboot.enableHistory();
+  reboot.merge({}, next, start + 2, label);
+  assert(before.restore(reboot, 0) == -1);
+  assert(reboot.size() == 5 && reboot.position(retention::key(archived)) < 0);
+}
+
 int main() {
   readOnly();
   journal();
+  archivedPreview();
   boundsAndExpiry();
   readerAndSchedule();
 }

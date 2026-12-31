@@ -141,8 +141,38 @@ static void previews() {
   assert(other.previousReply.empty());
 }
 
+static void archivedIds() {
+  Projection model;
+  auto welcome = parse(R"({"v":1,"caps":["status","preview"],"taskLimit":32})");
+  assert(model.welcome(welcome.as<JsonObjectConst>()));
+  auto frame = parse(R"({"rev":1,"tasks":[],"archived":["a","b"]})");
+  assert(model.snapshot(frame.as<JsonObjectConst>(), fits, advance));
+  assert(model.archived.size() == 2 && model.archived[0] == "a" && model.archived[1] == "b");
+  auto empty = parse(R"({"rev":2,"tasks":[]})");
+  assert(model.snapshot(empty.as<JsonObjectConst>(), fits, advance) && model.archived.empty());
+  auto explicitNull = parse(R"({"rev":3,"tasks":[],"archived":null})");
+  assert(model.snapshot(explicitNull.as<JsonObjectConst>(), fits, advance) && model.archived.empty());
+  for (const auto* bad : {R"({"rev":4,"tasks":[],"archived":{}})",
+                          R"({"rev":4,"tasks":[],"archived":"a"})",
+                          R"({"rev":4,"tasks":[],"archived":[1]})",
+                          R"({"rev":4,"tasks":[],"archived":["bad id"]})",
+                          R"({"rev":4,"tasks":[],"archived":["a","a"]})"}) {
+    assert(!model.snapshot(parse(bad).as<JsonObjectConst>(), fits, advance));
+  }
+  JsonDocument big;
+  big["rev"] = 5;
+  big["tasks"].to<JsonArray>();
+  auto list = big["archived"].to<JsonArray>();
+  for (int i = 0; i <= companion::maxArchived; ++i) list.add("id" + std::to_string(i));
+  assert(!model.snapshot(big.as<JsonObjectConst>(), fits, advance));
+  list.remove(companion::maxArchived);
+  assert(model.snapshot(big.as<JsonObjectConst>(), fits, advance) &&
+         model.archived.size() == companion::maxArchived);
+}
+
 int main() {
   taskLimits();
+  archivedIds();
   completions();
   previews();
   Receipt receipt;

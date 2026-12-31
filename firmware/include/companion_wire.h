@@ -10,7 +10,7 @@
 namespace companion {
 constexpr size_t maxDown = 192 * 1024, maxUp = 32768, pcmBytes = 640;
 constexpr uint32_t heartbeat = 25000, timeout = 65000;
-constexpr int legacyTasks = 10, maxTasks = 32;
+constexpr int legacyTasks = 10, maxTasks = 32, maxArchived = 64;
 
 template<size_t N>
 bool hello(char (&out)[N], const char* token, const char* board, const char* version) {

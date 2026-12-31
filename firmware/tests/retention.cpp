@@ -481,8 +481,52 @@ static void readOnlyAndRejoin() {
   assert(!deck.size() && !deck.knownTurn(next.tasks[0]));
 }
 
+static void archivedRows() {
+  const uint64_t now = uint64_t(start) * 1000 + 500;
+  Projection first;
+  first.caps.status = first.caps.preview = first.synced = true;
+  first.caps.taskLimit = 32;
+  for (char id : std::string("abcdef")) {
+    Task t = task({id});
+    t.endedAt = now - 1000;
+    t.reply = "reply-" + t.id;
+    first.tasks.push_back(t);
+  }
+  Deck deck;
+  deck.mergeMs({}, first, now, label);
+  check(deck, "abcdef");
+  assert(deck.pages() == 2);
+  Row savedB;
+  for (const auto& row : deck.historyRows())
+    if (row.stamp.id == key("b")) savedB = row;
+  assert(savedB.stamp.id == key("b"));
+  Projection next = first;
+  next.tasks.erase(next.tasks.begin() + 1);
+  next.tasks.erase(next.tasks.begin() + 3);
+  next.archived = {"b", "e"};
+  deck.mergeMs(first, next, now + 1000, label);
+  check(deck, "acdf");
+  assert(deck.pages() == 1);
+  assert(deck.position(key("b")) < 0 && deck.position(key("e")) < 0);
+  Deck reboot;
+  assert(reboot.restore(deck.cache()));
+  check(reboot, "acdf");
+  // A restored preview carrying an archived id is ignored after the snapshot.
+  Deck restored;
+  restored.enableHistory();
+  restored.merge({}, next, start, label);
+  restored.restoreHistory(std::vector<Row>{savedB});
+  check(restored, "acdf");
+  // Reappearing in the feed means the session was unarchived.
+  Projection back = first;
+  deck.mergeMs(next, back, now + 2000, label);
+  assert(deck.size() == 6 && deck.pages() == 2);
+  for (char id : std::string("abcdef")) assert(deck.position(key({id})) >= 0);
+}
+
 int main() {
   expandedFeed();
+  archivedRows();
   readOnlyAndRejoin();
   recentFirstAcrossPages();
   activityOrder();
