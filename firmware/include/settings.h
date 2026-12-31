@@ -156,6 +156,8 @@ public:
     static constexpr int backThreshold = 60;
     bool touching() const { return state == Touching; }
     bool verticalDrag() const { return touching() && axis == Vertical; }
+    int touchDX() const { return touching() ? dx : 0; }
+    int touchDY() const { return touching() ? dy : 0; }
     void suppressTap() { if (touching()) moved = true; }
     int backDrag() const {
         return touching() && axis == Horizontal && dx*2 > (dy < 0 ? -dy : dy)*3 ? dx : 0;

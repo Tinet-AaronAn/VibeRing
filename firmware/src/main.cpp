@@ -1113,11 +1113,14 @@ constexpr dial::Box voiceButton = {0, 70, 276, 76, 38};
 
 bool voiceSupported() { return session.caps.dictation && session.caps.pcm; }
 bool voiceTargetAligned() {
-  return voiceOpen && session.activePresent && !current().id.empty() &&
-         current().id == session.activeTask;
+  if (!voiceOpen || current().id.empty()) return false;
+  // New gateways report the workspace's active session; older snapshots have
+  // no active field, so the focused live session is the target.
+  return !session.activePresent || current().id == session.activeTask;
 }
 bool voiceTargetReady() {
-  return voiceTargetAligned() && session.activeWritable && available() && voiceSupported();
+  if (!voiceTargetAligned() || !available() || !voiceSupported()) return false;
+  return !session.activePresent || session.activeWritable;
 }
 
 bool alignVoiceTarget() {
@@ -1154,25 +1157,28 @@ void drawVoicePage() {
   const String caption = "当前对焦 · " + number(indexOf(focus));
   face.text(caption.c_str(), 0, -86, dial::muted, 220, 17);
   face.text(*name ? name : "无会话", 0, -42, *name ? dial::white : dial::muted, 320, 38);
+  if (!voiceSupported()) {
+    face.text("工作台暂不支持语音输入", 0, 8, dial::orange, 312);
+    face.text("右滑返回", 0, 166, dial::muted, 150, 17);
+    return;
+  }
+  if (!available()) {
+    face.text("等待连接工作台", 0, 8, dial::orange, 312);
+    face.box(voiceButton, dial::panel, dial::cyan);
+    face.text("点按重试", 0, voiceButton.y, dial::cyan, 240);
+    face.text("右滑返回", 0, 166, dial::muted, 150, 17);
+    return;
+  }
   if (!voiceTargetAligned()) {
-    const char* reason = !available() ? "等待连接工作台" :
-        !session.activePresent ? "电脑上没有打开的会话" : "未对齐到当前会话";
+    const char* reason = current().id.empty() && !session.activePresent
+        ? "电脑上没有打开的会话" : "未对齐到当前会话";
     face.text(reason, 0, 8, dial::orange, 312);
     face.box(voiceButton, dial::panel, dial::cyan);
     face.text("点按重试", 0, voiceButton.y, dial::cyan, 240);
     face.text("右滑返回", 0, 166, dial::muted, 150, 17);
     return;
   }
-  if (!available() || !voiceSupported()) {
-    face.text(!available() ? "等待连接工作台" : "工作台暂不支持语音输入", 0, 8, dial::orange, 312);
-    if (!available()) {
-      face.box(voiceButton, dial::panel, dial::cyan);
-      face.text("点按重试", 0, voiceButton.y, dial::cyan, 240);
-    }
-    face.text("右滑返回", 0, 166, dial::muted, 150, 17);
-    return;
-  }
-  if (!session.activeWritable) {
+  if (session.activePresent && !session.activeWritable) {
     face.text("当前会话不可写入", 0, 8, dial::orange, 312);
     face.box(voiceButton, dial::panel, dial::cyan);
     face.text("点按重试", 0, voiceButton.y, dial::cyan, 240);
@@ -1210,12 +1216,33 @@ void retryVoiceTarget() {
 
 void startVoiceDictation(bool tapped = false) {
   if (!voiceTargetReady() || dictation::active()) return;
+  const std::string& task = session.activePresent ? session.activeTask : current().id;
+  const std::string& turn = session.activePresent ? session.activeTurn : current().turn;
   // A tapped button latches so the finger/button release cannot cut the clip;
   // a long-press start follows the same hold/toggle rule as reply recording.
-  dictation::start(session.activeTask.c_str(), session.activeTurn.c_str(), false,
+  dictation::start(task.c_str(), turn.c_str(), false,
                    settings::voiceSeconds[values[VoiceDuration]], false,
                    tapped || waveshare || values[ToggleRecord], nullptr, nullptr, true);
   dirty = true;
+}
+
+void pullBadge(lgfx::LGFXBase& g, int dy) {
+  float p = float(dy) / 72.f;
+  if (p > 1.f) p = 1.f;
+  const bool armed = dy >= 72;
+  const int y = cy - 198 + int(26.f * p);
+  const uint16_t ink = armed ? dial::panel : dial::white;
+  g.fillCircle(cx, y, 27, armed ? dial::cyan : dial::panel);
+  if (p > 0.05f) g.fillArc(cx, y, 33, 29, -90, -90.f + 360.f * p, armed ? dial::cyan : dial::muted);
+  // Gear: centre ring plus eight teeth.
+  g.drawCircle(cx, y, 8, ink);
+  g.drawCircle(cx, y, 7, ink);
+  for (int i = 0; i < 8; ++i) {
+    const float a = i * 45.f * DEG_TO_RAD;
+    const int x1 = cx + lroundf(11 * cosf(a)), y1 = y + lroundf(11 * sinf(a));
+    const int x2 = cx + lroundf(16 * cosf(a)), y2 = y + lroundf(16 * sinf(a));
+    g.drawWideLine(x1, y1, x2, y2, 3, ink);
+  }
 }
 
 void render(uint32_t now) {
@@ -1287,6 +1314,23 @@ void render(uint32_t now) {
     return;
   }
   previousDrag = 0;
+  static int previousPull = 0;
+  const int pullRaw = buffered && !powerPrompt && !zoneDrag && !menu.open && !detail && !voiceOpen &&
+                      keys.touching() ? keys.touchDY() : 0;
+  const int pull = pullRaw > 12 && pullRaw > abs(keys.touchDX()) ? pullRaw : 0;
+  if (!dirty && (pull || previousPull)) {
+    if (pull == previousPull || (pull && now-lastFrame < 30)) return;
+    lastFrame = now;
+    lcd.startWrite();
+    lcd.setClipRect(cx-40, cy-233, 80, 104);
+    frame.pushSprite(&lcd, 0, 0);
+    lcd.clearClipRect();
+    if (pull) pullBadge(lcd, pull);
+    lcd.endWrite();
+    previousPull = pull;
+    return;
+  }
+  previousPull = 0;
   if (!dirty && !powerPrompt && historyOpen() && !dictation::active() &&
       historyOffset != reader.pixel()) {
     if (now-lastFrame < 32) return;
@@ -1391,6 +1435,11 @@ void render(uint32_t now) {
   }
   if (buffered) frame.pushSprite(&lcd, 0, 0);
   else lcd.endWrite();
+  if (pull > 0) {
+    lcd.startWrite();
+    pullBadge(lcd, pull);
+    lcd.endWrite();
+  }
   if (hasReport && yesterday.markShown()) uiPrefs.putUInt("dailyShown", yesterday.shown);
   dirty = false;
 }
@@ -2064,7 +2113,8 @@ void input(uint32_t now) {
     }
     if (event == Event::Tap || event == Event::ClickB) {
       if (voiceTargetReady()) startVoiceDictation(true);
-      else if (!voiceTargetAligned() || !available() || !session.activeWritable) retryVoiceTarget();
+      else if (!voiceTargetAligned() || !available() ||
+               (session.activePresent && !session.activeWritable)) retryVoiceTarget();
       else sound::play(Cue::Blocked);
       return;
     }
